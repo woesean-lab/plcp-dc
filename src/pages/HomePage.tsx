@@ -167,7 +167,6 @@ import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { ProxyRoutingEditor } from "../components/ProxyRoutingEditor";
 import { OrderReactionOption } from "../components/OrderReactionOption";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
-import { useRocket } from "../components/RocketWorkspace";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
 import { copyBoostBypassInviteMessage } from "../lib/boost-invite-message";
@@ -576,7 +575,6 @@ function HomePageSkeleton({ tab }: { tab: AdminTab }) {
 
 export default function HomePage() {
   const solarix = useSolarix();
-  const rocket = useRocket();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const activeTab = normalizeAdminTab(searchParams.get("tab"));
@@ -776,7 +774,6 @@ export default function HomePage() {
 
   const selectedIsBoost = isBoostService(form.service);
   const selectedIsSolarix = selectedIsBoost && form.boostProvider === "solarix";
-  const selectedIsRocket = selectedIsBoost && form.boostProvider === "rocket";
   const solarixLoading = Boolean(selectedIsSolarix && (solarix?.loading || (!solarix?.config && !solarix?.error)));
   const solarixCapacity = solarix?.stock?.tiers.find(tier => tier.duration === (form.duration === 3 ? "3m" : "1m"))?.boosts;
   useEffect(() => { if (selectedIsSolarix) solarix?.refreshStock(); }, [selectedIsSolarix, solarix?.refreshStock]);
@@ -824,9 +821,8 @@ export default function HomePage() {
   const selectedCommunityAmount = selectedCommunityAllocations.reduce((total, allocation) => total + allocation.amount, 0);
   const selectedCommunityReady = selectedCommunityCategory?.summary.ready ?? 0;
   const selectedCommunityOrderLimit = availabilityMaximum ?? selectedCommunityReady;
-  const selectedApiConfigured = selectedIsRocket ? true : selectedIsSolarix ? Boolean(solarix?.config?.configured) : selectedIsBoost ? (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured) : Boolean(communityStatus?.configured);
+  const selectedApiConfigured = selectedIsSolarix ? Boolean(solarix?.config?.configured) : selectedIsBoost ? (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured) : Boolean(communityStatus?.configured);
   const selectedCanCreate = selectedApiConfigured && (
-    selectedIsRocket ? Boolean(form.serverId.trim()) && Number.isInteger(form.amount) && form.amount >= 1 && form.amount <= Math.min(500, form.duration === 3 ? boostStock.threeMonth : boostStock.oneMonth, dcordProxyCount) :
     selectedIsSolarix ? !solarixLoading && !solarix?.error && Boolean(form.serverId.trim()) && Number.isInteger(form.amount) && form.amount >= 2 && form.amount % 2 === 0 && form.amount <= Math.min(1000, solarixCapacity ?? 0) :
     !selectedIsCommunity || (
       Boolean(form.serverId.trim()) &&
@@ -844,7 +840,7 @@ export default function HomePage() {
     setForm((current) => ({ ...current, communityJoinMethod: selectedCommunityJoinMethods[0] }));
   }, [form.communityJoinMethod, selectedCommunityJoinMethods.join("|"), selectedIsCommunity]);
   const rotatingCapacity = rotatingAccounts.filter((row) => row.status === "available").length * 2;
-  const selectedBoostCapacity = selectedIsRocket ? Math.min(500, form.duration === 3 ? boostStock.threeMonth : boostStock.oneMonth) : selectedIsSolarix ? Math.min(1000, solarixCapacity ?? 0) : form.boostStockPool === "rotating" ? rotatingCapacity : form.duration === 3 ? boostStock.threeMonth * 2 : boostStock.oneMonth * 2;
+  const selectedBoostCapacity = selectedIsSolarix ? Math.min(1000, solarixCapacity ?? 0) : form.boostStockPool === "rotating" ? rotatingCapacity : form.duration === 3 ? boostStock.threeMonth * 2 : boostStock.oneMonth * 2;
 
   const regularUsedBoostTokens = useMemo(() => usedBoostTokens.filter((item) => item.boostStockPool !== "rotating"), [usedBoostTokens]);
   const rotatingUsedBoostTokens = useMemo(() => usedBoostTokens.filter((item) => item.boostStockPool === "rotating"), [usedBoostTokens]);
@@ -1298,7 +1294,7 @@ export default function HomePage() {
 
     const requestId = ++availabilityRequestRef.current;
 
-    if (!form.serverId.trim() || selectedIsSolarix || selectedIsRocket) {
+    if (!form.serverId.trim() || selectedIsSolarix) {
       setAvailability("");
       setAvailabilityMaximum(null);
       setCommunityAvailability({});
@@ -1321,7 +1317,7 @@ export default function HomePage() {
     if (activeTab === "create" && selectedIsBoost) void refreshDcordProxies();
     // Proxy stock count is loaded when Boosts is selected.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, selectedIsBoost, selectedIsRocket, rocket?.finishedAt]);
+  }, [activeTab, selectedIsBoost]);
 
   useEffect(() => {
     if (activeTab !== "create") return;
@@ -3100,10 +3096,6 @@ export default function HomePage() {
 
   function handleCreateOrder(event: FormEvent) {
     event.preventDefault();
-    if (selectedIsRocket) {
-      if (selectedCanCreate) rocket?.start({ invite: form.serverId.trim(), amount: form.amount, duration: form.duration });
-      return;
-    }
     if (selectedIsSolarix) {
       if (selectedCanCreate) solarix?.startOrder({ invite: form.serverId.trim(), amount: form.amount, duration: form.duration === 3 ? "3m" : "1m" });
       return;
@@ -3129,7 +3121,7 @@ export default function HomePage() {
       delay: selectedIsBoost ? undefined : form.delay,
       duration: selectedIsBoost ? form.duration : undefined,
       boostStockPool: selectedIsBoost ? form.boostStockPool : undefined,
-      boostProvider: selectedIsBoost && form.boostProvider !== "solarix" && form.boostProvider !== "rocket" ? form.boostProvider : undefined,
+      boostProvider: selectedIsBoost && form.boostProvider !== "solarix" ? form.boostProvider : undefined,
       autoReplace: selectedIsBoost ? undefined : form.autoReplace,
       useProxy: selectedIsBoost ? form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" : undefined,
       concurrency: selectedIsBoost ? form.concurrency : undefined,
@@ -3771,15 +3763,15 @@ export default function HomePage() {
                           <span className={fieldLabelClass}>Boost stock source</span>
                           <p className="service-selector-copy">{selectedIsSolarix ? "SolarixAIO stock for this order." : "Stock pool for this order."}</p>
                         </div>
-                        <span className="service-selector-count">{selectedIsSolarix || selectedIsRocket ? "2" : "3"} stock options</span>
+                        <span className="service-selector-count">{selectedIsSolarix ? "2" : "3"} stock options</span>
                       </div>
-                      <div className="service-grid boost-duration-grid" data-provider={selectedIsRocket ? "rocket" : selectedIsSolarix ? "solarix" : undefined}>
-                        {([{ duration: 1, pool: "regular" }, { duration: 3, pool: "regular" }, { duration: 1, pool: "rotating" }] as const).filter(option => !(selectedIsSolarix || selectedIsRocket) || option.pool !== "rotating").map(({ duration, pool }, index) => {
+                      <div className="service-grid boost-duration-grid" data-provider={selectedIsSolarix ? "solarix" : undefined}>
+                        {([{ duration: 1, pool: "regular" }, { duration: 3, pool: "regular" }, { duration: 1, pool: "rotating" }] as const).filter(option => !selectedIsSolarix || option.pool !== "rotating").map(({ duration, pool }, index) => {
                           const selected = form.duration === duration && form.boostStockPool === pool;
                           const solarixTier = selectedIsSolarix ? solarix?.stock?.tiers.find(tier => tier.duration === (duration === 3 ? "3m" : "1m")) : null;
                           const tokenStock = selectedIsSolarix ? solarixTier?.tokens : pool === "rotating" ? rotatingCapacity / 2 : duration === 3 ? boostStock.threeMonth : boostStock.oneMonth;
-                          const boostCapacity = selectedIsRocket ? tokenStock : selectedIsSolarix ? solarixTier?.boosts : (tokenStock ?? 0) * 2;
-                          const requiredTokens = Math.max(1, Math.ceil((Number(form.amount) || 0) / (selectedIsRocket ? 1 : 2)));
+                          const boostCapacity = selectedIsSolarix ? solarixTier?.boosts : (tokenStock ?? 0) * 2;
+                          const requiredTokens = Math.max(1, Math.ceil((Number(form.amount) || 0) / 2));
 
                           return (
                             <label
@@ -3824,7 +3816,7 @@ export default function HomePage() {
                                 </span>
                               </span>
                               <span className="service-option-title">{pool === "rotating" ? "Rotating · 30 Days" : `${duration} Month`}</span>
-                              {selectedIsRocket ? <><div className="service-option-description">{tokenStock} accounts available · {requiredTokens} needed</div><div className="service-option-code service-option-code-badge">JOIN ONLY</div></> : <BoostStockCounts loading={solarixLoading} tokens={tokenStock} boosts={boostCapacity} requiredTokens={requiredTokens} />}
+                              <BoostStockCounts loading={solarixLoading} tokens={tokenStock} boosts={boostCapacity} requiredTokens={requiredTokens} />
                             </label>
                           );
                         })}
@@ -3838,21 +3830,21 @@ export default function HomePage() {
                     <div className="boost-order-block md:col-span-2">
                       <div className="boost-order-section-heading">
                         <div>
-                          <span className={fieldLabelClass}>{selectedIsRocket ? "Rocket join" : "Boost details"}</span>
-                          <p className="service-selector-copy">{selectedIsRocket ? "Join accounts or send membership applications." : "Set the boost amount and target server invite."}</p>
+                          <span className={fieldLabelClass}>Boost details</span>
+                          <p className="service-selector-copy">Set the boost amount and target server invite.</p>
                         </div>
                       </div>
                       <div className="boost-order-panel">
-                        <BoostServiceField useProxy={form.boostStockPool !== "rotating"} value={form.boostProvider} disabled={creating} onChange={boostProvider => setForm(current => ({ ...current, boostProvider, amount: boostProvider !== "rocket" && current.amount % 2 ? current.amount + 1 : current.amount, boostStockPool: boostProvider === "solarix" || boostProvider === "rocket" ? "regular" : current.boostStockPool }))} />
-                        <div className="boost-order-grid" data-provider={selectedIsRocket ? "rocket" : selectedIsSolarix ? "solarix" : undefined}>
+                        <BoostServiceField useProxy={form.boostStockPool !== "rotating"} value={form.boostProvider} disabled={creating} onChange={boostProvider => setForm(current => ({ ...current, boostProvider, amount: current.amount % 2 ? current.amount + 1 : current.amount, boostStockPool: boostProvider === "solarix" ? "regular" : current.boostStockPool }))} />
+                        <div className="boost-order-grid" data-provider={selectedIsSolarix ? "solarix" : undefined}>
                           <div className="boost-order-field">
-                            <span className="boost-order-label">{selectedIsRocket ? "Number of Accounts" : "Number of Boosts"}</span>
+                            <span className="boost-order-label">Number of Boosts</span>
                             <div className="boost-amount-control">
                               <button
                                 type="button"
-                                aria-label={selectedIsRocket ? "Decrease accounts" : "Decrease boosts"}
+                                aria-label="Decrease boosts"
                                 onClick={() => setForm((current) => {
-                                  const amount = Math.max(selectedIsRocket ? 1 : 2, current.amount - (selectedIsRocket ? 1 : 2));
+                                  const amount = Math.max(2, current.amount - 2);
                                   return { ...current, amount, concurrency: getBoostConcurrency(amount) };
                                 })}
                               >
@@ -3861,11 +3853,11 @@ export default function HomePage() {
                               <div className="boost-amount-value" aria-live="polite">{form.amount}</div>
                               <button
                                 type="button"
-                                aria-label={selectedIsRocket ? "Increase accounts" : "Increase boosts"}
+                                aria-label="Increase boosts"
                                 disabled={selectedBoostCapacity <= 0 || form.amount >= selectedBoostCapacity}
                                 onClick={() =>
                                   setForm((current) => {
-                                    const amount = Math.min(Math.max(selectedIsRocket ? 1 : 2, selectedBoostCapacity), current.amount + (selectedIsRocket ? 1 : 2));
+                                    const amount = Math.min(Math.max(2, selectedBoostCapacity), current.amount + 2);
                                     return { ...current, amount, concurrency: getBoostConcurrency(amount) };
                                   })
                                 }
@@ -3894,8 +3886,7 @@ export default function HomePage() {
                             </div>
                           </label>
 
-                          {selectedIsRocket ? <p className="settings-field-note col-span-full">Join only · Boost slots stay available. {dcordProxyCount} proxies available; one is used per account.</p> : null}
-                          {!selectedIsSolarix && !selectedIsRocket ? <><label className="boost-order-field">
+                          {!selectedIsSolarix ? <><label className="boost-order-field">
                             <span className="boost-order-label">Concurrency</span>
                             <input
                               className="boost-number-input"
@@ -4105,7 +4096,7 @@ export default function HomePage() {
                 <div className="flex flex-wrap gap-3">
                   <Button className="min-w-[150px] px-4 py-2.5 max-sm:w-full" type="submit" disabled={creating || !selectedCanCreate}>
                     {creating ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
-                    {creating ? "Creating..." : selectedIsRocket ? "Start join" : "Create order"}
+                    {creating ? "Creating..." : "Create order"}
                   </Button>
                   {!selectedApiConfigured && !solarixLoading ? (
                     <Button asChild variant="secondary" className="max-sm:w-full">

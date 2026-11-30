@@ -20,8 +20,6 @@ import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDial
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { SolarixProvider, SolarixStockButton, SolarixStockSummary, useSolarix, type SolarixPreviewOutcome } from "../components/SolarixWorkspace";
-import { RocketProvider, RocketRunButton, RocketRunResults, useRocket } from "../components/RocketWorkspace";
-import type { RocketRun } from "../lib/rocket";
 import { OrderAutoReplaceOption } from "../components/OrderAutoReplaceOption";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
@@ -361,20 +359,6 @@ function SolarixExample() {
   return <div className="ui-ref-stack"><FilterDropdown label="Sample result" value={outcome} onChange={value => setOutcome(value as SolarixPreviewOutcome)} options={[{ value: "success", label: "Completed" }, { value: "success_with_failures", label: "Completed with reported failures" }, { value: "partial", label: "Partial delivery" }, { value: "failed", label: "Rejected request" }, { value: "uncertain", label: "Unconfirmed result" }, { value: "running", label: "Waiting for result" }]} /><SolarixProvider key={outcome} preview previewOutcome={outcome}><SolarixExampleActions /></SolarixProvider></div>;
 }
 
-function RocketExampleActions() {
-  const rocket = useRocket();
-  const [status, setStatus] = useState<RocketRun["status"]>("completed");
-  const sample: RocketRun = { id: "sample", input: { invite: "sample-server", amount: 5, duration: 1 }, status, startedAt: "2026-11-30T12:00:00Z", updatedAt: "2026-11-30T12:00:00Z", message: status === "running" ? "Joining accounts." : status === "uncertain" ? "Some results could not be confirmed. Check those accounts before retrying." : status === "failed" ? "Rocket could not start. Check stock and proxies." : "Rocket join finished.", results: status === "failed" ? [] : [
-    { account: 1, state: "joined", message: "Joined server." },
-    { account: 2, state: "application_submitted", message: "Application submitted; awaiting server approval." },
-    { account: 3, state: "already_member", message: "Already in server." },
-    ...(status === "running" ? [] : [{ account: 4, state: "failed" as const, message: "Discord requires CAPTCHA verification for this account." }, { account: 5, state: "uncertain" as const, message: "Rocket could not confirm this account's result." }])
-  ] };
-  return <div className="ui-ref-stack"><p className="settings-field-note">Selected 1 month Boost Stock · Join only · Boost slots stay available.</p><div className="ui-ref-row"><Button type="button" onClick={() => rocket?.start({ invite: "sample-server", amount: 4, duration: 1 })}>Preview Rocket join</Button><RocketRunButton /></div><FilterDropdown label="Rocket run state" value={status} onChange={value => setStatus(value as RocketRun["status"])} options={[{ value: "completed", label: "Finished with account results" }, { value: "running", label: "Joining" }, { value: "failed", label: "Failed to start" }, { value: "uncertain", label: "Unconfirmed" }]} /><RocketRunResults run={sample} /></div>;
-}
-
-function RocketExample() { return <RocketProvider preview><RocketExampleActions /></RocketProvider>; }
-
 function BotSyncProgressExample() {
   const [state, setState] = useState("running");
   const [compact, setCompact] = useState(false);
@@ -547,7 +531,6 @@ export default function UiKitPage() {
           <Example title="Boost services & SolarixAIO modal" source="src/components/BoostServiceField.tsx · SolarixWorkspace.tsx" code={'<BoostServiceField value={boostProvider} onChange={setBoostProvider} />\n// SolarixAIO selection loads provider stock into the existing form.\n// Create order calls solarix.startOrder({ invite, amount, duration }); shared confirmation must be accepted before delivery.\n// Header Boosts stock uses SolarixStockButton beside Members check.\n// Rejected invite results include Copy message for the shared Bypass Join Application request.\n// Pending ring and indeterminate track settle into a drawn check, completed Badge and staggered result cards.\n// Reduced motion shows static final states. No counts or percentages are fabricated.\n// All preview requests and results use local samples only.'}>
             <SolarixExample />
           </Example>
-          <Example title="Rocket join only" source="src/components/RocketWorkspace.tsx" code={'<RocketProvider preview><RocketExampleActions /></RocketProvider>\n// Selected-duration Boost Stock; account quantities, one proxy per account.\n// Shared confirmation precedes join; applications are separate from joined accounts.\n// Preview uses local samples only.'}><RocketExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>
             <BoostStockLoadingExample />
           </Example>
