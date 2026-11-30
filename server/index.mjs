@@ -13,7 +13,6 @@ import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceR
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client } from "./salta7.mjs";
-import { createSolarixService, registerSolarixRoutes } from "./solarix-aio.mjs";
 import { createRocketJoiner, createRocketService, registerRocketRoutes } from "./rocket.mjs";
 import { createRotatingTokenChecker } from "./rotating-token-check.mjs";
 import { diagnoseGuildJoinFailure, discordFailureDetails } from "./discord-join-diagnostics.mjs";
@@ -5518,12 +5517,6 @@ async function loadSalta7ApiKey() {
 }
 
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
-const solarixService = createSolarixService({
-  load: loadEncryptedSetting, save: saveEncryptedSetting,
-  claim: async (key, value) => (await pool.query("INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (setting_key) DO NOTHING", [key, encryptCredential(value)])).rowCount > 0,
-  remove: async key => { await pool.query("DELETE FROM app_settings WHERE setting_key = $1", [key]); }
-});
-
 const rocketService = createRocketService({
   load: loadEncryptedSetting, save: saveEncryptedSetting,
   claim: async (key, value) => (await pool.query("INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (setting_key) DO NOTHING", [key, encryptCredential(value)])).rowCount > 0,
@@ -14735,7 +14728,6 @@ app.get("/api/admin/config", requireSession, async (_req, res, next) => {
   }
 });
 
-registerSolarixRoutes(app, { requireSession, service: solarixService });
 registerRocketRoutes(app, { requireSession, service: rocketService });
 
 app.put("/api/salta7/config", requireSession, async (req, res, next) => {
@@ -15294,7 +15286,7 @@ async function validateEldoradoIntegrationInvite(input) {
 }
 registerEldoradoIntegrationSettings(app, { pool, requireSession });
 registerEldoradoIntegration(app, { pool, validateInvite: validateEldoradoIntegrationInvite,
-  createMembers: createCommunityOrder, createBoosts: createBoostOrder, recoverBoost: recoverStaleDcordBoostOrder, solarix: solarixService,
+  createMembers: createCommunityOrder, createBoosts: createBoostOrder, recoverBoost: recoverStaleDcordBoostOrder,
   getCatalog: async () => { const config = await getCommunityOAuthConfig(); const categories = await pool.query("SELECT id,name,join_methods,is_periodic,reaction_use_enabled FROM community_stock_categories WHERE guild_id=$1 ORDER BY name", [config.guildId]); return { categories: categories.rows, services: ["COMMUNITY-ONLINE", "COMMUNITY-OFFLINE", "DCORD-BOOSTS"] }; }
 });
 

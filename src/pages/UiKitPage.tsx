@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, Bot, CheckCircle2, CircleHelp, Copy, ExternalLink, FileJson, Gem, Layers3, LoaderCircle, Plus, Power, RadioTower, RefreshCw, Search, Server, ShieldCheck, Star, Timer, Trash2, TriangleAlert, Users } from "lucide-react";
 import toast from "react-hot-toast";
@@ -19,7 +19,6 @@ import { OrderReactionOption } from "../components/OrderReactionOption";
 import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDialog";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { BoostStockCounts } from "../components/BoostStockCounts";
-import { SolarixProvider, SolarixStockButton, SolarixStockSummary, useSolarix, type SolarixPreviewOutcome } from "../components/SolarixWorkspace";
 import { OrderAutoReplaceOption } from "../components/OrderAutoReplaceOption";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
@@ -325,7 +324,7 @@ function BoostStockLoadingExample() {
     <Switch checked={loading} onCheckedChange={setLoading} aria-label="Preview stock loading" />
     <fieldset className="service-selector">
       <legend className="field-label">Boost stock source</legend>
-      <div className="service-grid boost-duration-grid" data-provider="solarix">
+      <div className="service-grid boost-duration-grid">
         {[1, 3].map(months => <label key={months} className={`service-option${duration === months ? " is-selected" : ""}`} data-service={`boost-duration-${months}`}>
           <input className="sr-only" type="radio" name="previewBoostDuration" checked={duration === months} disabled={loading} onChange={() => setDuration(months)} />
           <span className="service-option-head" aria-hidden="true"><span className="service-option-icon"><span className="text-sm font-semibold">{months}M</span></span><span className="service-option-state">{duration === months ? "Selected" : "02"}</span></span>
@@ -344,19 +343,10 @@ function ConsoleLoginExample() {
   return <div className="ui-ref-stack"><FilterDropdown label="Sign-in preview state" value={state} onChange={setState} options={[{ value: "ready", label: "Ready" }, { value: "loading", label: "Signing in" }, { value: "invalid", label: "Invalid credentials" }, { value: "connection", label: "Connection error" }]} /><ConsoleLoginCard username={username} password={password} onUsernameChange={setUsername} onPasswordChange={setPassword} loading={state === "loading"} error={state === "invalid" ? "Username or password is incorrect." : state === "connection" ? "Could not connect. Please try again." : ""} onSubmit={event => { event.preventDefault(); setState("invalid"); }} /><p className="ui-ref-hint">Sample form only. No sign-in requests are sent.</p></div>;
 }
 
-function SolarixExampleActions() {
-  const workspace = useSolarix();
+function BoostServiceExample() {
   const [provider, setProvider] = useState<BoostServiceChoice>("salta7");
-  const [invite, setInvite] = useState("sample-server");
-  const [amount, setAmount] = useState(10);
-  const [duration, setDuration] = useState("1m");
-  useEffect(() => { if (provider === "solarix") workspace?.refreshStock(); }, [provider, workspace?.refreshStock]);
-  return <div className="ui-ref-stack"><div className="ui-ref-row"><Button type="button" variant="secondary" size="xs" disabled><Users className="h-3.5 w-3.5" />Members check</Button><SolarixStockButton /></div><BoostServiceField value={provider} onChange={setProvider} />{provider === "solarix" ? <>{workspace?.stock ? <SolarixStockSummary stock={workspace.stock} /> : <Skeleton className="h-24 w-full" />}<form className="ui-ref-stack" onSubmit={event => { event.preventDefault(); workspace?.startOrder({ invite, amount, duration: duration as "1m" | "3m" }); }}><label className="settings-field"><span className="field-label">Sample server invite</span><Input required value={invite} onChange={event => setInvite(event.target.value)} /></label><div className="settings-field-grid"><label className="settings-field"><span className="field-label">Sample boost amount</span><Input type="number" min={2} max={1000} step={2} required value={amount} onChange={event => setAmount(Number(event.target.value))} /></label><FilterDropdown label="Sample boost duration" value={duration} onChange={setDuration} options={[{ value: "1m", label: "1 Month" }, { value: "3m", label: "3 Months" }]} /></div><div><Button type="submit" disabled={workspace?.loading || !workspace?.stock}>Create order</Button></div></form></> : null}</div>;
-}
-
-function SolarixExample() {
-  const [outcome, setOutcome] = useState<SolarixPreviewOutcome>("success");
-  return <div className="ui-ref-stack"><FilterDropdown label="Sample result" value={outcome} onChange={value => setOutcome(value as SolarixPreviewOutcome)} options={[{ value: "success", label: "Completed" }, { value: "success_with_failures", label: "Completed with reported failures" }, { value: "partial", label: "Partial delivery" }, { value: "failed", label: "Rejected request" }, { value: "uncertain", label: "Unconfirmed result" }, { value: "running", label: "Waiting for result" }]} /><SolarixProvider key={outcome} preview previewOutcome={outcome}><SolarixExampleActions /></SolarixProvider></div>;
+  const [disabled, setDisabled] = useState(false);
+  return <div className="ui-ref-stack"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled boost services" /><BoostServiceField value={provider} onChange={setProvider} disabled={disabled} /></div>;
 }
 
 function BotSyncProgressExample() {
@@ -528,9 +518,7 @@ export default function UiKitPage() {
 
         {visible("fields") ? <Section id="fields">
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
-          <Example title="Boost services & SolarixAIO modal" source="src/components/BoostServiceField.tsx · SolarixWorkspace.tsx" code={'<BoostServiceField value={boostProvider} onChange={setBoostProvider} />\n// SolarixAIO selection loads provider stock into the existing form.\n// Create order calls solarix.startOrder({ invite, amount, duration }); shared confirmation must be accepted before delivery.\n// Header Boosts stock uses SolarixStockButton beside Members check.\n// Rejected invite results include Copy message for the shared Bypass Join Application request.\n// Pending ring and indeterminate track settle into a drawn check, completed Badge and staggered result cards.\n// Reduced motion shows static final states. No counts or percentages are fabricated.\n// All preview requests and results use local samples only.'}>
-            <SolarixExample />
-          </Example>
+          <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} />'}><BoostServiceExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>
             <BoostStockLoadingExample />
           </Example>

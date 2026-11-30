@@ -2155,10 +2155,6 @@
     align-items: start;
   }
 
-  .boost-order-grid[data-provider="solarix"] {
-    grid-template-columns: minmax(170px, 220px) minmax(0, 1fr);
-  }
-
   .boost-order-grid .boost-proxy-toggle {
     grid-column: 1 / -1;
   }
@@ -2320,10 +2316,6 @@
 
   .community-speed-profile-options.boost-service-options {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .community-speed-profile-options.boost-service-options.has-solarix {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .community-speed-profile-options button,
@@ -10020,7 +10012,7 @@
 .landing-footer { position: relative; z-index: 2; display: flex; justify-content: space-between; gap: 1rem; border-top: 1px solid var(--app-divider); padding-block: 1.5rem 2rem; color: var(--app-muted); font-size: .75rem; }
 .landing-footer span:first-child { color: var(--app-text-secondary); font-weight: 700; }
 @media (max-width:1100px) { .landing-service-grid { grid-template-columns:repeat(2,1fr); } }
-@media (max-width:760px) { .boost-order-grid,.service-grid.boost-duration-grid,.boost-order-grid[data-provider="solarix"] { grid-template-columns:1fr; } .boost-order-panel { max-width:100%; } }
+@media (max-width:760px) { .boost-order-grid,.service-grid.boost-duration-grid { grid-template-columns:1fr; } .boost-order-panel { max-width:100%; } }
 
 @media (max-width: 760px) {
   .community-join-method-field,
@@ -10040,8 +10032,7 @@
 
   .community-join-method-options,
   .community-speed-profile-options,
-  .community-speed-profile-options.boost-service-options,
-  .community-speed-profile-options.boost-service-options.has-solarix {
+  .community-speed-profile-options.boost-service-options {
     grid-template-columns: 1fr;
   }
 

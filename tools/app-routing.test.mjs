@@ -49,7 +49,6 @@ test("authenticated admin routes render their page inside the protected shell in
     if (name === "react") return { ...React, useEffect() {}, useLayoutEffect() {}, useState: initial => [initial === "loading" ? "authenticated" : initial, () => {}] };
     if (name === "react/jsx-runtime") return jsx;
     if (name === "react-router-dom") return router;
-    if (name === "./components/SolarixWorkspace") return { SolarixProvider: ({ children }) => children, SolarixStockButton: () => null };
     if (name in pages) return { default: () => React.createElement("div", null, pages[name]) };
     return new Proxy({ default: () => null }, { get: (object, key) => object[key] ?? (() => null) });
   } });
