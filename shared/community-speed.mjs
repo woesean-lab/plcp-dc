@@ -60,5 +60,5 @@ export function getCommunitySpeedDescription(profile, delay) {
   const pattern = getCommunitySpeedPattern(profile);
   return pattern && delay !== 0
     ? `${getCommunitySpeedLabel(profile)} (variable ${Math.min(...pattern)}–${Math.max(...pattern)} second delay)`
-    : `${delay} seconds (fully customizable)`;
+    : `${delay} seconds`;
 }
