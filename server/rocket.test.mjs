@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
+import { EventEmitter } from "node:events";
 import ts from "typescript";
 import { createRocketJoiner, createRocketService, normalizeRocketInput, registerRocketRoutes } from "./rocket.mjs";
 import { discordFailureDetails } from "./discord-join-diagnostics.mjs";
@@ -18,7 +19,7 @@ const destination = { guildId: "123456789012345678", invite: "sample-server" };
 const id = "11111111-1111-4111-8111-111111111111";
 const input = { invite: "sample-server", amount: 1, duration: 1 };
 
-function joiner(responses) {
+function joiner(responses, { gatewayUser = { id: "user" }, sessionId = "ready-session" } = {}) {
   const calls = [];
   const join = createRocketJoiner({ send: async (...args) => {
     calls.push(args);
@@ -26,6 +27,11 @@ function joiner(responses) {
     const result = responses.shift();
     if (result instanceof Error) throw result;
     return result;
+  }, withGatewaySession: async (selected, task) => {
+    assert.equal(selected.token, account.token);
+    assert.equal(selected.proxyUrl, account.proxyUrl);
+    assert.equal(calls.length, 0, "REST must wait for Gateway READY");
+    return task(gatewayUser, { sessionId });
   }, answerField: scope.answer, failureDetails: discordFailureDetails });
   return { calls, run: () => join(account, destination) };
 }
@@ -33,9 +39,81 @@ function joiner(responses) {
 test("Rocket joins open servers through Humanizer transport and verifies membership", async () => {
   const api = joiner([ok({ id: "user" }), missing, ok({ guild: { id: destination.guildId } }), ok({ pending: false })]);
   assert.equal((await api.run()).state, "joined");
-  assert.deepEqual(api.calls.find(call => call[3] === "POST"), ["invites/sample-server", account.proxyUrl, account.token, "POST", {}]);
+  assert.deepEqual(api.calls.find(call => call[3] === "POST"), ["invites/sample-server", account.proxyUrl, account.token, "POST", { session_id: "ready-session" }]);
   assert.ok(api.calls.every(call => call[1] === account.proxyUrl && call[2] === account.token));
   assert.equal(api.calls.some(call => /premium|boost|oauth|requests/.test(call[0])), false);
+});
+
+test("Rocket waits for the existing Onliner IDENTIFY workflow and uses its real READY session in the join body", async () => {
+  const sockets = [];
+  class Socket extends EventEmitter {
+    static OPEN = 1;
+    readyState = 1;
+    sent = [];
+    closed = false;
+    constructor(_url, options) { super(); this.options = options; sockets.push(this); }
+    send(value) { this.sent.push(JSON.parse(value)); }
+    close() { this.closed = true; this.emit("close", 1000); }
+  }
+  const gatewayScope = {
+    WebSocket: Socket, discordOnlinerRuntimes: new Map(),
+    createDiscordOnlinerProxyAgent: value => value,
+    setTimeout: () => ({}), clearTimeout() {},
+    setInterval: () => ({ unref() {} }), clearInterval() {}
+  };
+  vm.runInNewContext(["createDiscordGatewayIdentityProperties", "createDiscordGatewayClientState", "runWithHumanizerGatewaySession"].map(fn).join("\n") + ";this.withGateway = runWithHumanizerGatewaySession;", gatewayScope);
+  const calls = [];
+  const responses = [ok({ id: "user" }), missing, ok({ guild: { id: destination.guildId } }), ok({ pending: false })];
+  const join = createRocketJoiner({
+    withGatewaySession: gatewayScope.withGateway,
+    send: async (...args) => { assert.equal(sockets[0].closed, false); calls.push(args); return responses.shift(); },
+    answerField: scope.answer, failureDetails: discordFailureDetails
+  });
+  const result = join(account, destination);
+  assert.equal(calls.length, 0);
+  assert.equal(sockets[0].options.agent, account.proxyUrl);
+  sockets[0].emit("message", JSON.stringify({ op: 10, d: { heartbeat_interval: 45000 } }));
+  const identify = sockets[0].sent[0];
+  assert.equal(identify.op, 2);
+  assert.equal(identify.d.token, account.token);
+  assert.equal(identify.d.properties.os, "Windows");
+  assert.equal(identify.d.properties.browser, "Discord Client");
+  assert.equal(identify.d.properties.device, "desktop");
+  assert.equal(identify.d.capabilities, 16381);
+  assert.equal(identify.d.compress, false);
+  assert.deepEqual(identify.d.client_state, JSON.parse(JSON.stringify(gatewayScope.createDiscordGatewayClientState())));
+  assert.equal(identify.d.intents, undefined);
+  assert.equal(calls.length, 0, "IDENTIFY alone must not start REST requests");
+  sockets[0].emit("message", JSON.stringify({ op: 0, t: "READY", d: { user: { id: "user" }, session_id: "actual-gateway-session" } }));
+  assert.equal((await result).state, "joined");
+  assert.deepEqual(calls.find(call => call[3] === "POST")[4], { session_id: "actual-gateway-session" });
+  assert.equal(sockets[0].closed, true, "Close the temporary connection after the join workflow settles");
+});
+
+test("missing Gateway sessions and mismatched REST/Gateway identities cannot submit a join", async () => {
+  const missingSession = joiner([], { sessionId: "" });
+  await assert.rejects(missingSession.run, /did not return a session ID/);
+  assert.equal(missingSession.calls.length, 0);
+  const mismatched = joiner([ok({ id: "another-user" })]);
+  await assert.rejects(mismatched.run, /does not match its Gateway account/);
+  assert.equal(mismatched.calls.length, 1);
+});
+
+test("a Gateway disconnect between account checks prevents the subsequent join write", async () => {
+  let active = true;
+  const calls = [];
+  const join = createRocketJoiner({
+    withGatewaySession: async (_account, task) => task({ id: "user" }, { sessionId: "session", isActive: () => active }),
+    send: async (...args) => {
+      calls.push(args);
+      if (args[0] === "users/@me") return ok({ id: "user" });
+      active = false;
+      return missing;
+    }, answerField: scope.answer, failureDetails: discordFailureDetails
+  });
+  await assert.rejects(join(account, destination), /Gateway disconnected/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.some(call => call[3] === "POST"), false);
 });
 
 test("Rocket sends Experimental Join form answers without approving the application", async () => {
@@ -136,6 +214,7 @@ test("the production Rocket stock adapter passes only the token for bare, three-
     const adapterScope = {
       createRocketService: value => { adapter = value; }, loadEncryptedSetting() {}, saveEncryptedSetting() {},
       createRocketJoiner: () => {}, sendHumanizerDiscordRequest() {}, answerCommunityApplicationField() {}, discordFailureDetails,
+      runWithHumanizerGatewaySession() {},
       loadBoostTokenStock: async () => stock,
       resolveDiscordInvite: async () => ({ guildId: destination.guildId }),
       reserveDcordProxies: async () => [account.proxyUrl], normalizeDiscordOnlinerProxyUrl: value => value
@@ -168,6 +247,7 @@ test("the production Rocket adapter uses Humanizer headers and retains complete 
   const node = ast.statements.find(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "rocketService"));
   const adapter = node.getText(ast);
   assert.match(adapter, /send: sendHumanizerDiscordRequest/);
+  assert.match(adapter, /withGatewaySession: runWithHumanizerGatewaySession/);
   assert.match(adapter, /extractDcordApiToken\(removeBoostTokenTwoFactor\(token\)\)/);
   assert.doesNotMatch(adapter, /saveBoostTokenStock|processDcordBoostOrder|runDcordBoostToken|salta7Client/);
   const headerScope = { Buffer, createDiscordGatewayIdentityProperties: () => ({ browser_user_agent: "test-agent", system_locale: "en-US" }) };

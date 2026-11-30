@@ -9,11 +9,24 @@ export function normalizeRocketInput(value) {
   return { invite: match[1], amount: value.amount, duration: value.duration };
 }
 
-// Independent join-only workflow. `send` is the existing Humanizer transport,
-// including its identity/header builder and bounded HTTP 429 handling.
-export function createRocketJoiner({ send, answerField, failureDetails }) {
+// Use the existing Onliner IDENTIFY/session workflow before REST. The temporary
+// session belongs to this run; no persistent Onliner account is created.
+// `send` retains Humanizer headers, fingerprint and bounded HTTP 429 handling.
+export function createRocketJoiner({ send, withGatewaySession, answerField, failureDetails }) {
   return async function join({ token, proxyUrl }, { invite, guildId }) {
-    const request = (path, method = "GET", payload) => send(path, proxyUrl, token, method, payload);
+    return withGatewaySession({ id: null, token, proxyUrl, onlinerAccountId: null }, (gatewayUser, gatewaySession) =>
+      joinInSession(token, proxyUrl, invite, guildId, gatewayUser, gatewaySession));
+  };
+
+  async function joinInSession(token, proxyUrl, invite, guildId, gatewayUser, gatewaySession) {
+    const sessionId = String(gatewaySession?.sessionId ?? "").trim();
+    if (!sessionId) throw Object.assign(new Error("Rocket Gateway did not return a session ID. No join was sent."), { uncertain: false });
+    const request = (path, method = "GET", payload) => {
+      if (gatewaySession?.isActive?.() === false) {
+        throw Object.assign(new Error("Rocket Gateway disconnected. No further requests were sent; check this account before retrying."), { uncertain: true });
+      }
+      return send(path, proxyUrl, token, method, payload);
+    };
     const reject = (label, result) => {
       const message = result?.response?.status === 401
         ? `${label} failed (HTTP 401): Discord rejected this account's authentication. Check the saved token and its stock line format before retrying.`
@@ -24,6 +37,9 @@ export function createRocketJoiner({ send, answerField, failureDetails }) {
     };
     const identity = await request("users/@me");
     if (!identity.response.ok || !identity.payload?.id) reject("Rocket account check", identity);
+    if (String(gatewayUser?.id ?? "") !== String(identity.payload.id)) {
+      throw Object.assign(new Error("Rocket REST identity does not match its Gateway account. No join was sent."), { uncertain: false });
+    }
     const memberPath = `guilds/${encodeURIComponent(guildId)}/members/${encodeURIComponent(identity.payload.id)}`;
     const before = await request(memberPath);
     if (before.response.ok && before.payload?.pending !== true) return { state: "already_member", message: "Already in server." };
@@ -31,7 +47,7 @@ export function createRocketJoiner({ send, answerField, failureDetails }) {
 
     // A pending member has already accepted the invite. Do not join it twice.
     if (!before.response.ok) {
-      const accepted = await request(`invites/${encodeURIComponent(invite)}`, "POST", {});
+      const accepted = await request(`invites/${encodeURIComponent(invite)}`, "POST", { session_id: sessionId });
       if (!accepted.response.ok) reject("Rocket invite acceptance", accepted);
       if (accepted.payload?.guild?.id && String(accepted.payload.guild.id) !== String(guildId)) throw new Error("Rocket received a different server from the invite.");
       const after = await request(memberPath);
@@ -54,7 +70,7 @@ export function createRocketJoiner({ send, answerField, failureDetails }) {
     const member = await request(memberPath);
     if (member.response.ok && member.payload?.pending !== true) return { state: "joined", message: "Joined server." };
     return { state: "application_submitted", message: "Application submitted; awaiting server approval." };
-  };
+  }
 }
 
 export function createRocketService({ load, save, claim, prepare, join, now = Date.now }) {

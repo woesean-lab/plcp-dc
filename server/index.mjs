@@ -1041,7 +1041,10 @@ async function runWithHumanizerGatewaySession(account, task) {
     && existingRuntime.bot?.id === account.id
     && existingRuntime.authorizationRouteKey === onlinerAuthorizationRouteKey(account.token, account.proxyUrl)
   ) {
-    return task(existingRuntime.bot);
+    return task(existingRuntime.bot, {
+      sessionId: existingRuntime.sessionId,
+      isActive: () => existingRuntime.state === "connected" && existingRuntime.socket?.readyState === WebSocket.OPEN
+    });
   }
 
   const gatewayUrl = "wss://gateway.discord.gg/?v=10&encoding=json";
@@ -1107,7 +1110,10 @@ async function runWithHumanizerGatewaySession(account, task) {
         }
         taskStarted = true;
         clearTimeout(readyTimeout);
-        Promise.resolve().then(() => task(payload.d?.user)).then(
+        Promise.resolve().then(() => task(payload.d?.user, {
+          sessionId: payload.d?.session_id,
+          isActive: () => !settled && socket.readyState === WebSocket.OPEN
+        })).then(
           (value) => finish(null, value),
           (error) => finish(error instanceof Error ? error : new Error("Gateway profile retry failed."))
         );
@@ -5537,7 +5543,7 @@ const rocketService = createRocketService({
     // Joining does not consume boost slots or remove the original stock lines.
     return { accounts, guildId: server.guildId, guildName: server.guildName };
   },
-  join: createRocketJoiner({ send: sendHumanizerDiscordRequest, answerField: answerCommunityApplicationField, failureDetails: discordFailureDetails })
+  join: createRocketJoiner({ send: sendHumanizerDiscordRequest, withGatewaySession: runWithHumanizerGatewaySession, answerField: answerCommunityApplicationField, failureDetails: discordFailureDetails })
 });
 
 function normalizeBoostTokenList(value) {

@@ -39,13 +39,13 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     const stored = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [record.uniqid]);
     let order = stored.rows[0]?.payload;
     if (order?.provider === "dcord") order = await recoverBoost(order);
-    const base = { externalId: record.external_id, kind: record.kind, amount: record.amount, uniqid: record.uniqid, added: Number(order?.added) || 0 };
+    const base = { externalId: record.external_id, kind: record.kind, amount: record.amount, uniqid: record.uniqid, added: Number(order?.added) || 0, ...(Array.isArray(order?.categoryAllocations) ? { categoryAllocations: order.categoryAllocations.map(item => ({ categoryId: item.categoryId, amount: item.amount })) } : {}) };
     if (!order) return { ...base, status: "REVIEW", message: record.error || "Order creation is unconfirmed. Review this request before retrying; it will not be submitted twice.", deliveryMessage: "" };
     const matches = Number(order.amount) === record.amount && (record.kind === "boosts" ? order.provider === "dcord" : order.provider === "community");
     if (!matches) return { ...base, status: "REVIEW", message: "Stored order does not match the integration request.", deliveryMessage: "" };
     return { ...base, status: String(order.status || "PROCESS"), deliveryMessage: publicBase ? buildEldoradoDeliveryMessage(order, publicBase) : "", serverId: order.serverId };
   };
-  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
+  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true }, publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
   app.post(`${prefix}/validate`, authenticate, async (req, res, next) => {
     try { await validateInvite(req.body); res.json({ ok: true }); }
     catch (error) { if (error.code) return res.status(error.statusCode || 400).json({ code: error.code, message: error.message }); next(error); }
@@ -61,6 +61,12 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     try {
       const { externalId, kind, invite, amount, settings = {} } = req.body || {};
       if (!/^[a-z0-9-]{8,100}$/i.test(String(externalId)) || !["members", "boosts"].includes(kind) || !Number.isSafeInteger(amount) || amount < 1 || amount > 100000) return res.status(400).json({ message: "A valid external order, service and amount are required." });
+      let categoryAllocations;
+      if (kind === "members" && settings.categoryAllocations !== undefined) {
+        const rows = settings.categoryAllocations;
+        if (!Array.isArray(rows) || !rows.length || rows.length > 12 || rows.some(item => typeof item?.categoryId !== "string" || !item.categoryId.trim() || item.categoryId.length > 100 || !Number.isSafeInteger(item.amount) || item.amount < 1) || new Set(rows.map(item => item.categoryId.trim())).size !== rows.length || rows.reduce((sum, item) => sum + item.amount, 0) !== amount) return res.status(400).json({ message: "Category amounts must be unique positive integers and equal the order amount." });
+        categoryAllocations = rows.map(item => ({ categoryId: item.categoryId.trim(), amount: item.amount }));
+      }
       const publicBase = req.eldoradoIntegrationSettings.public_base;
       if (!publicBase) return res.status(503).json({ message: "Save the HTTPS public monitor URL in Settings → plcp-mng integration." });
       const hash = integrationRequestHash({ kind, invite, amount, settings });
@@ -80,7 +86,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       // The durable claim is written before stock reservation. A crash cannot
       // submit another paid order; the deterministic uniqid reconciles saves.
       const body = kind === "members" ? {
-        id: invite, amount, service: settings.service, categoryId: settings.categoryId,
+        id: invite, amount, service: settings.service, categoryId: categoryAllocations?.[0]?.categoryId || settings.categoryId, categoryAllocations,
         delay: settings.delay, speedProfile: settings.speedProfile, joinMethod: settings.joinMethod,
         durationMonths: settings.durationMonths, reactionLimit: settings.reactionLimit, isEldoradoSale: true,
         autoReplace: settings.autoReplace,
@@ -92,7 +98,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       };
       let status = 200, responseBody, thrown;
       const response = { status(code) { status = code; return this; }, json(value) { responseBody = value; return this; } };
-      await (kind === "members" ? createMembers : createBoosts)({ body, integrationOrderId: uniqid }, response, error => { thrown = error; });
+      await (kind === "members" ? createMembers : createBoosts)(Object.assign(Object.create(req), { body, integrationOrderId: uniqid }), response, error => { thrown = error; });
       if (thrown || status >= 400 || !responseBody?.uniqid) {
         await pool.query("UPDATE eldorado_integration_orders SET state='review', error=$2 WHERE external_id=$1", [externalId, "Order creation needs review. Check stock and the saved order before resubmitting."]);
       } else await pool.query("UPDATE eldorado_integration_orders SET state='created' WHERE external_id=$1", [externalId]);
