@@ -61,7 +61,7 @@ const SECTIONS = [
   { id: "lists", title: "Lists & pagination", tags: "members stock select rows per page back next" },
   { id: "feedback", title: "Alerts & feedback", tags: "warning danger progress loading skeleton empty reaction daily monitor humanizer stop run stopping stopped" },
   { id: "overlays", title: "Dialogs & tooltips", tags: "modal confirmation help popup" },
-  { id: "tokens", title: "Colors & typography", tags: "theme text accent border variables" }
+  { id: "tokens", title: "Colors & typography", tags: "theme text accent border variables fonts headings mono" }
 ] as const;
 
 const BUTTONS: { variant: ButtonProps["variant"]; label: string }[] = [
@@ -639,6 +639,13 @@ export default function UiKitPage() {
         </Section> : null}
 
         {visible("tokens") ? <Section id="tokens">
+          <Example title="Font families" source="src/fonts.css · src/index.css · --app-font-*" code={'/* Self-hosted variable fonts, including Turkish characters. */\nbody { font-family: var(--app-font-family); } /* DM Sans */\nh1, h2, h3, h4, h5, h6 { font-family: var(--app-font-heading); } /* Space Grotesk */\ncode, pre, kbd, samp { font-family: var(--app-font-mono); } /* JetBrains Mono */\n// Tailwind: font-sans / font-heading / font-mono'}>
+            <div className="ui-ref-grid">
+              <div className="app-panel-soft ui-ref-surface"><h3 className="app-title text-xl font-bold">Space Grotesk</h3><p className="ui-ref-hint">Page, section and card headings.</p><h4 className="text-sm font-semibold">İşlem durumu · Çığ Şöleni</h4></div>
+              <div className="app-panel-soft ui-ref-surface"><p className="font-semibold">DM Sans</p><p className="ui-ref-hint">Body text, labels and controls.</p><p className="text-sm">İşlem hazır. Üyeler, bağlantılar ve ölçüler.</p><div className="ui-ref-row"><Button type="button" size="xs" variant="secondary" onClick={previewClick}>Continue</Button><Badge variant="success">Ready</Badge></div></div>
+              <div className="app-panel-soft ui-ref-surface"><code className="text-sm">JetBrains Mono</code><p className="ui-ref-hint">Code, payloads and technical values.</p><pre className="text-xs"><code>{'{ "status": "ready" }\n// Türkçe: ğ ı İ ş ç ö ü'}</code></pre></div>
+            </div>
+          </Example>
           <Example title="Brand mark" source="src/index.css · brand-mark / brand-gate-mark" code={'<span className="brand-mark" aria-hidden="true"><span className="brand-letter">P</span></span>\n// Public entry uses the same mark at 64px, with a 30px letter.\n<span className="brand-mark brand-gate-mark" aria-hidden="true"><span className="brand-letter">P</span></span>'}><div className="ui-ref-row"><span className="brand-mark" aria-hidden="true"><span className="brand-letter">P</span></span><span className="brand-mark brand-gate-mark" aria-hidden="true"><span className="brand-letter">P</span></span></div></Example>
           <Example title="Live theme colors" source="src/index.css · :root --app-* variables" code={'/* Use the current theme instead of adding literal colors. */\ncolor: var(--app-text);\nbackground: var(--app-control-bg);\nborder-color: var(--app-border);\n/* Prefer Button, Badge and existing surface classes where available. */'}>
             <div className="ui-ref-colors">{COLORS.map((token) => <div key={token}><span aria-hidden="true" style={{ background: `var(${token})` } as CSSProperties} /><code>{token}</code></div>)}</div>
