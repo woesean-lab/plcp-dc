@@ -639,10 +639,10 @@ export default function UiKitPage() {
         </Section> : null}
 
         {visible("tokens") ? <Section id="tokens">
-          <Example title="Font families" source="src/fonts.css · src/index.css · --app-font-*" code={'/* Self-hosted fonts, including Turkish characters. */\nbody { font-family: var(--app-font-family); } /* Manrope */\nh1, h2, h3, h4, h5, h6 {\n  font-family: var(--app-font-heading); /* Manrope */\n  font-weight: var(--app-font-heading-weight); /* 800 */\n}\ncode, pre, kbd, samp { font-family: var(--app-font-mono); } /* IBM Plex Mono */\n// Tailwind: font-sans / font-heading / font-mono'}>
+          <Example title="Font families" source="src/fonts.css · src/index.css · --app-font-*" code={'/* Self-hosted fonts, including Turkish characters. */\nbody { font-family: var(--app-font-family); } /* Inter Variable */\nh1, h2, h3, h4, h5, h6 {\n  font-family: var(--app-font-heading); /* Inter Tight */\n  font-weight: var(--app-font-heading-weight); /* 800 */\n}\ncode, pre, kbd, samp { font-family: var(--app-font-mono); } /* IBM Plex Mono */\n// Tailwind: font-sans / font-heading / font-mono'}>
             <div className="ui-ref-grid">
-              <div className="app-panel-soft ui-ref-surface"><h3 className="app-title text-xl">Manrope</h3><p className="ui-ref-hint">Page, section and card headings.</p><h4 className="text-sm">İşlem durumu · Çığ Şöleni</h4></div>
-              <div className="app-panel-soft ui-ref-surface"><p className="font-semibold">Manrope</p><p className="ui-ref-hint">Body text, labels and controls.</p><p className="text-sm">İşlem hazır. Üyeler, bağlantılar ve ölçüler.</p><div className="ui-ref-row"><Button type="button" size="xs" variant="secondary" onClick={previewClick}>Continue</Button><Badge variant="success">Ready</Badge></div></div>
+              <div className="app-panel-soft ui-ref-surface"><h3 className="app-title text-xl">Inter Tight</h3><p className="ui-ref-hint">Page, section and card headings.</p><h4 className="text-sm">İşlem durumu · Çığ Şöleni</h4></div>
+              <div className="app-panel-soft ui-ref-surface"><p className="font-semibold">Inter Variable</p><p className="ui-ref-hint">Body text, labels and controls.</p><p className="text-sm">İşlem hazır. Üyeler, bağlantılar ve ölçüler.</p><div className="ui-ref-row"><Button type="button" size="xs" variant="secondary" onClick={previewClick}>Continue</Button><Badge variant="success">Ready</Badge></div></div>
               <div className="app-panel-soft ui-ref-surface"><code className="text-sm">IBM Plex Mono</code><p className="ui-ref-hint">Code, payloads and technical values.</p><pre className="text-xs"><code>{'{ "status": "ready" }\n// Türkçe: ğ ı İ ş ç ö ü'}</code></pre></div>
             </div>
           </Example>
