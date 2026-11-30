@@ -1,3 +1,4 @@
+import { solarixIntegrationStatus } from "./eldorado-integration-solarix.mjs";
 import { getCommunitySpeedDescription } from "../shared/community-speed.mjs";
 import crypto from "node:crypto";
 import { ensureEldoradoIntegrationSettings, readEldoradoIntegrationSettings, integrationKeyMatches } from "./eldorado-integration-settings.mjs";
@@ -23,7 +24,7 @@ export function integrationRequestHash(body) {
   const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
   return crypto.createHash("sha256").update(JSON.stringify(canonical(body))).digest("hex");
 }
-export function registerEldoradoIntegration(app, { pool, readSettings = () => readEldoradoIntegrationSettings(pool), validateInvite, createMembers, createBoosts, recoverBoost, getCatalog }) {
+export function registerEldoradoIntegration(app, { pool, readSettings = () => readEldoradoIntegrationSettings(pool), validateInvite, createMembers, createBoosts, recoverBoost, getCatalog, solarix }) {
   const authenticate = async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     const supplied = String(req.headers.authorization || "").replace(/^Bearer /, "");
@@ -36,6 +37,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     } catch (error) { next(error); }
   };
   const serialize = async (record, publicBase) => {
+    if (record.state === "solarix") return solarixIntegrationStatus(record, solarix);
     const stored = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [record.uniqid]);
     let order = stored.rows[0]?.payload;
     if (order?.provider === "dcord") order = await recoverBoost(order);
@@ -45,7 +47,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     if (!matches) return { ...base, status: "REVIEW", message: "Stored order does not match the integration request.", deliveryMessage: "" };
     return { ...base, status: String(order.status || "PROCESS"), deliveryMessage: publicBase ? buildEldoradoDeliveryMessage(order, publicBase) : "", serverId: order.serverId };
   };
-  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true }, publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
+  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true, boostProviders: ["salta7", "dcord", ...(solarix ? ["solarix"] : [])] }, boostProviders: [...["salta7", "dcord"].map(id => ({ id })), ...(solarix ? [{ id: "solarix", configured: Boolean((await solarix.config()).configured) }] : [])], publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
   app.post(`${prefix}/validate`, authenticate, async (req, res, next) => {
     try { await validateInvite(req.body); res.json({ ok: true }); }
     catch (error) { if (error.code) return res.status(error.statusCode || 400).json({ code: error.code, message: error.message }); next(error); }
@@ -61,6 +63,9 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     try {
       const { externalId, kind, invite, amount, settings = {} } = req.body || {};
       if (!/^[a-z0-9-]{8,100}$/i.test(String(externalId)) || !["members", "boosts"].includes(kind) || !Number.isSafeInteger(amount) || amount < 1 || amount > 100000) return res.status(400).json({ message: "A valid external order, service and amount are required." });
+      const isSolarix = kind === "boosts" && settings.boostProvider === "solarix";
+      if (kind === "boosts" && settings.boostProvider !== undefined && !["salta7", "dcord", "solarix"].includes(settings.boostProvider)) return res.status(400).json({ message: "Choose a valid boost provider." });
+      if (isSolarix && (amount < 2 || amount > 1000 || amount % 2 || ![1, 3].includes(settings.duration))) return res.status(400).json({ message: "Solarix needs 2–1000 even boosts and a 1 or 3 month duration." });
       let categoryAllocations;
       if (kind === "members" && settings.categoryAllocations !== undefined) {
         const rows = settings.categoryAllocations;
@@ -75,13 +80,20 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
         if (existing.rows[0].request_hash !== hash) return res.status(409).json({ message: "This Eldorado order already has a different request. Review the existing order." });
         return res.json(await serialize(existing.rows[0], publicBase));
       }
+      if (isSolarix && (!solarix || !(await solarix.config()).configured)) return res.status(409).json({ message: "Configure Solarix in plcp-dc Settings before submitting an order." });
       await validateInvite({ kind, invite });
       const uniqid = crypto.randomUUID();
-      const inserted = await pool.query("INSERT INTO eldorado_integration_orders (external_id, uniqid, kind, amount, request_hash) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (external_id) DO NOTHING RETURNING *", [externalId, uniqid, kind, amount, hash]);
+      const inserted = await pool.query("INSERT INTO eldorado_integration_orders (external_id, uniqid, kind, amount, request_hash, state) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (external_id) DO NOTHING RETURNING *", [externalId, uniqid, kind, amount, hash, isSolarix ? "solarix" : "creating"]);
       if (!inserted.rows.length) {
         const concurrent = await pool.query("SELECT * FROM eldorado_integration_orders WHERE external_id=$1", [externalId]);
         if (concurrent.rows[0].request_hash !== hash) return res.status(409).json({ message: "Concurrent request differs from the existing order." });
         return res.json(await serialize(concurrent.rows[0], publicBase));
+      }
+      // The Solarix route marker is claimed before its existing service may spend.
+      if (isSolarix) {
+        try { await solarix.start({ requestId: uniqid, invite, amount, duration: settings.duration === 3 ? "3m" : "1m" }); }
+        catch { await pool.query("UPDATE eldorado_integration_orders SET error=$2 WHERE external_id=$1", [externalId, "Solarix creation needs review; it will not be submitted twice."]); }
+        return res.json(await serialize(inserted.rows[0], publicBase));
       }
       // The durable claim is written before stock reservation. A crash cannot
       // submit another paid order; the deterministic uniqid reconciles saves.

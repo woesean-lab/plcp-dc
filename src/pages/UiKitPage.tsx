@@ -20,7 +20,6 @@ import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDial
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { SolarixProvider, SolarixStockButton, SolarixStockSummary, useSolarix, type SolarixPreviewOutcome } from "../components/SolarixWorkspace";
-import { BoostTokenFormatOption } from "../components/BoostTokenFormatOption";
 import { RocketProvider, RocketRunButton, RocketRunResults, useRocket } from "../components/RocketWorkspace";
 import type { RocketRun } from "../lib/rocket";
 import { OrderAutoReplaceOption } from "../components/OrderAutoReplaceOption";
@@ -494,7 +493,6 @@ export default function UiKitPage() {
   const [checked, setChecked] = useState(true);
   const [promotion, setPromotion] = useState(true);
   const [gatewayBeforeAuth, setGatewayBeforeAuth] = useState(false);
-  const [removeTwoFactor, setRemoveTwoFactor] = useState(true);
   const [autoReplace, setAutoReplace] = useState(false);
   const [switchOn, setSwitchOn] = useState(true);
   const [stockAuthorizationBot, setStockAuthorizationBot] = useState("");
@@ -553,9 +551,8 @@ export default function UiKitPage() {
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>
             <BoostStockLoadingExample />
           </Example>
-          <Example title="Boost request token format" source="src/components/BoostTokenFormatOption.tsx" code={'<BoostTokenFormatOption checked={removeTwoFactor} onChange={setRemoveTwoFactor} disabled={creating} />\n// Only four-part request lines lose their last field. Stored tokens remain unchanged.'}><BoostTokenFormatOption checked={removeTwoFactor} onChange={setRemoveTwoFactor} /></Example>
           <Example title="On/Off switch" source="src/components/ui/switch.tsx · switch.css" code={'<Switch checked={enabled} onCheckedChange={setEnabled} aria-label="Use bot for new orders" />\n// Green On, red Off, sliding thumb; supports keyboard, focus and disabled states.'}><div className="flex flex-wrap items-center gap-3"><Switch checked={switchOn} onCheckedChange={setSwitchOn} aria-label="Sample new-order setting" /><Switch checked disabled onCheckedChange={() => {}} aria-label="Disabled On switch" /><Switch checked={false} disabled onCheckedChange={() => {}} aria-label="Disabled Off switch" /></div></Example>
-          <Example title="Order auto-replace" source="src/components/OrderAutoReplaceOption.tsx" code={'<OrderAutoReplaceOption checked={enabled} onChange={setEnabled} disabled={creating} />'}><div className="ui-ref-stack"><OrderAutoReplaceOption checked={autoReplace} onChange={setAutoReplace} /><OrderAutoReplaceOption checked onChange={() => {}} disabled /></div></Example>
+          <Example title="Members order auto-replace" source="src/components/OrderAutoReplaceOption.tsx" code={'<OrderAutoReplaceOption checked={enabled} onChange={setEnabled} disabled={creating} />\n// Members orders opt in here. Boost orders use the Boosts round limit in Settings.'}><div className="ui-ref-stack"><OrderAutoReplaceOption checked={autoReplace} onChange={setAutoReplace} /><OrderAutoReplaceOption checked onChange={() => {}} disabled /></div></Example>
           <Example title="Inputs & compact search" source="src/components/ui/input.tsx · community-member-search" code={'import { Input } from "@/components/ui/input";\n\n<label><span className="field-label">Server invite</span><Input placeholder="discord.gg/yourcode" /></label>\n<label className="community-member-search">\n  <Search className="h-3.5 w-3.5" />\n  <Input type="search" aria-label="Search members" placeholder="Search username, name or ID…" />\n</label>'}>
             <div className="ui-ref-grid"><label className="ui-ref-field"><span className="field-label">Server invite</span><Input placeholder="discord.gg/yourcode" /></label><label className="ui-ref-field"><span className="field-label">Disabled field</span><Input disabled value="Unavailable" readOnly /></label><label className="community-member-search"><Search className="h-3.5 w-3.5" aria-hidden="true" /><Input type="search" aria-label="Sample member search" placeholder="Search username, name or ID…" /></label></div>
           </Example>

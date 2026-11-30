@@ -50,7 +50,7 @@ export default function AutoReplaceSettings({ preview = false }: { preview?: boo
           <Input type="number" min={0} max={100} step={1} required disabled={loading || saving || !saved} value={draft[key]}
             onChange={event => { setDraft(current => ({ ...current, [key]: event.target.value })); }} />
         </label>)}
-        <p className="settings-field-note">0 disables auto-replace. Limits apply per order, including existing orders with Auto-replace enabled. Maximum 100 rounds.</p>
+        <p className="settings-field-note">0 disables auto-replace. The Boosts limit applies to all boost orders; the Members limit applies to orders with Auto-replace enabled. Maximum 100 rounds per order.</p>
         {error ? <p className="text-xs text-[var(--app-danger)]" role="alert">{error}</p> : null}
       </div>
       <footer className="settings-card-footer"><div>

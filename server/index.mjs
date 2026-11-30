@@ -5491,6 +5491,7 @@ async function revealDcordOrderTokens(order) {
 
   return {
     ...order,
+    autoReplace: (await readAutoReplaceSettings()).boosts > 0,
     dcordResults: order.dcordResults.map((result, index) => {
       if (!result || typeof result !== "object" || Array.isArray(result)) return result;
       const fullToken = assignedTokens[index] || usedTokenById.get(result.usedTokenId);
@@ -15210,7 +15211,7 @@ async function createBoostOrder(req, res, next) {
       provider: "dcord",
       boostProvider,
       removeTwoFactor,
-      autoReplace: req.body?.autoReplace === true,
+      autoReplace: true,
       autoReplaceRounds: 0,
       service: "DCORD-BOOSTS",
       serverId: serverInfo.guildId,
@@ -15293,7 +15294,7 @@ async function validateEldoradoIntegrationInvite(input) {
 }
 registerEldoradoIntegrationSettings(app, { pool, requireSession });
 registerEldoradoIntegration(app, { pool, validateInvite: validateEldoradoIntegrationInvite,
-  createMembers: createCommunityOrder, createBoosts: createBoostOrder, recoverBoost: recoverStaleDcordBoostOrder,
+  createMembers: createCommunityOrder, createBoosts: createBoostOrder, recoverBoost: recoverStaleDcordBoostOrder, solarix: solarixService,
   getCatalog: async () => { const config = await getCommunityOAuthConfig(); const categories = await pool.query("SELECT id,name,join_methods,is_periodic,reaction_use_enabled FROM community_stock_categories WHERE guild_id=$1 ORDER BY name", [config.guildId]); return { categories: categories.rows, services: ["COMMUNITY-ONLINE", "COMMUNITY-OFFLINE", "DCORD-BOOSTS"] }; }
 });
 

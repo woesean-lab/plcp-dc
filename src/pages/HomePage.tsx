@@ -172,7 +172,6 @@ import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
 import { copyBoostBypassInviteMessage } from "../lib/boost-invite-message";
 import { useSolarix } from "../components/SolarixWorkspace";
-import { BoostTokenFormatOption } from "../components/BoostTokenFormatOption";
 import { saveSalta7ApiKey, clearSalta7ApiKey, checkSalta7Connection } from "../lib/integration";
 import { BoostStockStatus, boostStockOrderLink } from "../components/BoostStockStatus";
 import { OrderAutoReplaceOption } from "../components/OrderAutoReplaceOption";
@@ -185,7 +184,6 @@ const EMPTY_FORM = {
   duration: 1 as 1 | 3,
   boostStockPool: "regular" as "regular" | "rotating",
   boostProvider: "salta7" as BoostServiceChoice,
-  removeTwoFactor: true,
   autoReplace: false,
   useProxy: true,
   concurrency: 1,
@@ -3063,8 +3061,7 @@ export default function HomePage() {
       uniqid: created.uniqid,
       provider: payloadIsBoost ? "dcord" : "community",
       boostProvider: payloadIsBoost ? payload.boostProvider : undefined,
-      removeTwoFactor: payloadIsBoost ? payload.removeTwoFactor : undefined,
-      autoReplace: payload.autoReplace,
+      autoReplace: payloadIsBoost ? undefined : payload.autoReplace,
       service: payload.service,
       serverId,
       serverName,
@@ -3133,8 +3130,7 @@ export default function HomePage() {
       duration: selectedIsBoost ? form.duration : undefined,
       boostStockPool: selectedIsBoost ? form.boostStockPool : undefined,
       boostProvider: selectedIsBoost && form.boostProvider !== "solarix" && form.boostProvider !== "rocket" ? form.boostProvider : undefined,
-      removeTwoFactor: selectedIsBoost ? form.removeTwoFactor : undefined,
-      autoReplace: form.autoReplace,
+      autoReplace: selectedIsBoost ? undefined : form.autoReplace,
       useProxy: selectedIsBoost ? form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" : undefined,
       concurrency: selectedIsBoost ? form.concurrency : undefined,
       categoryId: selectedIsCommunity ? form.communityCategoryId : undefined,
@@ -3913,9 +3909,6 @@ export default function HomePage() {
                               }}
                             />
                           </label>
-
-                          <BoostTokenFormatOption checked={form.removeTwoFactor} disabled={creating} onChange={removeTwoFactor => setForm(current => ({ ...current, removeTwoFactor }))} />
-                          <OrderAutoReplaceOption checked={form.autoReplace} disabled={creating} onChange={autoReplace => setForm(current => ({ ...current, autoReplace }))} />
 
                           {form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" ? <label className="boost-proxy-toggle is-enabled">
                             <input
@@ -5196,7 +5189,6 @@ export default function HomePage() {
                   {orderConfirmationPayload.duration ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.boostStockPool === "rotating" ? "Rotating stock · 30 days" : `${orderConfirmationPayload.duration} month`}</span> : null}
                   {orderConfirmationPayload.concurrency ? <span><Users className="h-3.5 w-3.5" />{orderConfirmationPayload.concurrency} workers</span> : null}
                   {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{orderConfirmationPayload.boostProvider === "salta7" ? "Salta7" : "Dcord"}</span> : null}
-                  {orderConfirmationPayload.duration && orderConfirmationPayload.removeTwoFactor ? <span><ShieldCheck className="h-3.5 w-3.5" />Remove 2FA field · request only</span> : null}
                   {orderConfirmationPayload.autoReplace ? <span><RefreshCw className="h-3.5 w-3.5" />Auto-replace enabled · Settings round limit</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && orderConfirmationPayload.joinMethod !== "directly" ? <span><Bot className="h-3.5 w-3.5" />Automatic bot assignment</span> : null}
                   {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider !== "salta7" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}

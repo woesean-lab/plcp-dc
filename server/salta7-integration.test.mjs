@@ -41,6 +41,31 @@ test("invalid provider cannot reserve or submit stock",async()=>{
   assert.equal(api.saved.length,0);assert.equal(api.processing.length,0);assert.equal(api.proxyReservations.length,0);
 });
 
+test("boost creation uses Settings-managed replacement and keeps default request formatting without form flags", async () => {
+  for (const boostProvider of ["salta7", "dcord"]) {
+    for (const autoReplace of [undefined, false]) {
+      const api = createRoute();
+      await api.run({ boostProvider, autoReplace });
+      assert.equal(api.saved[0].autoReplace, true);
+      assert.equal(api.saved[0].removeTwoFactor, true);
+    }
+  }
+});
+
+test("boost status exposes current Settings enablement without overwriting the saved order", async () => {
+  let boosts = 0;
+  const scope = { loadDcordOrderTokens: async () => [], readAutoReplaceSettings: async () => ({ members: 3, boosts }) };
+  vm.runInNewContext(fn("revealDcordOrderTokens") + ";this.reveal=revealDcordOrderTokens;", scope);
+  for (const autoReplace of [undefined, false, true]) {
+    const order = { uniqid: "boost-test", provider: "dcord", autoReplace, dcordResults: [] };
+    for (const limit of [0, 3, 0]) {
+      boosts = limit;
+      assert.equal((await scope.reveal(order)).autoReplace, limit > 0);
+      assert.equal(order.autoReplace, autoReplace);
+    }
+  }
+});
+
 function worker(result) {
   const saved=[],submissions=[],scheduled=[],returned=[];
   const scope={dcordOrderProcessingJobs:new Set(),dcordOrderPausedJobs:new Set(),dcordRetryBaseMs:1,dcordTaskPollIntervalMs:5,dcordMaxRetryAttempts:12,

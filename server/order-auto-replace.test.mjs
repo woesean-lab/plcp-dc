@@ -43,6 +43,14 @@ test("boost rounds skip partial/successful/returned/uncertain/provider/server ou
   }
 });
 
+test("boost eligibility no longer requires the legacy per-order checkbox", () => {
+  for (const boostProvider of ["salta7", "dcord"]) {
+    for (const autoReplace of [false, undefined, true]) {
+      assert.deepEqual(getAutoReplaceIndices(boostOrder({ boostProvider, autoReplace }), deps), [0, 1]);
+    }
+  }
+});
+
 const pgRuntime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
 const pgOptions = { skip: !fs.existsSync(pgRuntime) };
 async function database(run) {
@@ -78,6 +86,36 @@ test("persisted limits stop repeated failures across runner restarts and respect
   await runner()();
   assert.equal((await read("members")).autoReplaceRounds, 3);
   assert.equal((await read("boosts")).autoReplaceRounds, 1);
+}));
+
+test("live Boosts settings alone enable legacy orders and disabling preserves the round budget", pgOptions, async () => database(async ({ pool, write, read }) => {
+  await write(boostOrder({ uniqid: "legacy-false", autoReplace: false }));
+  const legacyMissing = boostOrder({ uniqid: "legacy-missing" });
+  delete legacyMissing.autoReplace;
+  await write(legacyMissing);
+  await write(memberOrder({ autoReplace: false }));
+  let limits = { members: 3, boosts: 0 };
+  const calls = [];
+  const scan = createAutoReplaceRunner({ pool, ...deps, readSettings: async () => limits,
+    replaceMembers: async () => assert.fail("Members still require opt-in"),
+    replaceBoosts: async order => calls.push([order.uniqid, order.autoReplaceRounds]),
+    onError: error => assert.fail(String(error)) });
+  await scan();
+  assert.deepEqual(calls, []);
+  assert.equal((await read("legacy-false")).autoReplaceRounds, 0);
+  assert.equal((await read("legacy-false")).autoReplaceStopped, undefined);
+  limits = { ...limits, boosts: 1 };
+  await scan(); await scan();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(new Set(calls.map(([id]) => id)), new Set(["legacy-false", "legacy-missing"]));
+  assert.equal((await read("legacy-false")).autoReplaceStopped, "limit_reached");
+  limits = { ...limits, boosts: 0 };
+  await scan();
+  assert.equal(calls.length, 2);
+  limits = { ...limits, boosts: 2 };
+  await scan();
+  assert.equal(calls.length, 4);
+  assert.equal((await read("legacy-missing")).autoReplaceRounds, 2);
 }));
 
 test("no stock stops future rounds; successful orders and busy deliveries do not consume rounds", pgOptions, async () => database(async ({ pool, write, read }) => {
