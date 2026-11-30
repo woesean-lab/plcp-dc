@@ -4,7 +4,7 @@ import { getCommunityResultAllocation, getCommunityCategoryName } from '../share
 
 const fail = (message, statusCode = 409) => Object.assign(new Error(message), { statusCode });
 
-export function planCommunityDeliveryTransfer(order, destination, id, now = Date.now(), allowedStatuses = COMMUNITY_DELIVERY_TRANSFER_DEFAULT_STATUSES) {
+export function planCommunityDeliveryTransfer(order, destination, id, now = Date.now(), allowedStatuses = COMMUNITY_DELIVERY_TRANSFER_DEFAULT_STATUSES, requestedVia) {
   const eligibility = getCommunityDeliveryTransfer(order, now, allowedStatuses);
   if (!eligibility.allowed) throw fail(eligibility.reason);
   if (!destination?.serverInfo?.guildId || destination.serverInfo.guildId === order.serverId) throw fail('Choose an invite for a different Discord server.', 400);
@@ -13,6 +13,7 @@ export function planCommunityDeliveryTransfer(order, destination, id, now = Date
   if (ids.some(value => !/^\d{16,22}$/.test(value)) || new Set(ids).size !== ids.length
     || ids.length > Number(order.amount) - Number(order.added || 0)) throw fail('The waiting member list needs to be refreshed before transferring.');
   const transferredAt = new Date(now).toISOString();
+  const requestOrigin = ['admin', 'monitor'].includes(requestedVia) ? { requestedVia } : {};
   const allocations = (order.categoryAllocations || []).flatMap(allocation => {
     const amount = queued.filter(member => getCommunityResultAllocation(order, member) === allocation).length;
     return amount ? [{ ...allocation, amount, added: 0 }] : [];
@@ -32,7 +33,8 @@ export function planCommunityDeliveryTransfer(order, destination, id, now = Date
     supportStartedAt: order.supportStartedAt || order.createdAt || order.created_at,
     categoryAllocations: allocations,
     reactionDailyLimit: 0, reactionCapacity: 0, reactionRequests: [],
-    transferredFrom: { orderId: order.uniqid, transferredAt },
+    transferredFrom: { orderId: order.uniqid, transferredAt, amount: ids.length,
+      ...(order.serverName ? { serverName: order.serverName } : {}), ...requestOrigin },
     communityResults: queued.map(member => ({
       discordUserId: member.discordUserId, username: member.username, avatarUrl: member.avatarUrl ?? null,
       categoryId: member.categoryId, categoryName: member.categoryName, allocationId: member.allocationId,
@@ -44,7 +46,7 @@ export function planCommunityDeliveryTransfer(order, destination, id, now = Date
     'customBot', 'automaticBot', 'oauthOnly', 'isEldoradoSale']) if (order[key] !== undefined) next[key] = order[key];
   next.categoryName = getCommunityCategoryName(allocations, order.categoryName);
   if (destination.inviteRestriction) next.inviteRestriction = destination.inviteRestriction;
-  const receipt = { orderId: id, amount: ids.length, serverName: target.guildName, transferredAt };
+  const receipt = { orderId: id, amount: ids.length, serverName: target.guildName, transferredAt, ...requestOrigin };
   const moved = new Set(ids);
   const source = {
     ...order, status: Number(order.added) > 0 ? 'PARTIAL' : 'CANCELLED', waitingCode: null,
@@ -56,6 +58,24 @@ export function planCommunityDeliveryTransfer(order, destination, id, now = Date
     } : member)
   };
   return { source, order: next, memberIds: ids };
+}
+
+// Enrich legacy destinations from the matching source receipt without changing
+// stored orders or guessing who initiated an old transfer.
+export async function hydrateCommunityTransferOrigin(order, loadOrder) {
+  const origin = order?.transferredFrom;
+  if (order?.provider !== 'community' || typeof origin?.orderId !== 'string'
+    || !origin.orderId.trim() || origin.orderId === order.uniqid
+    || Number.isInteger(origin.amount) && origin.amount > 0) return order;
+  const source = await loadOrder(origin.orderId);
+  const receipt = source?.remainingTransfer;
+  if (source?.provider !== 'community' || receipt?.orderId !== order.uniqid) return order;
+  return { ...order, transferredFrom: {
+    ...origin,
+    ...(Number.isInteger(receipt.amount) && receipt.amount > 0 ? { amount: receipt.amount } : {}),
+    ...(source.serverName ? { serverName: source.serverName } : {}),
+    ...(['admin', 'monitor'].includes(receipt.requestedVia) ? { requestedVia: receipt.requestedVia } : {})
+  } };
 }
 
 export function createCommunityDeliveryTransferPreviewHandler({ pool, resolveDestination,
@@ -86,7 +106,7 @@ export function createCommunityDeliveryTransferPreviewHandler({ pool, resolveDes
   };
 }
 
-export function createCommunityDeliveryTransferHandler({ pool, resolveDestination, prepareStock, saveBot, sanitize, activate,
+export function createCommunityDeliveryTransferHandler({ pool, resolveDestination, prepareStock, saveBot, sanitize, activate, requestedVia,
   readSettings = async () => ({ statuses: [...COMMUNITY_DELIVERY_TRANSFER_DEFAULT_STATUSES] }),
   makeId = () => crypto.randomBytes(16).toString('hex'), onActivationError = console.error }) {
   return async (req, res, next) => {
@@ -126,7 +146,7 @@ export function createCommunityDeliveryTransferHandler({ pool, resolveDestinatio
       if (['starting', 'running'].includes(current.membersLeaveJob?.status) || ['starting', 'running'].includes(current.autoLeaveJob?.status)) throw fail('Wait for the member operation to finish before transferring.');
       // Re-read after Discord resolution and the order lock: settings may have changed meanwhile.
       const settings = await readSettings();
-      const plan = planCommunityDeliveryTransfer(current, { ...destination, inviteValue: invite }, makeId(), Date.now(), settings.statuses);
+      const plan = planCommunityDeliveryTransfer(current, { ...destination, inviteValue: invite }, makeId(), Date.now(), settings.statuses, requestedVia);
       if (req.body?.expectedAmount !== undefined && req.body.expectedAmount !== plan.order.amount) throw fail('The waiting member count changed. Review the transfer again.');
       await prepareStock(client, current, destination, plan.memberIds);
       await client.query('INSERT INTO tracked_orders (uniqid, payload, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())', [plan.order.uniqid, JSON.stringify(plan.order)]);
@@ -156,6 +176,9 @@ export const COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL = `
 CREATE OR REPLACE FUNCTION pulcip_preserve_delivery_transfer() RETURNS trigger LANGUAGE plpgsql AS $guard$
 DECLARE previous_members jsonb; incoming_ids jsonb;
 BEGIN
+  IF OLD.payload->'transferredFrom' IS NOT NULL AND OLD.payload->'transferredFrom' <> 'null'::jsonb THEN
+    NEW.payload := NEW.payload || jsonb_build_object('transferredFrom', OLD.payload->'transferredFrom');
+  END IF;
   IF OLD.payload->'remainingTransfer' IS NULL THEN RETURN NEW; END IF;
   IF NEW.payload->'remainingTransfer' IS DISTINCT FROM OLD.payload->'remainingTransfer' THEN
     NEW.payload := NEW.payload || jsonb_build_object('remainingTransfer', OLD.payload->'remainingTransfer',

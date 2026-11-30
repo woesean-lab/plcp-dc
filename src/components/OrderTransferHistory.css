@@ -1,0 +1,17 @@
+.order-transfer-history { min-width: 0; border-bottom: 1px solid var(--app-divider); background: var(--app-surface-soft); }
+.order-transfer-history > article + article { border-top: 1px solid var(--app-divider); }
+.order-transfer-history-heading { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 16px 18px; }
+.order-transfer-history-heading > div { flex: 1; min-width: 0; }
+.order-transfer-history-heading h3 { margin-top: 4px; color: var(--app-text); font-size: 14px; overflow-wrap: anywhere; }
+.order-transfer-history-heading p:not(.app-kicker) { margin-top: 5px; color: var(--app-muted); font-size: 11px; line-height: 1.5; }
+.order-transfer-history-heading > .ui-button { flex-shrink: 0; }
+.order-transfer-history-fields strong { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .order-transfer-history-heading { flex-wrap: wrap; }
+  .order-transfer-history-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .order-transfer-history-heading { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: start; padding: 14px 12px; }
+  .order-transfer-history-heading > .ui-button { grid-column: 2; justify-self: start; max-width: 100%; }
+  .order-transfer-history-fields { grid-template-columns: minmax(0, 1fr); }
+}

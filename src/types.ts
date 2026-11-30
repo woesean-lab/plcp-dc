@@ -186,10 +186,18 @@ export interface CommunityDeliveryTransferPreview {
   waitingForBot: boolean;
 }
 
+export interface OrderTransferRecord {
+  orderId: string;
+  transferredAt: string;
+  amount?: number;
+  serverName?: string;
+  requestedVia?: "admin" | "monitor";
+}
+
 export interface OrderStatusResponse {
   deliveryTransferStatuses?: string[];
-  remainingTransfer?: { orderId: string; amount: number; serverName: string; transferredAt: string };
-  transferredFrom?: { orderId: string; transferredAt: string };
+  remainingTransfer?: OrderTransferRecord & { amount: number; serverName: string };
+  transferredFrom?: OrderTransferRecord;
   automaticBot?: boolean;
   poolBotId?: string;
   customBot?: boolean;

@@ -28,6 +28,7 @@ import { BoostTokenResultRow } from "../components/BoostTokenResultRow";
 import { OrderDetailDisclosure } from "../components/OrderDetailDisclosure";
 import { OrderDetailsLayout } from "../components/OrderDetailsLayout";
 import { OrderBotField } from "../components/OrderBotField";
+import { OrderTransferHistory } from "../components/OrderTransferHistory";
 import { OrderStatusIndicator } from "../components/OrderStatusIndicator";
 import { RemainingMembersTransferCard } from "../components/RemainingMembersTransferCard";
 import DeliveryTransferSettings from "../components/DeliveryTransferSettings";
@@ -304,6 +305,22 @@ function ReactionOptionExample() {
   const [enabled, setEnabled] = useState(true);
   const [limit, setLimit] = useState(100);
   return <OrderReactionOption enabled={enabled} memberCount={500} dailyLimit={limit} onEnabledChange={setEnabled} onDailyLimitChange={setLimit} />;
+}
+
+function OrderTransferHistoryExample() {
+  const [mode, setMode] = useState("incoming");
+  const incoming = { orderId: "preview-source-order", transferredAt: "2026-11-30T12:00:00Z", amount: 302, serverName: "Original community", requestedVia: "monitor" as const };
+  const outgoing = { orderId: "preview-destination-order", transferredAt: "2026-11-30T13:00:00Z", amount: 200, serverName: "Destination community", requestedVia: "admin" as const };
+  const order = {
+    transferredFrom: mode === "legacy" ? { orderId: incoming.orderId, transferredAt: incoming.transferredAt }
+      : ["incoming", "chained"].includes(mode) ? incoming : undefined,
+    remainingTransfer: ["outgoing", "chained"].includes(mode) ? outgoing : undefined
+  };
+  return <div className="ui-ref-stack">
+    <div className="stock-duration-filter flex-wrap" role="group" aria-label="Order transfer history preview">{["incoming", "legacy", "outgoing", "chained", "regular"].map(value => <button key={value} type="button" className={mode === value ? "is-active" : ""} aria-pressed={mode === value} onClick={() => setMode(value)}>{value}</button>)}</div>
+    <div className="app-panel lookup-workspace"><OrderTransferHistory order={order} formatTime={value => value.includes("T13:") ? "Nov 30, 2026, 1:00 PM" : "Nov 30, 2026, 12:00 PM"} /></div>
+    {mode === "regular" ? <p className="ui-ref-hint">Regular orders have no transfer history section.</p> : null}
+  </div>;
 }
 
 function OrderOverviewExample() {
@@ -585,6 +602,7 @@ export default function UiKitPage() {
         </Section> : null}
 
         {visible("panels") ? <Section id="panels">
+          <Example title="Order transfer history" source="src/components/OrderTransferHistory.tsx · OrderPage.tsx" code={'<OrderTransferHistory order={order} formatTime={formatTime} />\n// Visible below the admin order header, independent of delivery status.\n// Source/destination links, original transfer count, server, date and request channel.\n// Legacy request channels remain Not recorded.'}><OrderTransferHistoryExample /></Example>
           <Example title="Console sign-in" source="src/components/ConsoleLoginCard.tsx · pages/LoginPage.tsx" code={'<ConsoleLoginCard username={username} password={password}\n  loading={loading} error={error}\n  onUsernameChange={setUsername} onPasswordChange={setPassword}\n  onSubmit={handleSubmit} />\n// /console uses this card in a centered page.\n// Shared Input, SecretField and Button retain their states.\n// Inline errors; pending requests are deduplicated. Preview never calls authentication APIs.'}><ConsoleLoginExample /></Example>
           <Example title="OAuth import/export target" source="src/components/OAuthBotTargetField.tsx" code={'<OAuthBotTargetField value={botId} onChange={setBotId} />\n// Bot selection lives inside import/export dialogs. Account sync lives in Settings → Bots.'}><OAuthBotTargetField value={stockAuthorizationBot} onChange={setStockAuthorizationBot} defaultName="Members bot" preview /></Example>
           <Example title="Members bot actions" source="src/components/BotPoolSettings.tsx · BotDirectory.tsx · BotSettingsDialog.tsx · BotServersDialog.tsx" code={'<BotPoolSettings preview />\n// Bot directory with search, account counts, aligned delivery columns and shared icon-sm actions.\n// Use for new orders is a shared sliding On/Off Switch in row actions.\n// Shared OnlinerStatusField shows the independent Bots runtime status.\n// Bot proxies edits a separate encrypted pool in the existing native dialog.\n// Antenna connects with Rich Presence off; the same dangerGhost Power action disconnects, including failed/offline profiles.\n// Save confirmations use the shared Toaster; default starts off.\n// Assignment compares PROCESS remaining members, PROCESS order count, then oldest assignment; live reservations also count.\n// Pool bot Accounts Sync includes category/All categories selection; preview totals follow the scope.\n// Edit and server management open native dialogs.\n// The default bot has no Sync action; previews only update sample state.'}><BotPoolSettings preview /></Example>

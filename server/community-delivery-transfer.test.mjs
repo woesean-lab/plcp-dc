@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { planCommunityDeliveryTransfer, createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from './community-delivery-transfer.mjs';
+import { planCommunityDeliveryTransfer, createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from './community-delivery-transfer.mjs';
 import { getCommunityDeliveryTransfer } from '../shared/community-delivery-transfer.mjs';
 import { COMMUNITY_ORDER_CATEGORY_GUARD_SQL } from './community-order-category-guard.mjs';
 
@@ -24,6 +24,35 @@ const original = (overrides = {}) => ({
   ], ...overrides
 });
 const destination = { serverInfo: { guildId: '987654321098765432', guildName: 'New server' }, inviteValue: 'https://discord.gg/new', config: { clientId: 'bot', botToken: 'test-secret', orderBotId: 'source' } };
+
+test('transfer audit snapshots both ends and only accepts the configured request channel', () => {
+  for (const requestedVia of ['monitor', 'admin', undefined, 'untrusted']) {
+    const source = original();
+    const plan = planCommunityDeliveryTransfer(source, destination, 'next', now, ['INVITES PAUSED'], requestedVia);
+    assert.deepEqual(plan.order.transferredFrom, {
+      orderId: 'source', amount: 2, serverName: 'Old server', transferredAt: new Date(now).toISOString(),
+      ...(['monitor', 'admin'].includes(requestedVia) ? { requestedVia } : {})
+    });
+    assert.equal(plan.source.remainingTransfer.requestedVia, plan.order.transferredFrom.requestedVia);
+    assert.equal(source.transferredFrom, undefined);
+  }
+});
+
+test('legacy transfer origins are enriched only from a matching receipt without inferring a requester', async () => {
+  const legacy = { uniqid: 'next', provider: 'community', amount: 999,
+    transferredFrom: { orderId: 'source', transferredAt: new Date(now).toISOString() } };
+  const source = { provider: 'community', serverName: 'Original server', remainingTransfer: { orderId: 'next', amount: 302 } };
+  const enriched = await hydrateCommunityTransferOrigin(legacy, async id => { assert.equal(id, 'source'); return source; });
+  assert.equal(enriched.transferredFrom.amount, 302);
+  assert.equal(enriched.transferredFrom.serverName, 'Original server');
+  assert.equal(enriched.transferredFrom.requestedVia, undefined);
+  assert.equal(legacy.transferredFrom.amount, undefined);
+  assert.equal(enriched.amount, 999);
+  assert.equal(await hydrateCommunityTransferOrigin(legacy, async () => undefined), legacy);
+  assert.equal(await hydrateCommunityTransferOrigin(legacy, async () => ({ ...source, remainingTransfer: { orderId: 'another', amount: 302 } })), legacy);
+  const complete = { ...legacy, transferredFrom: { ...enriched.transferredFrom, requestedVia: 'monitor' } };
+  assert.equal(await hydrateCommunityTransferOrigin(complete, async () => { throw Error('No lookup needed'); }), complete);
+});
 
 test('server preview returns only public metadata and never writes or activates an order', async () => {
   let order = original({ expiredAt: '2099-12-01', categoryAllocations: [] });
@@ -124,7 +153,7 @@ test('real database transaction preserves grants, returns the same order on retr
       return db.query(sql, args);
     }, release() {}
   }) };
-  const handler = createCommunityDeliveryTransferHandler({ pool, makeId: () => nextId,
+  const handler = createCommunityDeliveryTransferHandler({ pool, makeId: () => nextId, requestedVia: 'monitor',
     readSettings: async () => transferSettings,
     resolveDestination: async () => { if (disableDuringResolve) transferSettings = { statuses: [] }; return destination; },
     prepareStock: async (client, order, target, ids) => { for (const id of ids) await client.query('INSERT INTO community_oauth_joins VALUES ($1,$2,NULL)', [id, target.serverInfo.guildId]); },
@@ -153,13 +182,22 @@ test('real database transaction preserves grants, returns the same order on retr
   assert.match((await invoke('source', { expectedServerId: destination.serverInfo.guildId, expectedAmount: 1 })).error.message, /count changed/);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM tracked_orders')).rows[0].count, 1);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM community_oauth_joins')).rows[0].count, 0);
-  const result = await invoke(); assert.equal(result.error, undefined); assert.equal(result.body.monitorPath, '/monitor/next');
+  const result = await invoke('source', { requestedVia: 'admin' }); assert.equal(result.error, undefined); assert.equal(result.body.monitorPath, '/monitor/next');
+  assert.equal(result.body.order.transferredFrom.requestedVia, 'monitor');
+  const savedDestination = (await db.query("SELECT payload FROM tracked_orders WHERE uniqid='next'")).rows[0].payload;
+  const staleDestination = { ...savedDestination, added: 1 };
+  delete staleDestination.transferredFrom;
+  await db.query("UPDATE tracked_orders SET payload=$1 WHERE uniqid='next'", [JSON.stringify(staleDestination)]);
+  const guardedDestination = (await db.query("SELECT payload FROM tracked_orders WHERE uniqid='next'")).rows[0].payload;
+  assert.deepEqual(guardedDestination.transferredFrom, savedDestination.transferredFrom);
+  assert.equal(guardedDestination.added, 1);
   // Disabling new transfers must still allow a lost response to recover its receipt.
   transferSettings = { statuses: [] };
   assert.equal((await invoke()).body.order.uniqid, 'next'); assert.equal(activationCount, 1);
   transferSettings = { statuses: ['INVITES PAUSED'] };
   const saved = (await db.query("SELECT payload FROM tracked_orders WHERE uniqid='source'")).rows[0].payload;
   assert.equal(saved.remainingTransfer.amount, 2);
+  assert.equal(saved.remainingTransfer.requestedVia, 'monitor');
   assert.equal((await db.query("SELECT encrypted_value FROM community_order_bot_credentials WHERE order_id='next'")).rows[0].encrypted_value, 'encrypted-grant');
   assert.equal((await db.query("SELECT encrypted_value FROM app_settings WHERE setting_key='next'")).rows[0].encrypted_value.includes('"orderBotId":"next"'), true);
   assert.equal((await db.query('SELECT DISTINCT reserved_order_id FROM community_oauth_joins')).rows[0].reserved_order_id, 'next');

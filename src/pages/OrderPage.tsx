@@ -19,6 +19,7 @@ import { getCommunityResultAllocation } from "../../shared/community-order-alloc
 import { getCommunityRemainingAmount, isCommunityDeliverySettled } from "../../shared/community-delivery-state.mjs";
 import { OrderStatusIndicator } from "../components/OrderStatusIndicator";
 import { OrderBotField } from "../components/OrderBotField";
+import { OrderTransferHistory } from "../components/OrderTransferHistory";
 import { CustomerOrderReactionPanel } from "../components/CustomerOrderReactionPanel";
 import { OrderReactionSettingsDialog } from "../components/OrderReactionSettingsDialog";
 import { OrderReactionAccessCard } from "../components/OrderReactionAccessCard";
@@ -1276,6 +1277,8 @@ export default function OrderPage() {
               </Button>
             </div>
           </header>
+
+          {isCommunityProvider ? <OrderTransferHistory order={result} formatTime={formatTime} /> : null}
 
           <section className="lookup-live-progress">
             <div className="lookup-progress-heading">

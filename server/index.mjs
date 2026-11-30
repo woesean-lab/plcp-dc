@@ -40,7 +40,7 @@ import { isCommunityDeliverySettled } from "../shared/community-delivery-state.m
 import { authorizeCommunityStockAccount, getReusableAuthorizationGatewayUser, onlinerAuthorizationRouteKey, pruneStockAuthProxyPool, validateStockAuthProxy } from "./community-stock-authorization.mjs";
 import { getActiveStockHumanizerJob, getLatestStockHumanizerJob, pruneHumanizerJobs, stopHumanizerJob } from "./humanizer-job-control.mjs";
 import { createCommunityOrderCategoryTransferHandler } from "./community-order-category-transfer.mjs";
-import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
+import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
 import { createCommunityReactionMessageHandler } from "./community-reaction-message.mjs";
 import { CUSTOMER_REACTION_SAVE_FIELDS_SQL, getCustomerReactionSummary, getCustomerReactionOverview, customerReactionMemberEligible, validateCustomerReactionLimit, saveCustomerReactionSettings } from "./customer-order-reactions.mjs";
@@ -12905,6 +12905,8 @@ app.get("/api/community/orders/:uniqid/status", requireSession, async (req, res,
     payload = await reconcileCommunityPendingJoinResults(payload);
     payload = await hydrateCommunityOrderAvatars(payload);
     payload = await hydrateCommunityOrderCategories(payload);
+    payload = await hydrateCommunityTransferOrigin(payload, async sourceId =>
+      (await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [sourceId])).rows[0]?.payload);
     res.set("Cache-Control", "no-store").json({ ...payload, autoReplace: (await readAutoReplaceSettings()).members > 0, customerReactions: getCustomerReactionSummary(payload) });
   } catch (error) {
     next(error);
@@ -13284,12 +13286,13 @@ const communityDeliveryTransferOptions = {
   activate: activateWaitingCommunityOrder,
   onActivationError: error => console.error("Transferred Members delivery will retry:", error instanceof Error ? error.message : "Activation failed.")
 };
-const transferCommunityDelivery = createCommunityDeliveryTransferHandler(communityDeliveryTransferOptions);
+const transferCommunityDelivery = createCommunityDeliveryTransferHandler({ ...communityDeliveryTransferOptions, requestedVia: "admin" });
+const transferPublicCommunityDelivery = createCommunityDeliveryTransferHandler({ ...communityDeliveryTransferOptions, requestedVia: "monitor" });
 const previewCommunityDeliveryTransfer = createCommunityDeliveryTransferPreviewHandler(communityDeliveryTransferOptions);
 app.post("/api/community/orders/:uniqid/transfer-remaining/preview", requireSession, previewCommunityDeliveryTransfer);
 app.post("/api/public/orders/:uniqid/transfer-remaining/preview", previewCommunityDeliveryTransfer);
 app.post("/api/community/orders/:uniqid/transfer-remaining", requireSession, transferCommunityDelivery);
-app.post("/api/public/orders/:uniqid/transfer-remaining", transferCommunityDelivery);
+app.post("/api/public/orders/:uniqid/transfer-remaining", transferPublicCommunityDelivery);
 
 app.post("/api/community/orders/:uniqid/delay", requireSession, async (req, res, next) => {
   try {
