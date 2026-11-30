@@ -3541,7 +3541,7 @@ export default function HomePage() {
                   </span>
                   <div>
                     <p className={labelClass}>Order setup</p>
-                    <h2 className="app-title mt-1 text-xl font-semibold">Configure order</h2>
+                    <h2 className="app-title mt-1 text-xl">Configure order</h2>
                   </div>
                 </div>
               </div>
@@ -4375,7 +4375,7 @@ export default function HomePage() {
                   <span className="stat-icon" aria-hidden="true"><RadioTower className="h-4 w-4" /></span>
                   <div>
                     <p className={labelClass}>Gateway v10</p>
-                    <h2 className="app-title mt-1 text-lg font-semibold">Onliner configuration</h2>
+                    <h2 className="app-title mt-1 text-lg">Onliner configuration</h2>
                   </div>
                 </div>
 
@@ -4710,7 +4710,7 @@ export default function HomePage() {
                     <span className="stat-icon" aria-hidden="true"><Terminal className="h-4 w-4" /></span>
                     <div>
                       <p className={labelClass}>Live stream</p>
-                      <h2 className="app-title mt-1 text-base font-semibold">Gateway console</h2>
+                      <h2 className="app-title mt-1 text-base">Gateway console</h2>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">

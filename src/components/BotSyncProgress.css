@@ -2,7 +2,7 @@
 .bot-sync-overview { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px; }
 .bot-sync-progress-heading, .bot-sync-progress-meta, .bot-sync-outcomes { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; min-width: 0; }
 .bot-sync-progress-heading > div { min-width: 0; }
-.bot-sync-progress-heading h4 { margin: 4px 0 0; color: var(--app-text); font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.bot-sync-progress-heading h4 { margin: 4px 0 0; color: var(--app-text); font-size: 14px; overflow-wrap: anywhere; }
 .bot-sync-progress-heading .app-kicker { font-size: 9px; }
 .bot-sync-progress-meta, .bot-sync-outcomes { color: var(--app-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .bot-sync-progress-meta > span, .bot-sync-outcomes > span { display: inline-flex; align-items: center; gap: 6px; }

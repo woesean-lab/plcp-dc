@@ -12,6 +12,7 @@
   :root {
     --app-font-family: "Manrope", system-ui, sans-serif;
     --app-font-heading: var(--app-font-family);
+    --app-font-heading-weight: 800;
     --app-font-mono: "IBM Plex Mono", ui-monospace, monospace;
     color-scheme: only dark;
     --app-bg: #090a12;
@@ -133,8 +134,10 @@
     font-family: var(--app-font-family);
   }
 
-  h1, h2, h3, h4, h5, h6, [role="heading"] {
+  h1, h2, h3, h4, h5, h6, [role="heading"],
+  .app-title, .page-title, .brand-title, .stock-category-tabs strong {
     font-family: var(--app-font-heading);
+    font-weight: var(--app-font-heading-weight);
   }
 
   code, pre, kbd, samp {
@@ -339,7 +342,6 @@
     overflow: hidden;
     margin-top: 0.2rem;
     font-size: 14px;
-    font-weight: 650;
     letter-spacing: -0.01em;
     line-height: 1.25;
     text-overflow: ellipsis;
@@ -549,7 +551,6 @@
     margin: .1rem 0 0;
     color: var(--app-text);
     font-size: 17px;
-    font-weight: 700;
     letter-spacing: 0;
   }
 
@@ -757,7 +758,6 @@
     margin: 0;
     color: var(--app-text);
     font-size: 18px;
-    font-weight: 800;
     letter-spacing: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1112,7 +1112,6 @@
     margin: .18rem 0 0;
     color: var(--app-text);
     font-size: 14px;
-    font-weight: 750;
     letter-spacing: 0;
   }
 
@@ -1235,7 +1234,6 @@
     margin: .2rem 0 0;
     color: var(--app-text);
     font-size: 15px;
-    font-weight: 750;
     letter-spacing: 0;
   }
 
@@ -1492,7 +1490,6 @@
     font-family: var(--app-font-heading);
     margin: 0.35rem 0 0;
     font-size: clamp(1.75rem, 3.4vw, 2.5rem);
-    font-weight: 720;
     letter-spacing: -0.045em;
     line-height: 1.05;
     color: var(--app-text);
@@ -3803,9 +3800,12 @@
     margin: 0;
     color: var(--app-text);
     font-size: 12px;
-    font-weight: 720;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .orders-row-service strong{
+    font-weight: 720;
   }
 
   .orders-row-identity code {
@@ -4165,7 +4165,7 @@
     background: var(--app-success-soft);
   }
 
-  .confirm-modal h2 { margin-top: .55rem; font-size: 1.35rem; font-weight: 700; letter-spacing: -.025em; }
+  .confirm-modal h2 { margin-top: .55rem; font-size: 1.35rem; letter-spacing: -.025em; }
   .confirm-modal > p:not(.app-kicker) { margin-top: .8rem; color: var(--app-text-secondary); font-size: .88rem; line-height: 1.7; }
   .confirm-modal > p strong { color: var(--app-text); overflow-wrap: anywhere; }
   .confirm-modal-actions { display: flex; justify-content: flex-end; gap: .7rem; margin-top: 1.35rem; }
@@ -4649,7 +4649,6 @@
   .public-stats-heading h1 {
     margin: .65rem 0 0;
     font-size: clamp(2.25rem, 5vw, 4rem);
-    font-weight: 720;
     letter-spacing: -.055em;
     line-height: 1;
     color: var(--app-text);
@@ -4862,7 +4861,6 @@
   .public-token-results-card h2 {
     margin: .3rem 0 0;
     font-size: 18px;
-    font-weight: 650;
     color: var(--app-text);
   }
 
@@ -5299,7 +5297,7 @@
   }
 
   .public-restart-warning .app-kicker { color: var(--app-danger); }
-  .public-restart-warning h2 { margin-top: .3rem; font-size: 1.05rem; font-weight: 700; color: var(--app-text); }
+  .public-restart-warning h2 { margin-top: .3rem; font-size: 1.05rem; color: var(--app-text); }
   .public-restart-warning p:not(.app-kicker) { max-width: 48rem; margin: .55rem 0 1rem; font-size: 12px; line-height: 1.7; color: #d5aeb6; }
   .public-restart-warning .public-restart-action-copy { margin-top: -.25rem; font-weight: 700; color: var(--app-danger-button-text); }
 
@@ -6404,7 +6402,6 @@
   margin: 5px 0 0;
   color: var(--app-text);
   font-size: clamp(1.35rem, 2vw, 1.7rem);
-  font-weight: 800;
   line-height: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6568,7 +6565,6 @@
   margin: 3px 0 0;
   color: var(--app-text);
   font-size: 14px;
-  font-weight: 800;
 }
 
 .monitor-live-progress-value {
@@ -6740,7 +6736,6 @@
   margin: 4px 0 0;
   color: var(--app-text);
   font-size: 15px;
-  font-weight: 750;
 }
 
 .monitor-progress-percent {
@@ -7013,7 +7008,6 @@
   margin: 2px 0 0;
   color: var(--app-text);
   font-size: 13px;
-  font-weight: 700;
 }
 
 .monitor-restart-warning p:not(.app-kicker) {
@@ -7822,7 +7816,7 @@
 }
 .monitor-reaction-identity { display: flex; min-width: 0; align-items: center; gap: 13px; }
 .monitor-reaction-identity > div { min-width: 0; }
-.monitor-reaction-heading h2 { margin: 3px 0 0; color: var(--app-text); font-size: 18px; font-weight: 750; letter-spacing: -.025em; }
+.monitor-reaction-heading h2 { margin: 3px 0 0; color: var(--app-text); font-size: 18px; letter-spacing: -.025em; }
 .monitor-reaction-heading p { margin: 4px 0 0; color: var(--app-muted); font-size: 11px; line-height: 1.45; }
 .monitor-reaction-kicker,
 .monitor-reaction-overline {
@@ -8128,7 +8122,7 @@
 .reaction-emoji-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding-inline: 9px; scrollbar-gutter: stable; }
 .reaction-emoji-window { position: relative; }
 .reaction-emoji-window-row { position: absolute; inset-inline: 0; display: grid; align-items: center; }
-.reaction-emoji-window-row h3 { grid-column: 1 / -1; margin: 0; padding-inline: 6px; color: var(--app-muted); font-family: var(--app-font-heading); font-size: 9px; font-weight: 750; letter-spacing: .045em; text-transform: uppercase; }
+.reaction-emoji-window-row h3 { grid-column: 1 / -1; margin: 0; padding-inline: 6px; color: var(--app-muted); font-family: var(--app-font-heading); font-size: 9px; letter-spacing: .045em; text-transform: uppercase; }
 .reaction-emoji-window-row button { display: grid; place-items: center; width: 100%; height: 36px; border: 1px solid transparent; border-radius: 8px; padding: 0; color: var(--app-text); background: transparent; cursor: pointer; font-size: 24px; line-height: 1; }
 .reaction-emoji-window-row button:hover { background: var(--app-accent-soft); }
 .reaction-emoji-window-row button[aria-pressed="true"] { border-color: var(--app-accent-border); background: var(--app-accent-soft); }
@@ -8193,7 +8187,7 @@
 .reaction-failure-dialog > header { display: grid; grid-template-columns: 34px minmax(0,1fr) 30px; align-items: center; gap: 10px; padding: 14px 15px; border-bottom: 1px solid var(--app-divider); }
 .reaction-failure-dialog-icon { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid rgba(244,86,120,.3); border-radius: 10px; color: #ff7896; background: rgba(244,86,120,.09); }
 .reaction-failure-dialog-icon svg { width: 16px; height: 16px; }
-.reaction-failure-dialog header h2 { margin: 0; color: var(--app-text); font-size: 14px; font-weight: 700; letter-spacing: -.015em; }
+.reaction-failure-dialog header h2 { margin: 0; color: var(--app-text); font-size: 14px; letter-spacing: -.015em; }
 .reaction-failure-dialog header p { margin: 2px 0 0; color: var(--app-muted); font-size: 9px; }
 .reaction-failure-dialog-close { display: grid; width: 30px; height: 30px; place-items: center; border: 0; border-radius: 8px; color: var(--app-muted); background: rgba(255,255,255,.045); box-shadow: none; transition: color .15s ease, background .15s ease; }
 .reaction-failure-dialog-close:hover { color: var(--app-text); background: rgba(255,255,255,.08); }
@@ -8206,7 +8200,7 @@
 .reaction-help-dialog { width: min(700px, calc(100vw - 2rem)); overflow: hidden; border: 1px solid rgba(255,255,255,.11); border-radius: 16px; background: linear-gradient(145deg, rgba(24,25,43,.99), rgba(11,12,23,.99)); box-shadow: 0 28px 80px rgba(0,0,0,.52), inset 0 1px 0 rgba(255,255,255,.045); }
 .reaction-help-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--app-divider); }
 .reaction-help-dialog header span { color: var(--app-accent-bright); font-size: 8px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; }
-.reaction-help-dialog header h2 { margin: 3px 0 0; color: var(--app-text); font-size: 15px; font-weight: 700; }
+.reaction-help-dialog header h2 { margin: 3px 0 0; color: var(--app-text); font-size: 15px; }
 .reaction-help-dialog header button { display: grid; width: 30px; height: 30px; flex: 0 0 30px; place-items: center; border: 0; border-radius: 8px; color: var(--app-muted); background: rgba(255,255,255,.045); box-shadow: none; transition: color .15s ease, background .15s ease; }
 .reaction-help-dialog header button:hover { color: var(--app-text); background: rgba(255,255,255,.08); }
 .reaction-help-dialog header button svg { width: 14px; height: 14px; }
@@ -8721,7 +8715,6 @@
   margin-top: 4px;
   color: var(--app-text-secondary);
   font-size: 14px;
-  font-weight: 750;
 }
 
 .community-category-manager-heading > div > span {
@@ -9263,7 +9256,6 @@
 .community-stock-import-heading h3 {
   color: var(--app-text-secondary);
   font-size: 12px;
-  font-weight: 750;
 }
 
 .community-stock-import-heading p {
@@ -9941,7 +9933,6 @@
 .brand-gate-card h1 {
   margin-top: .65rem;
   font-size: clamp(2.4rem, 9vw, 4.25rem);
-  font-weight: 760;
   letter-spacing: -.06em;
   line-height: .98;
 }
@@ -9980,7 +9971,7 @@
 .landing-hero { position: relative; z-index: 2; display: grid; grid-template-columns: minmax(0,1.08fr) minmax(380px,.92fr); align-items: center; gap: clamp(3rem,7vw,6.5rem); min-height: 720px; padding-block: 5rem 6.5rem; }
 .landing-kicker { display: inline-flex; align-items: center; gap: .55rem; color: var(--app-accent); font-size: .72rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
 .landing-kicker > span { width: 1.75rem; height: 1px; background: currentColor; box-shadow: 0 0 12px currentColor; }
-.landing-hero h1 { max-width: 780px; margin-top: 1.15rem; font-size: clamp(3.25rem,7vw,6.65rem); font-weight: 760; letter-spacing: -.065em; line-height: .91; }
+.landing-hero h1 { max-width: 780px; margin-top: 1.15rem; font-size: clamp(3.25rem,7vw,6.65rem); letter-spacing: -.065em; line-height: .91; }
 .landing-hero h1 span { color: var(--app-accent); text-shadow: 0 0 36px rgba(154,131,255,.34); }
 .landing-lead { max-width: 650px; margin-top: 1.6rem; color: var(--app-text-secondary); font-size: clamp(1rem,1.6vw,1.15rem); line-height: 1.8; }
 .landing-actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2rem; }
@@ -10253,7 +10244,6 @@
   margin: 4px 0 0;
   color: var(--app-text);
   font-size: 15px;
-  font-weight: 750;
 }
 
 .dcord-proxy-actions {
@@ -10476,7 +10466,6 @@
   margin: 4px 0 0;
   color: var(--app-text);
   font-size: 15px;
-  font-weight: 700;
 }
 
 .stock-duration-identity h2 em {
@@ -11056,7 +11045,6 @@
 .monitor-server-copy h1 {
   margin-top: 0;
   font-size: clamp(1.15rem, 2vw, 1.35rem);
-  font-weight: 800;
   letter-spacing: -.025em;
 }
 
@@ -12021,7 +12009,7 @@
 .boost-inventory-heading, .boost-inventory-heading > div { display: flex; align-items: center; gap: 12px; }
 .boost-inventory-heading { justify-content: space-between; padding: 24px 24px 20px; }
 .boost-heading-icon { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid var(--app-accent-border); border-radius: 12px; background: var(--app-accent-soft); color: var(--app-accent-bright); flex-shrink: 0; }
-.boost-inventory-heading h2 { margin: 0; font-size: 16px; font-weight: 650; color: var(--app-text); }
+.boost-inventory-heading h2 { margin: 0; font-size: 16px; color: var(--app-text); }
 .boost-heading-copy p { margin: 4px 0 0; color: var(--app-muted); font-size: 11px; }
 .boost-inventory-heading .boost-inventory-totals { display: grid; gap: 6px; text-align: right; }
 .boost-live-indicator { display: inline-flex; align-items: center; justify-content: flex-end; gap: 7px; font-size: 12px; color: var(--app-success); }

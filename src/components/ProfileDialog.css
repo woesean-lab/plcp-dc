@@ -17,7 +17,7 @@
 .profile-details dd { color: var(--app-text-secondary); font-variant-numeric: tabular-nums; }
 .profile-password-form { display: grid; gap: 15px; padding-top: 18px; border-top: 1px solid var(--app-divider); }
 .profile-password-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.profile-password-heading h3 { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.profile-password-heading h3 { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .profile-password-heading h3 svg { color: var(--app-accent-bright); }
 .profile-field { display: grid; min-width: 0; gap: 8px; }
 .profile-field .field-label { text-transform: none; letter-spacing: 0; font-size: 11px; }

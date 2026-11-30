@@ -1,7 +1,7 @@
 /* Reference-page layout only. Example components keep their existing styles. */
 .ui-reference { display: grid; gap: 24px; min-width: 0; padding-block: 8px 24px; }
 .ui-ref-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.ui-ref-heading h1 { margin-top: 5px; color: var(--app-text); font-size: 30px; font-weight: 700; letter-spacing: -.03em; }
+.ui-ref-heading h1 { margin-top: 5px; color: var(--app-text); font-size: 30px; letter-spacing: -.03em; }
 .ui-ref-heading > div > p:last-child { margin-top: 7px; color: var(--app-muted); font-size: 13px; }
 .ui-ref-layout { display: grid; grid-template-columns: 215px minmax(0, 1fr); align-items: start; gap: 24px; }
 .ui-ref-sidebar { position: sticky; top: 112px; min-width: 0; }
@@ -14,11 +14,11 @@
 .ui-ref-content { display: grid; min-width: 0; gap: 22px; }
 .ui-ref-section { display: grid; min-width: 0; gap: 24px; padding: 24px; scroll-margin-top: 120px; }
 .ui-ref-section-heading { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--app-divider); }
-.ui-ref-section-heading h2 { color: var(--app-text); font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
+.ui-ref-section-heading h2 { color: var(--app-text); font-size: 17px; letter-spacing: -.02em; }
 .ui-ref-example { display: grid; min-width: 0; gap: 14px; }
 .ui-ref-example + .ui-ref-example { padding-top: 22px; border-top: 1px solid var(--app-divider); }
 .ui-ref-example-heading { display: grid; gap: 4px; }
-.ui-ref-example-heading h3 { color: var(--app-text-secondary); font-size: 13px; font-weight: 650; }
+.ui-ref-example-heading h3 { color: var(--app-text-secondary); font-size: 13px; }
 .ui-ref-example-heading > code { color: var(--app-subtle); font-size: 10px; overflow-wrap: anywhere; }
 .ui-ref-preview { min-width: 0; }
 .ui-ref-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }

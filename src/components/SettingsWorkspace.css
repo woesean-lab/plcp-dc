@@ -22,7 +22,7 @@
 .bot-pool-full-width { grid-column: 1 / -1; }
 .settings-content > [role="tabpanel"]:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 5px; border-radius: var(--app-radius-md); }
 .settings-section-heading { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 18px; }
-.settings-section-heading h2 { margin: 0; color: var(--app-text); font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
+.settings-section-heading h2 { margin: 0; color: var(--app-text); font-size: 18px; letter-spacing: -.025em; }
 .settings-section-heading p { margin-top: 4px; color: var(--app-muted); font-size: 12px; }
 .settings-section-index { color: var(--app-subtle); font-size: 11px; font-variant-numeric: tabular-nums; }
 .settings-connections-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr); align-items: start; gap: 18px; }
@@ -30,7 +30,7 @@
 .settings-card-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 11px; padding: 21px 22px; border-bottom: 1px solid var(--app-divider); }
 .settings-card-heading > .settings-card-title { min-width: 0; flex: 1; }
 .settings-card-heading .app-kicker { font-size: 9px; letter-spacing: .11em; }
-.settings-card-heading h3 { margin-top: 4px; color: var(--app-text); font-size: 16px; font-weight: 650; letter-spacing: -.025em; }
+.settings-card-heading h3 { margin-top: 4px; color: var(--app-text); font-size: 16px; letter-spacing: -.025em; }
 .settings-card-heading > .status-badge, .settings-card-heading > .ui-button { margin-left: auto; }
 .settings-card-body { min-width: 0; padding: 22px; }
 .settings-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; }
