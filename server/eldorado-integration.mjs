@@ -1,3 +1,4 @@
+import { BOOST_SERVICES } from "../shared/boost-providers.mjs";
 import { getCommunitySpeedDescription } from "../shared/community-speed.mjs";
 import crypto from "node:crypto";
 import { ensureEldoradoIntegrationSettings, readEldoradoIntegrationSettings, integrationKeyMatches } from "./eldorado-integration-settings.mjs";
@@ -45,7 +46,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     if (!matches) return { ...base, status: "REVIEW", message: "Stored order does not match the integration request.", deliveryMessage: "" };
     return { ...base, status: String(order.status || "PROCESS"), deliveryMessage: publicBase ? buildEldoradoDeliveryMessage(order, publicBase) : "", serverId: order.serverId };
   };
-  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true, boostProviders: ["salta7", "dcord"] }, boostProviders: ["salta7", "dcord"].map(id => ({ id })), publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
+  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true, boostProviders: BOOST_SERVICES.map(service => service.id) }, boostProviders: BOOST_SERVICES.map(service => ({ ...service })), publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
   app.post(`${prefix}/validate`, authenticate, async (req, res, next) => {
     try { await validateInvite(req.body); res.json({ ok: true }); }
     catch (error) { if (error.code) return res.status(error.statusCode || 400).json({ code: error.code, message: error.message }); next(error); }

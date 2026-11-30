@@ -12180,7 +12180,7 @@ async function createCommunityOrder(req, res, next) {
       uniqid,
       provider: "community",
       service,
-      autoReplace: req.body?.autoReplace === true,
+      autoReplace: true,
       autoReplaceRounds: 0,
       stockType: primaryCategory.id,
       categoryId: primaryCategory.id,
@@ -12905,7 +12905,7 @@ app.get("/api/community/orders/:uniqid/status", requireSession, async (req, res,
     payload = await reconcileCommunityPendingJoinResults(payload);
     payload = await hydrateCommunityOrderAvatars(payload);
     payload = await hydrateCommunityOrderCategories(payload);
-    res.set("Cache-Control", "no-store").json({ ...payload, customerReactions: getCustomerReactionSummary(payload) });
+    res.set("Cache-Control", "no-store").json({ ...payload, autoReplace: (await readAutoReplaceSettings()).members > 0, customerReactions: getCustomerReactionSummary(payload) });
   } catch (error) {
     next(error);
   }

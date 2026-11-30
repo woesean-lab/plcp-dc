@@ -88,7 +88,7 @@ export async function withOrderReplacementLock(pool, orderId, work) {
 }
 
 export function getAutoReplaceIndices(order, { memberEligible, boostCount, boostPending }) {
-  if (!order || (order.provider !== "dcord" && order.autoReplace !== true) || (order.autoReplaceStopped && order.autoReplaceStopped !== "limit_reached") || !["PARTIAL", "ERROR"].includes(String(order.status).toUpperCase()) || order.deliveryPaused === true) return [];
+  if (!order || (order.autoReplaceStopped && order.autoReplaceStopped !== "limit_reached") || !["PARTIAL", "ERROR"].includes(String(order.status).toUpperCase()) || order.deliveryPaused === true) return [];
   if (order.provider === "community") {
     const results = order.communityResults ?? [];
     if (results.some(item => ["queued", "joining", "replacing", "pending_join", "pending", "running", "processing"].includes(String(item?.state).toLowerCase()))) return [];
@@ -112,8 +112,7 @@ export function createAutoReplaceRunner({ pool, readSettings, memberEligible, bo
     try {
       const settings = await readSettings();
       const candidates = await pool.query(`SELECT uniqid FROM tracked_orders
-        WHERE (payload->>'provider' = 'dcord' OR payload->>'autoReplace' = 'true')
-          AND payload->>'status' IN ('PARTIAL', 'ERROR')
+        WHERE payload->>'status' IN ('PARTIAL', 'ERROR')
           AND COALESCE(payload->>'autoReplaceStopped', '') IN ('', 'limit_reached')
           AND payload->>'provider' IN ('community', 'dcord')`);
       for (const { uniqid } of candidates.rows) {
@@ -124,14 +123,14 @@ export function createAutoReplaceRunner({ pool, readSettings, memberEligible, bo
             const stored = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [uniqid]);
             const order = stored.rows[0]?.payload;
             const limit = settings[order?.provider === "community" ? "members" : "boosts"];
-            if (order?.provider === "dcord" && !limit) return;
+            if (!limit) return;
             if (order?.provider === "dcord" && boostBusy(order)) return;
             const indices = getAutoReplaceIndices(order, eligibility);
             if (!indices.length) {
               const pending = order?.provider === "community"
                 ? order.communityResults?.some(item => ["queued", "joining", "replacing", "pending", "pending_join", "processing", "running"].includes(String(item?.state).toLowerCase()))
                 : order?.dcordResults?.some(boostPending);
-              if ((order?.provider === "dcord" || order?.autoReplace === true) && !order.autoReplaceStopped && !pending && ["PARTIAL", "ERROR"].includes(String(order.status).toUpperCase())) {
+              if (order && !order.autoReplaceStopped && !pending && ["PARTIAL", "ERROR"].includes(String(order.status).toUpperCase())) {
                 await pool.query("UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW() WHERE uniqid = $1", [uniqid, JSON.stringify({ autoReplaceStopped: "no_eligible_results" })]);
               }
               return;

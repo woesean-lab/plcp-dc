@@ -20,10 +20,11 @@ test("limits are separate, default to three, accept disabling, and reject unboun
   for (const value of [null, {}, { members: "3", boosts: 3 }, { members: -1, boosts: 3 }, { members: 1.5, boosts: 3 }, { members: 3, boosts: 101 }, { members: 101, boosts: 3 }]) assert.throws(() => validateAutoReplaceSettings(value), { statusCode: 400 });
 });
 
-test("only settled opted-in orders replace failed deliveries; diagnostics alone never replace joined members", () => {
+test("only settled orders replace failed deliveries; diagnostics alone never replace joined members", () => {
   assert.deepEqual(getAutoReplaceIndices(memberOrder(), deps), [1, 2]);
   for (const status of ["PROCESS", "WAITING", "PAUSED", "INVITES PAUSED", "CANCELLED", "COMPLETED"]) assert.deepEqual(getAutoReplaceIndices(memberOrder({ status }), deps), []);
-  for (const extra of [{ autoReplace: false }, { autoReplace: undefined }, { deliveryPaused: true }, { autoReplaceStopped: "replacement_unavailable" }]) assert.deepEqual(getAutoReplaceIndices(memberOrder(extra), deps), []);
+  for (const extra of [{ deliveryPaused: true }, { autoReplaceStopped: "replacement_unavailable" }]) assert.deepEqual(getAutoReplaceIndices(memberOrder(extra), deps), []);
+  for (const autoReplace of [false, undefined, true]) assert.deepEqual(getAutoReplaceIndices(memberOrder({ autoReplace }), deps), [1, 2]);
   assert.deepEqual(getAutoReplaceIndices(memberOrder({ communityResults: [{ state: "joined", onlinerLive: false }, { state: "failed", expired: true }, { state: "failed", membershipStatus: "removed" }, { state: "failed", leaveAllStatus: "failed" }] }), deps), []);
   assert.deepEqual(getAutoReplaceIndices(memberOrder({ communityResults: [{ state: "failed" }, { state: "queued" }] }), deps), []);
 });
@@ -94,10 +95,10 @@ test("live Boosts settings alone enable legacy orders and disabling preserves th
   delete legacyMissing.autoReplace;
   await write(legacyMissing);
   await write(memberOrder({ autoReplace: false }));
-  let limits = { members: 3, boosts: 0 };
+  let limits = { members: 0, boosts: 0 };
   const calls = [];
   const scan = createAutoReplaceRunner({ pool, ...deps, readSettings: async () => limits,
-    replaceMembers: async () => assert.fail("Members still require opt-in"),
+    replaceMembers: async () => assert.fail("The Members setting is disabled"),
     replaceBoosts: async order => calls.push([order.uniqid, order.autoReplaceRounds]),
     onError: error => assert.fail(String(error)) });
   await scan();
@@ -113,6 +114,36 @@ test("live Boosts settings alone enable legacy orders and disabling preserves th
   await scan();
   assert.equal(calls.length, 2);
   limits = { ...limits, boosts: 2 };
+  await scan();
+  assert.equal(calls.length, 4);
+  assert.equal((await read("legacy-missing")).autoReplaceRounds, 2);
+}));
+
+test("live Members settings alone enable legacy orders and disabling preserves the round budget", pgOptions, async () => database(async ({ pool, write, read }) => {
+  await write(memberOrder({ uniqid: "legacy-false", autoReplace: false }));
+  const legacyMissing = memberOrder({ uniqid: "legacy-missing" });
+  delete legacyMissing.autoReplace;
+  await write(legacyMissing);
+  await write(boostOrder({ autoReplace: true }));
+  let limits = { members: 0, boosts: 0 };
+  const calls = [];
+  const scan = createAutoReplaceRunner({ pool, ...deps, readSettings: async () => limits,
+    replaceMembers: async order => calls.push([order.uniqid, order.autoReplaceRounds]),
+    replaceBoosts: async () => assert.fail("The Boosts setting is disabled"),
+    onError: error => assert.fail(String(error)) });
+  await scan();
+  assert.deepEqual(calls, []);
+  assert.equal((await read("legacy-false")).autoReplaceRounds, 0);
+  assert.equal((await read("legacy-false")).autoReplaceStopped, undefined);
+  limits = { ...limits, members: 1 };
+  await scan(); await scan();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(new Set(calls.map(([id]) => id)), new Set(["legacy-false", "legacy-missing"]));
+  assert.equal((await read("legacy-false")).autoReplaceStopped, "limit_reached");
+  limits = { ...limits, members: 0 };
+  await scan();
+  assert.equal(calls.length, 2);
+  limits = { ...limits, members: 2 };
   await scan();
   assert.equal(calls.length, 4);
   assert.equal((await read("legacy-missing")).autoReplaceRounds, 2);

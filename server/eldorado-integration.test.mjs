@@ -1,4 +1,5 @@
 import test from "node:test";
+import { BOOST_SERVICES } from "../shared/boost-providers.mjs";
 import { integrationKeyHash } from "./eldorado-integration-settings.mjs";
 import assert from "node:assert/strict";
 import { registerEldoradoIntegration, integrationRequestHash, buildEldoradoDeliveryMessage } from "./eldorado-integration.mjs";
@@ -104,8 +105,9 @@ test("invalid category allocations reserve nothing and never create an order", a
 
 test("integration catalog offers only the supported boost providers", async () => {
   const result = await fixture().call("GET", "/catalog");
-  assert.deepEqual(result.body.capabilities.boostProviders, ["salta7", "dcord"]);
-  assert.deepEqual(result.body.boostProviders, [{ id: "salta7" }, { id: "dcord" }]);
+  assert.deepEqual(result.body.capabilities.boostProviders, BOOST_SERVICES.map(service => service.id));
+  assert.deepEqual(result.body.boostProviders, BOOST_SERVICES);
+  assert.deepEqual(result.body.boostProviders.map(service => service.name), ["Dcord", "Salta7"]);
 });
 
 test("removed and unknown boost providers cannot reserve or submit an order", async () => {

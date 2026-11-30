@@ -61,6 +61,39 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
   return { calls, res, req, run: () => scope.create(req, res, error => { throw error; }) };
 }
 
+test("Members creation uses Settings-managed auto-replace without a per-order checkbox", async () => {
+  for (const autoReplace of [undefined, false]) {
+    const f = fixture();
+    f.req.body.autoReplace = autoReplace;
+    await f.run();
+    assert.equal(f.res.statusCode, 200);
+    assert.equal(f.calls.find(call => call.sql === "PROCESS").order.autoReplace, true);
+  }
+});
+
+test("Members status reflects live Settings rather than the legacy order flag", async () => {
+  let handler, members = 0;
+  const order = { uniqid: "legacy-members", provider: "community", status: "PARTIAL", autoReplace: false };
+  const identity = async value => value;
+  const scope = {
+    app: { get: (_path, _auth, callback) => { handler = callback; } }, requireSession() {},
+    pool: { query: async () => ({ rows: [{ payload: order }] }) },
+    recoverCommunityGuildRestrictionOrder: identity, activateWaitingCommunityOrder: identity,
+    reconcileCommunityPendingJoinResults: identity, hydrateCommunityOrderAvatars: identity, hydrateCommunityOrderCategories: identity,
+    readAutoReplaceSettings: async () => ({ members, boosts: 3 }), getCustomerReactionSummary: () => ({})
+  };
+  const route = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(ast) === "app.get" && node.expression.arguments[0]?.text === "/api/community/orders/:uniqid/status");
+  vm.runInNewContext(route.getText(ast), scope);
+  for (const limit of [0, 3, 0]) {
+    members = limit;
+    const res = { set() { return this; }, json(body) { this.body = body; } };
+    await handler({ params: { uniqid: order.uniqid } }, res, error => { throw error; });
+    assert.equal(res.body.autoReplace, limit > 0);
+    assert.equal(order.autoReplace, false);
+  }
+});
+
 test("new bot creation binds encrypted configuration atomically and starts only with account-token stock", async () => {
   const { calls, res, run } = fixture();
   await run();
