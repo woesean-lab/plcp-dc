@@ -96,6 +96,8 @@ Describe what a feature is or does in one short sentence. Use plain, factual wor
 
 ## Applying a UI change
 
+Order detail and Monitor server titles and live-delivery headings use Manrope at weight 800. Delivery-control, member-results, reaction and detail-section headings use weight 750. Keep the existing sizes, spacing and colors; UI Kit's delivery-control, member-results and reaction examples reuse these shared heading rules.
+
 1. Find the closest example in `/ui-kit` and inspect the referenced implementation.
 2. Reuse that component's props/classes and interaction states. Add layout only where the new context needs it.
 3. Check the requested area at desktop and narrow widths, including hover, keyboard focus, selected, disabled, loading and empty states where relevant.

@@ -757,7 +757,7 @@
     margin: 0;
     color: var(--app-text);
     font-size: 18px;
-    font-weight: 700;
+    font-weight: 800;
     letter-spacing: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1112,7 +1112,7 @@
     margin: .18rem 0 0;
     color: var(--app-text);
     font-size: 14px;
-    font-weight: 700;
+    font-weight: 750;
     letter-spacing: 0;
   }
 
@@ -1235,7 +1235,7 @@
     margin: .2rem 0 0;
     color: var(--app-text);
     font-size: 15px;
-    font-weight: 700;
+    font-weight: 750;
     letter-spacing: 0;
   }
 
@@ -6404,7 +6404,7 @@
   margin: 5px 0 0;
   color: var(--app-text);
   font-size: clamp(1.35rem, 2vw, 1.7rem);
-  font-weight: 720;
+  font-weight: 800;
   line-height: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6568,7 +6568,7 @@
   margin: 3px 0 0;
   color: var(--app-text);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 800;
 }
 
 .monitor-live-progress-value {
@@ -6740,7 +6740,7 @@
   margin: 4px 0 0;
   color: var(--app-text);
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 750;
 }
 
 .monitor-progress-percent {
@@ -7822,7 +7822,7 @@
 }
 .monitor-reaction-identity { display: flex; min-width: 0; align-items: center; gap: 13px; }
 .monitor-reaction-identity > div { min-width: 0; }
-.monitor-reaction-heading h2 { margin: 3px 0 0; color: var(--app-text); font-size: 18px; font-weight: 680; letter-spacing: -.025em; }
+.monitor-reaction-heading h2 { margin: 3px 0 0; color: var(--app-text); font-size: 18px; font-weight: 750; letter-spacing: -.025em; }
 .monitor-reaction-heading p { margin: 4px 0 0; color: var(--app-muted); font-size: 11px; line-height: 1.45; }
 .monitor-reaction-kicker,
 .monitor-reaction-overline {
@@ -11056,7 +11056,7 @@
 .monitor-server-copy h1 {
   margin-top: 0;
   font-size: clamp(1.15rem, 2vw, 1.35rem);
-  font-weight: 750;
+  font-weight: 800;
   letter-spacing: -.025em;
 }
 
