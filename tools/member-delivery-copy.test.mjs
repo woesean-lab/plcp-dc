@@ -35,6 +35,16 @@ test("admin keeps its original labels and full diagnostics",()=>{
   for(const text of ["OAuth","Onliner","HTTP 403","token_expired","Gateway session token_invalid"])assert.ok(html.includes(text),text);
 });
 
+test("cancelled and transferred deliveries retain their actual outcome in Monitor",()=>{
+  for (const state of ["cancelled", "canceled"]) {
+    const html = render("public", { state, authorizationStatus: undefined, onlinerLive: undefined, autoLeaveStatus: undefined, autoLeaveDetails: undefined });
+    assert.ok(html.includes("Cancelled"));
+    assert.ok(html.includes("Delivery was cancelled before this member completed."));
+    assert.equal(html.includes("Unknown"), false);
+    assert.equal(html.includes("Member status is unavailable."), false);
+  }
+});
+
 test("plain public wording preserves explicit inactive/offline states without adding absent fields",()=>{
   const html=render("public",{authorizationStatus:undefined,onlinerLive:undefined,autoLeaveStatus:undefined,autoLeaveDetails:undefined,state:"already_member"});
   assert.equal(html.includes("<span>Access</span>"),false);

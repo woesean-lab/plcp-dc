@@ -10,7 +10,9 @@ export function publicMemberDeliveryCopy(item: CommunityMemberResult) {
     joined: ["Joined", "Member joined the server."],
     already_member: ["Already a member", "Member was already in the server."],
     failed: ["Failed", "Member could not join the server."],
-    blocked: ["Unable to join", "Member could not join the server."]
+    blocked: ["Unable to join", "Member could not join the server."],
+    cancelled: ["Cancelled", "Delivery was cancelled before this member completed."],
+    canceled: ["Cancelled", "Delivery was cancelled before this member completed."]
   };
   const [deliveryValue, defaultDetails] = delivery[state] ?? ["Unknown", "Member status is unavailable."];
   let deliveryDetails = defaultDetails;

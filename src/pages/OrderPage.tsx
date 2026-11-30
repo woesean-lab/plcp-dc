@@ -16,7 +16,7 @@ import { extractBotInvite, extractBotInviteFromError, getPlainDetails } from "..
 import { cancelCommunityOrder, cancelDcordBoostOrder, checkCommunityOrderMembers, extendCommunityOrderSupport, getCommunityOrderMemberCheckProgress, getOrderStatus, leaveAllCommunityOrderMembers, pauseCommunityOrder, pauseDcordBoostOrder, rejoinDcordBoostOrder, replaceAllCommunityMembers, replaceDcordBoostToken, restartCommunityOrder, retryFailedCommunityMembers, resumeCommunityOrder, resumeDcordBoostOrder, updateOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
 import { getOrderSupportExpiration, mergeOrderStatus } from "../lib/order-status";
 import { getCommunityResultAllocation } from "../../shared/community-order-allocations.mjs";
-import { isCommunityDeliverySettled } from "../../shared/community-delivery-state.mjs";
+import { getCommunityRemainingAmount, isCommunityDeliverySettled } from "../../shared/community-delivery-state.mjs";
 import { OrderStatusIndicator } from "../components/OrderStatusIndicator";
 import { OrderBotField } from "../components/OrderBotField";
 import { CustomerOrderReactionPanel } from "../components/CustomerOrderReactionPanel";
@@ -24,6 +24,7 @@ import { OrderReactionSettingsDialog } from "../components/OrderReactionSettings
 import { OrderReactionAccessCard } from "../components/OrderReactionAccessCard";
 import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/MemberDeliveryRow";
 import { MemberDeliveryPanel } from "../components/MemberDeliveryPanel";
+import { BoostTokenResultRow } from "../components/BoostTokenResultRow";
 import { OrderDetailDisclosure } from "../components/OrderDetailDisclosure";
 import { OrderDetailsLayout } from "../components/OrderDetailsLayout";
 import { useMemberLogOrder } from "../lib/use-member-log-order";
@@ -46,6 +47,8 @@ type DcordTokenResult = {
   timing: string;
   replaceable: boolean;
   successful: boolean;
+  replacementKey: string;
+  replacing: boolean;
   state: "success" | "pending" | "error";
 };
 
@@ -173,7 +176,9 @@ function getDcordTokenResults(source: OrderStatusResponse | null): DcordTokenRes
             : "error";
       const replaceable = boostCount <= 0;
 
-      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, replaceable, successful, state };
+      const replacementKey = typeof row.replacedAt === "string" ? row.replacedAt : "";
+      const replacing = Boolean(replacementKey) && state === "pending";
+      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, replaceable, successful, state, replacementKey, replacing };
     })
     .filter((item): item is DcordTokenResult => Boolean(item));
 }
@@ -457,7 +462,8 @@ export default function OrderPage() {
   ]);
   const totalAmount = getNumberField(result, ["amount", "quantity"]);
   const addedAmount = getNumberField(result, ["added"]);
-  const remainingAmount = typeof totalAmount === "number" && typeof addedAmount === "number" ? Math.max(totalAmount - addedAmount, 0) : undefined;
+  const remainingAmount = isCommunityProvider ? getCommunityRemainingAmount(result, totalAmount, addedAmount)
+    : typeof totalAmount === "number" && typeof addedAmount === "number" ? Math.max(totalAmount - addedAmount, 0) : undefined;
   const isResumableCommunityError = isCommunityProvider && normalizedStatus === "ERROR" && (remainingAmount ?? 0) > 0;
   const progress = typeof totalAmount === "number" && typeof addedAmount === "number" && totalAmount > 0
     ? Math.min(Math.max(addedAmount / totalAmount, 0), 1)
@@ -1531,7 +1537,7 @@ export default function OrderPage() {
                     const humanizerState = humanizerResult?.state;
                     const rejoinResult = dcordRejoinResults.find((entry) => entry.index === item.index);
                     return (
-                    <div key={`${item.token}-${index}`} className="public-token-result-row" data-result={item.state}>
+                    <BoostTokenResultRow key={item.index} replacementKey={item.replacementKey} state={item.state}>
                       <span className="public-token-result-index">{String(index + 1).padStart(2, "0")}</span>
                       <span className="public-token-result-main">
                         <span className="public-token-result-title">
@@ -1555,10 +1561,10 @@ export default function OrderPage() {
                           ) : null}
                         </span>
                         <StatusField label="Join" state={item.joinStatus} value={item.joinStatus} icon={<LogIn aria-hidden="true" />} />
-                        <StatusField label="Boost" state={item.boostStatus} value={item.boostStatus} icon={<Rocket aria-hidden="true" />} />
+                        <StatusField label="Boost" state={item.replacing ? "replacing" : item.boostStatus} value={item.replacing ? "Replacing" : item.boostStatus} icon={item.replacing ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Rocket aria-hidden="true" />} />
                         <span className="public-token-result-slots">{item.slots}</span>
                       </span>
-                    </div>
+                    </BoostTokenResultRow>
                     );
                   })}
                   </>)}</PaginatedList>

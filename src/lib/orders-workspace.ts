@@ -2,7 +2,7 @@ import type { TrackedOrder } from "../types";
 import { isBoostService } from "./services";
 import { getOrderPeriod } from "./order-period";
 import { getCommunityResultAllocation } from "../../shared/community-order-allocations.mjs";
-import { isCommunityDeliverySettled } from "../../shared/community-delivery-state.mjs";
+import { getCommunityRemainingAmount, isCommunityDeliverySettled } from "../../shared/community-delivery-state.mjs";
 import { getCommunitySpeedRange, getCommunitySpeedLabel } from "../../shared/community-speed.mjs";
 
 export type OrdersFilters = { search: string; service: string; status: string; period: string; sort: string };
@@ -28,7 +28,8 @@ export function orderDelivery(order: TrackedOrder) {
   const total = typeof order.amount === "number" && Number.isFinite(order.amount) ? Math.max(0, order.amount) : null;
   const added = typeof order.added === "number" && Number.isFinite(order.added) ? order.added : String(order.status).toUpperCase() === "COMPLETED" ? total ?? 0 : 0;
   const delivered = Math.min(Math.max(0, added), total ?? Number.MAX_SAFE_INTEGER);
-  return { total, delivered, remaining: total === null ? null : Math.max(0, total - delivered), percent: total ? Math.min(100, delivered / total * 100) : 0 };
+  const remaining = total === null ? null : orderIsBoost(order) ? Math.max(0, total - delivered) : getCommunityRemainingAmount(order, total, delivered) ?? null;
+  return { total, delivered, remaining, percent: total ? Math.min(100, delivered / total * 100) : 0 };
 }
 
 export function orderDeliveryTiming(order: TrackedOrder) {

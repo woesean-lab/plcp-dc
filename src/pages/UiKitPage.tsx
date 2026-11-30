@@ -24,6 +24,7 @@ import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
 import { OrderReactionAccessCard } from "../components/OrderReactionAccessCard";
 import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/MemberDeliveryRow";
 import { MemberDeliveryPanel } from "../components/MemberDeliveryPanel";
+import { BoostTokenResultRow } from "../components/BoostTokenResultRow";
 import { OrderDetailDisclosure } from "../components/OrderDetailDisclosure";
 import { OrderDetailsLayout } from "../components/OrderDetailsLayout";
 import { OrderBotField } from "../components/OrderBotField";
@@ -122,22 +123,24 @@ const MEMBER_DELIVERY_SAMPLES: CommunityMemberResult[] = [
   { index: 3, username: "Sample member with delivery status only", avatarUrl: null, state: "failed", details: "Delivery failed before account checks were available." },
   { index: 4, username: "Sample offline member", avatarUrl: null, state: "joined", membershipStatus: "removed", membershipLeaveSource: "customer", onlinerLive: false, details: "Member joined the server; its Onliner connection is offline." },
   { index: 5, username: "Sample member with queued leave", avatarUrl: null, state: "joined", autoLeaveStatus: "waiting", autoLeaveScheduledAt: "2026-11-21T12:00:00Z", details: "Member joined the server and is waiting for its scheduled leave." },
-  { index: 6, username: "Sample member joining", avatarUrl: null, state: "joining", authorizationStatus: "active", details: "Delivery is in progress." }
+  { index: 6, username: "Sample member joining", avatarUrl: null, state: "joining", authorizationStatus: "active", details: "Delivery is in progress." },
+  { index: 7, username: "Sample transferred member", avatarUrl: null, state: "cancelled", details: "Waiting delivery cancelled and transferred to another order.", completedAt: "2026-11-20T12:00:00Z" }
 ];
 
 function MemberDeliveryExample() {
   const [publicView, setPublicView] = useState(false);
   const [leaveProcessed, setLeaveProcessed] = useState<number | null>(null);
+  const total = MEMBER_DELIVERY_SAMPLES.length;
   return <div className="grid gap-3">
     <div className="ui-ref-row">
       <Button type="button" size="sm" variant={publicView ? "secondary" : "default"} aria-pressed={!publicView} onClick={() => setPublicView(false)}>Admin</Button>
       <Button type="button" size="sm" variant={publicView ? "default" : "secondary"} aria-pressed={publicView} onClick={() => setPublicView(true)}>Monitor</Button>
       <Button type="button" size="sm" variant="secondary" onClick={() => setLeaveProcessed(0)}>Preview Leave all</Button>
-      <Button type="button" size="sm" variant="secondary" disabled={leaveProcessed === null || leaveProcessed >= 7} onClick={() => setLeaveProcessed((value) => Math.min(7, (value ?? 0) + 1))}>Process member</Button>
+      <Button type="button" size="sm" variant="secondary" disabled={leaveProcessed === null || leaveProcessed >= total} onClick={() => setLeaveProcessed((value) => Math.min(total, (value ?? 0) + 1))}>Process member</Button>
       <Button type="button" size="sm" variant="ghost" disabled={leaveProcessed === null} onClick={() => setLeaveProcessed(null)}>Reset</Button>
     </div>
-    <MemberDeliveryPanel audience={publicView ? "public" : "admin"} completed={6} total={7} status="PROCESS" attention
-      operation={leaveProcessed !== null ? "leaving" : undefined} leavingProgress={leaveProcessed !== null ? { processed: leaveProcessed, total: 7 } : null} actions={<>
+    <MemberDeliveryPanel audience={publicView ? "public" : "admin"} completed={total - 1} total={total} status="PROCESS" attention
+      operation={leaveProcessed !== null ? "leaving" : undefined} leavingProgress={leaveProcessed !== null ? { processed: leaveProcessed, total } : null} actions={<>
       <span className="member-check-control">
         <Button type="button" size="sm" variant="accentGhost" disabled onClick={() => toast.success("Sample check previewed")}><ShieldCheck className="h-3.5 w-3.5" />Check members</Button>
         <button type="button" className="member-check-help" aria-label="What does Check members do?" aria-describedby="ui-kit-member-check"><CircleHelp className="h-3.5 w-3.5" /></button>
@@ -147,6 +150,30 @@ function MemberDeliveryExample() {
     </>}>
       <div className="community-order-result-list humanizer-results member-delivery-list"><MemberDeliveryAccordion>{MEMBER_DELIVERY_SAMPLES.map(item => <MemberDeliveryRow key={item.index} item={item} audience={publicView ? "public" : "admin"} formatTime={() => "Nov 20, 2026, 3:00 PM"} />)}</MemberDeliveryAccordion></div>
     </MemberDeliveryPanel>
+  </div>;
+}
+
+function BoostReplacementExample() {
+  const [phase, setPhase] = useState<"failed" | "replacing" | "completed">("failed");
+  const [revision, setRevision] = useState(0);
+  const replacing = phase === "replacing";
+  const completed = phase === "completed";
+  return <div className="ui-ref-stack">
+    <div className="ui-ref-row">
+      <Button type="button" size="sm" variant="secondary" disabled={phase !== "failed"} onClick={() => { setRevision(value => value + 1); setPhase("replacing"); }}>Preview replacement</Button>
+      <Button type="button" size="sm" variant="secondary" disabled={!replacing} onClick={() => setPhase("completed")}>Complete replacement</Button>
+      <Button type="button" size="sm" variant="ghost" onClick={() => setPhase("failed")}>Reset</Button>
+    </div>
+    <BoostTokenResultRow replacementKey={phase === "failed" ? "" : String(revision)} state={completed ? "success" : replacing ? "pending" : "error"}>
+      <span className="public-token-result-index">01</span>
+      <span className="public-token-result-main"><strong>{phase === "failed" ? "Previous sample account" : "Replacement sample account"}</strong><small>{completed ? "Boosts delivered." : replacing ? "Replacement account is being processed." : "Account could not deliver boosts."}</small></span>
+      <span className="public-token-result-flow boost-status-flow">
+        <span />
+        <StatusField label="Join" state={phase === "failed" ? "failed" : completed ? "joined" : "joining"} value={phase === "failed" ? "Failed" : completed ? "Joined" : "Joining"} icon={<Users aria-hidden="true" />} />
+        <StatusField label="Boost" state={completed ? "boosted" : replacing ? "replacing" : "failed"} value={completed ? "Boosted" : replacing ? "Replacing" : "Failed"} icon={replacing ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Gem aria-hidden="true" />} />
+        <span className="public-token-result-slots">{completed ? "+2" : "-"}</span>
+      </span>
+    </BoostTokenResultRow>
   </div>;
 }
 
@@ -544,6 +571,7 @@ export default function UiKitPage() {
 
         {visible("badges") ? <Section id="badges">
           <Example title="Assigned order bot" source="src/components/OrderBotField.tsx · OrderPage.tsx · PublicOrderPage.tsx" code={'<OrderBotField order={order} />\n// Use the same labelled field and outline SVG fruit icon in admin and public Monitor.\n// Directly and orders without a bot assignment omit this field.'}><OrderBotFieldExample /></Example>
+          <Example title="Boost token replacement" source="src/components/BoostTokenResultRow.tsx" code={'<BoostTokenResultRow replacementKey={replacedAt} state={state}>{row}</BoostTokenResultRow>\n// Only a newly assigned replacement animates; polling does not replay it.\n// Failed results stay visible when no replacement was allocated.'}><BoostReplacementExample /></Example>
           <Example title="Shared status geometry" source="src/components/ui/badge.tsx · src/components/ui/badge.css" code={'import { Badge } from "@/components/ui/badge";\n\n<Badge variant="success"><CheckCircle2 className="h-3 w-3" />Active</Badge>\n<Badge variant="destructive">Inactive</Badge>\n<Badge variant="default">In progress</Badge>\n<Badge variant="secondary">Waiting</Badge>\n<Badge variant="outline">Available</Badge>'}>
             <div className="ui-ref-row"><Badge variant="success"><CheckCircle2 className="h-3 w-3" />Active</Badge><Badge variant="destructive">Inactive</Badge><Badge>In progress</Badge><Badge variant="secondary">Waiting</Badge><Badge variant="outline">Available</Badge></div>
           </Example>

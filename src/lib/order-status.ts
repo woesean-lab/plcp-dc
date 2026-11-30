@@ -66,6 +66,12 @@ function mergeTokenResult(current: unknown, incoming: unknown) {
   if (!isTokenResult(incoming)) return current;
   if (!isTokenResult(current)) return incoming;
 
+  const currentReplacement = Date.parse(typeof current.replacedAt === "string" ? current.replacedAt : "") || 0;
+  const incomingReplacement = Date.parse(typeof incoming.replacedAt === "string" ? incoming.replacedAt : "") || 0;
+  if (currentReplacement !== incomingReplacement) {
+    return incomingReplacement > currentReplacement ? incoming : current;
+  }
+
   const currentIdentity = getTokenIdentity(current);
   const incomingIdentity = getTokenIdentity(incoming);
   if (currentIdentity && incomingIdentity && currentIdentity !== incomingIdentity) {

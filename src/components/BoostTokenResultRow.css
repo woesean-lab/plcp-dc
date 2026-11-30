@@ -1,0 +1,12 @@
+.boost-token-result-row[data-replacement="true"] > * {
+  animation: boost-token-replacement-in 220ms ease-out both;
+}
+
+@keyframes boost-token-replacement-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boost-token-result-row[data-replacement="true"] > * { animation: none; }
+}

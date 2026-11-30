@@ -58,6 +58,19 @@ test("delivery progress is independent of expired support and clamps invalid tot
   assert.equal(orderDelivery({ ...base, amount: undefined }).total, null);
 });
 
+test("transfers and cancelled slots reduce remaining once without changing delivered progress", () => {
+  const source = { ...base, status: "PARTIAL", amount: 1000, added: 399,
+    remainingTransfer: { orderId: "next", amount: 600 },
+    communityResults: Array.from({ length: 600 }, () => ({ state: "cancelled" })) };
+  assert.equal(orderDelivery(source).remaining, 1);
+  assert.equal(orderDelivery({ ...source, communityResults: [...source.communityResults, { state: "cancelled" }] }).remaining, 0);
+  assert.equal(orderDelivery({ ...source, communityResults: undefined }).remaining, 1);
+  assert.equal(orderDelivery(source).delivered, 399);
+  assert.equal(orderDelivery(source).total, 1000);
+  assert.equal(Math.round(orderDelivery(source).percent), 40);
+  assert.equal(orderDelivery({ ...source, provider: "dcord" }).remaining, 601);
+});
+
 test("Orders shows variable speed ranges instead of the nominal 300-second setting", () => {
   assert.equal(orderDeliveryTiming({ ...base, status: "INVITES PAUSED", amount: 750, added: 124, speedProfile: "balanced2", delay: 300, statusDelay: 300 }), "Balanced Fast · 1–6s");
   assert.equal(orderDeliveryTiming({ ...base, added: 300, speedProfile: "balanced2", delay: 300 }), "Balanced Fast · 30–60s");
