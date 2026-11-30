@@ -11,7 +11,7 @@
 @layer base {
   :root {
     --app-font-family: "Inter Variable", system-ui, sans-serif;
-    --app-font-heading: "Inter Tight", "Inter Variable", sans-serif;
+    --app-font-heading: var(--app-font-family);
     --app-font-heading-weight: 800;
     --app-font-mono: "IBM Plex Mono", ui-monospace, monospace;
     color-scheme: only dark;
