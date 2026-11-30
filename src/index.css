@@ -10,9 +10,9 @@
 
 @layer base {
   :root {
-    --app-font-family: "DM Sans", system-ui, sans-serif;
-    --app-font-heading: "Space Grotesk", "DM Sans", sans-serif;
-    --app-font-mono: "JetBrains Mono", ui-monospace, monospace;
+    --app-font-family: "Manrope", system-ui, sans-serif;
+    --app-font-heading: var(--app-font-family);
+    --app-font-mono: "IBM Plex Mono", ui-monospace, monospace;
     color-scheme: only dark;
     --app-bg: #090a12;
     --app-bg-deep: #05060b;
@@ -672,7 +672,7 @@
   .lookup-join-method strong {
     color: var(--app-text);
     font-size: 11px;
-    font-weight: 900;
+    font-weight: 800;
     line-height: 1.2;
     text-transform: uppercase;
   }
