@@ -1,3 +1,5 @@
+import { discordFailureEvidence } from "./discord-join-diagnostics.mjs";
+
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode, expose: true });
 const validId = id => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 
@@ -28,10 +30,16 @@ export function createRocketJoiner({ send, withGatewaySession, answerField, fail
       return send(path, proxyUrl, token, method, payload);
     };
     const reject = (label, result) => {
+      const safeResult = { ...result, diagnosticSecrets: [token, proxyUrl] };
+      const evidence = discordFailureEvidence(safeResult);
       const message = result?.response?.status === 401
         ? `${label} failed (HTTP 401): Discord rejected this account's authentication. Check the saved token and its stock line format before retrying.`
-        : failureDetails(label, { ...result, diagnosticSecrets: [token, proxyUrl] });
-      const error = new Error(message);
+        : failureDetails(label, safeResult);
+      const details = evidence.verificationRequired
+        ? `${evidence.discordMessage ? ` Discord message: ${evidence.discordMessage}.` : ""} Response fields: ${evidence.verificationFields.join(", ")}.`
+        : "";
+      const error = new Error(message + details);
+      error.rocketDiagnostics = { stage: label, ...evidence };
       error.uncertain = !result?.response?.status || result.response.status >= 500;
       throw error;
     };
@@ -111,7 +119,11 @@ export function createRocketService({ load, save, claim, prepare, join, now = Da
           try { result = await join(accounts[index], { invite: input.invite, guildId }); }
           catch (error) {
             // Transport failures may follow an accepted write. Never auto-resubmit.
-            result = { state: error?.uncertain === false ? "failed" : "uncertain", message: safeRocketError(error, accounts[index]) };
+            result = {
+              state: error?.uncertain === false ? "failed" : "uncertain",
+              message: safeRocketError(error, accounts[index]),
+              ...(error?.rocketDiagnostics ? { diagnostics: error.rocketDiagnostics } : {})
+            };
           }
           run.results.push({ account: index + 1, ...result });
           run.updatedAt = stamp();

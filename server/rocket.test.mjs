@@ -158,6 +158,61 @@ test("account-check HTTP 401 reports authentication failure and never attempts a
   assert.equal(api.calls[0][0], "users/@me");
 });
 
+test("invite failures retain original Discord code and field evidence without guessing from HTTP 400", async () => {
+  const api = joiner([ok({ id: "user" }), missing, {
+    response: { status: 400, ok: false }, payload: { code: 50035, message: "Invalid Form Body", errors: {
+      session_id: { _errors: [{ code: "BASE_TYPE_REQUIRED", message: "ignored field value" }] }
+    } }
+  }]);
+  await assert.rejects(api.run, error => {
+    assert.equal(error.rocketDiagnostics.stage, "Rocket invite acceptance");
+    assert.equal(error.rocketDiagnostics.discordCode, 50035);
+    assert.equal(error.rocketDiagnostics.verificationRequired, false);
+    assert.deepEqual(error.rocketDiagnostics.errorFields, ["session_id: BASE_TYPE_REQUIRED"]);
+    assert.match(error.message, /Invalid Form Body/);
+    assert.doesNotMatch(error.message, /CAPTCHA/);
+    return true;
+  });
+  assert.equal(api.calls.length, 3);
+});
+
+test("verification field presence is explicit and durable but raw challenge data is never saved or resubmitted", async () => {
+  const api = joiner([ok({ id: "user" }), missing, {
+    response: { status: 400, ok: false }, payload: { captcha_key: ["Update your app"], captcha_sitekey: "secret-sitekey",
+      captcha_rqdata: "secret-rqdata", captcha_rqtoken: "secret-rqtoken", captcha_service: "hcaptcha" }
+  }]);
+  const saved = service(api.run);
+  await saved.api.start(input, id);
+  const run = await settle(saved.api);
+  assert.equal(run.results[0].diagnostics.verificationRequired, true);
+  assert.deepEqual(run.results[0].diagnostics.verificationFields, ["captcha_sitekey", "captcha_key", "captcha_service"]);
+  assert.match(run.results[0].message, /Response fields: captcha_sitekey, captcha_key, captcha_service/);
+  for (const secret of ["secret-sitekey", "secret-rqdata", "secret-rqtoken", account.token, account.proxyUrl]) {
+    assert.equal(JSON.stringify([...saved.store]).includes(secret), false);
+  }
+  assert.equal(api.calls.length, 3);
+  await saved.api.start(input, id);
+  assert.equal(api.calls.length, 3, "Reading or retrying the same receipt never submits again");
+});
+
+test("the production Humanizer transport flags non-JSON HTTP errors without copying their raw body into diagnostics", async () => {
+  const scope = {
+    discordApiBase: "https://discord.com/api/v10", normalizeDiscordOnlinerProxyUrl: value => value,
+    runHumanizerPrimpHelper: async () => ({ status: 400, body: "<html>private-proxy-error</html>", headers: {} }),
+    recordDiscordOnlinerProxyHealth() {}
+  };
+  vm.runInNewContext(fn("requestHumanizerDiscordWithPrimp") + ";this.send = requestHumanizerDiscordWithPrimp;", scope);
+  const result = await scope.send("invites/sample", account.proxyUrl);
+  assert.equal(result.nonJsonResponse, true);
+  const api = joiner([ok({ id: "user" }), missing, result]);
+  await assert.rejects(api.run, error => {
+    assert.equal(error.rocketDiagnostics.nonJsonResponse, true);
+    assert.equal(error.rocketDiagnostics.verificationRequired, false);
+    assert.doesNotMatch(JSON.stringify(error.rocketDiagnostics), /private-proxy-error/);
+    return true;
+  });
+});
+
 test("unconfirmed membership and unsupported forms never become joined", async () => {
   for (const form_fields of [[], [{ field_type: "UNKNOWN" }]]) {
     const api = joiner([ok({ id: "user" }), missing, ok({}), missing, ok({ form_fields })]);

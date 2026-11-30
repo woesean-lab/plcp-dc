@@ -1,5 +1,10 @@
 export type RocketInput = { invite: string; amount: number; duration: 1 | 3 };
-export type RocketResult = { account: number; state: "joined" | "already_member" | "application_submitted" | "failed" | "uncertain"; message: string };
+export type RocketFailureDiagnostics = {
+  stage: string; httpStatus: number; discordCode: number | null; discordMessage: string | null;
+  errorFields: string[]; verificationRequired: boolean; verificationFields: string[];
+  nonJsonResponse: boolean; requestReference: string | null;
+};
+export type RocketResult = { account: number; state: "joined" | "already_member" | "application_submitted" | "failed" | "uncertain"; message: string; diagnostics?: RocketFailureDiagnostics };
 export type RocketRun = {
   id: string; input: RocketInput; status: "running" | "completed" | "failed" | "uncertain";
   guildId?: string; guildName?: string; startedAt: string; updatedAt: string; finishedAt?: string;

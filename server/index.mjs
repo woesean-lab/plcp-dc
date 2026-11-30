@@ -976,11 +976,13 @@ async function requestHumanizerDiscordWithPrimp(pathname, proxyUrl, init = {}) {
   recordDiscordOnlinerProxyHealth(normalizedProxyUrl, status !== 407);
   const rawText = String(result?.body ?? "");
   let payload = null;
+  let nonJsonResponse = false;
   if (rawText) {
     try {
       payload = JSON.parse(rawText);
     } catch {
       payload = {};
+      nonJsonResponse = true;
     }
   }
   return {
@@ -990,7 +992,8 @@ async function requestHumanizerDiscordWithPrimp(pathname, proxyUrl, init = {}) {
       headers: result?.headers && typeof result.headers === "object" ? result.headers : {}
     },
     payload,
-    rawText
+    rawText,
+    nonJsonResponse
   };
 }
 

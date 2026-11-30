@@ -29,21 +29,28 @@ export async function diagnoseGuildJoinFailure(result, { request, userId, applic
   return { ...result, joinDiagnosis: diagnosis, diagnosticSecrets: [accessToken, botToken] };
 }
 
-export function discordFailureDetails(label, result) {
+export function discordFailureEvidence(result) {
+  const secrets = [...(result?.diagnosticSecrets || []), result?.payload?.captcha_sitekey,
+    result?.payload?.captcha_rqdata, result?.payload?.captcha_rqtoken]
+    .filter(value => typeof value === "string" && value)
+    .flatMap(value => [value, encodeURIComponent(value)])
+    .sort((a, b) => b.length - a.length);
   const clean = value => {
     let text = String(value ?? "");
-    for (const secret of result?.diagnosticSecrets || []) {
-      if (secret) text = text.split(secret).join("[redacted]");
-    }
+    for (const secret of secrets) text = text.split(secret).join("[redacted]");
     return text.replace(/(?:Bearer|Bot)\s+[^\s,;"<>]+/gi, "[redacted authorization]")
+      .replace(/\b(?:https?|socks4a?|socks5h?):\/\/[^\s"<>]+/gi, "[redacted URL]")
       .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
   };
   const status = Number(result?.response?.status ?? 0);
   const code = Number(result?.payload?.code ?? 0);
-  const captcha = Boolean(result?.payload?.captcha_sitekey)
-    || (Array.isArray(result?.payload?.captcha_key) && result.payload.captcha_key.length > 0);
-  const message = captcha ? "Discord requires CAPTCHA verification for this account or network."
-    : clean(result?.payload?.message) || "Discord rejected the request.";
+  const verificationRequired = Boolean(result?.payload?.captcha_sitekey)
+    || (Array.isArray(result?.payload?.captcha_key) && result.payload.captcha_key.length > 0)
+    || (typeof result?.payload?.captcha_key === "string" && result.payload.captcha_key.trim().length > 0);
+  // Record field names only. Challenge tokens/data, headers and raw bodies must
+  // never enter saved run diagnostics or the admin response.
+  const verificationFields = ["captcha_sitekey", "captcha_key", "captcha_service"]
+    .filter(key => Object.hasOwn(result?.payload ?? {}, key));
   const fields = [];
   const visit = (node, path = "", depth = 0) => {
     if (!node || typeof node !== "object" || depth > 6 || fields.length >= 5) return;
@@ -58,11 +65,29 @@ export function discordFailureDetails(label, result) {
     }
   };
   visit(result?.payload?.errors);
+  const ray = clean(result?.response?.headers?.get?.("cf-ray")
+    ?? result?.response?.headers?.["cf-ray"] ?? result?.response?.headers?.["CF-Ray"]);
+  return {
+    httpStatus: status,
+    discordCode: code || null,
+    discordMessage: typeof result?.payload?.message === "string" ? clean(result.payload.message) : null,
+    errorFields: fields,
+    verificationRequired,
+    verificationFields,
+    nonJsonResponse: result?.nonJsonResponse === true,
+    requestReference: /^[a-zA-Z0-9-]{1,80}$/.test(ray) ? ray : null
+  };
+}
+
+export function discordFailureDetails(label, result) {
+  const evidence = discordFailureEvidence(result);
+  const { httpStatus: status, discordCode: code } = evidence;
+  const message = evidence.verificationRequired ? "Discord requires CAPTCHA verification for this account or network."
+    : evidence.discordMessage || "Discord rejected the request.";
   const context = [];
-  if (fields.length) context.push(`Fields: ${fields.join("; ")}`);
-  if (result?.nonJsonResponse) context.push("Discord returned a non-JSON response; no structured error code was available.");
-  const ray = clean(result?.response?.headers?.get?.("cf-ray"));
-  if (/^[a-zA-Z0-9-]{1,80}$/.test(ray)) context.push(`Request reference: ${ray}`);
+  if (evidence.errorFields.length) context.push(`Fields: ${evidence.errorFields.join("; ")}`);
+  if (evidence.nonJsonResponse) context.push("Discord returned a non-JSON response; no structured error code was available.");
+  if (evidence.requestReference) context.push(`Request reference: ${evidence.requestReference}`);
   if (result?.joinDiagnosis) context.push(result.joinDiagnosis);
   return `${label} failed (HTTP ${status || "unknown"}${code ? `, Discord code ${code}` : ""}): ${message}${context.length ? ` ${context.join(" ")}` : ""}`;
 }

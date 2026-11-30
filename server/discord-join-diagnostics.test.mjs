@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { diagnoseGuildJoinFailure, discordFailureDetails, oauthJoinDiagnosis } from "./discord-join-diagnostics.mjs";
+import { diagnoseGuildJoinFailure, discordFailureDetails, discordFailureEvidence, oauthJoinDiagnosis } from "./discord-join-diagnostics.mjs";
 
 const identity = (payload = {}) => ({ response: { ok: true, status: 200 }, payload: {
   user: { id: "user" }, application: { id: "app" }, scopes: ["identify", "guilds.join"], ...payload
@@ -63,4 +63,35 @@ test("non-JSON responses and CAPTCHA remain explicit without exposing challenge 
   const details = discordFailureDetails("Join", { ...failure, payload: { captcha_sitekey: "private-challenge" } });
   assert.match(details, /CAPTCHA/);
   assert.equal(details.includes("private-challenge"), false);
+});
+
+test("HTTP 400 evidence distinguishes invalid form fields from a verification response", () => {
+  const evidence = discordFailureEvidence({ response: { status: 400, headers: { "cf-ray": "abc-IST" } }, payload: {
+    code: 50035, message: "Invalid Form Body", errors: { session_id: { _errors: [{ code: "BASE_TYPE_REQUIRED", message: "private input" }] } }
+  } });
+  assert.equal(evidence.httpStatus, 400);
+  assert.equal(evidence.discordCode, 50035);
+  assert.equal(evidence.discordMessage, "Invalid Form Body");
+  assert.deepEqual(evidence.errorFields, ["session_id: BASE_TYPE_REQUIRED"]);
+  assert.equal(evidence.verificationRequired, false);
+  assert.deepEqual(evidence.verificationFields, []);
+  assert.equal(evidence.requestReference, "abc-IST");
+  assert.equal(JSON.stringify(evidence).includes("private input"), false);
+  for (const payload of [{}, { captcha_key: [] }, { captcha_sitekey: null, captcha_key: "" }]) {
+    assert.equal(discordFailureEvidence({ ...failure, payload }).verificationRequired, false);
+  }
+});
+
+test("verification evidence retains field names and original message without challenge or credential values", () => {
+  const evidence = discordFailureEvidence({ ...failure, diagnosticSecrets: ["account-secret", "http://private:password@proxy:80"], payload: {
+    message: "Rejected account-secret http://private:password@proxy:80 challenge-rqdata challenge-rqtoken challenge-sitekey",
+    captcha_key: ["Update your app"], captcha_sitekey: "challenge-sitekey", captcha_service: "hcaptcha",
+    captcha_rqdata: "challenge-rqdata", captcha_rqtoken: "challenge-rqtoken", token: "ignored-extra-secret"
+  } });
+  assert.equal(evidence.verificationRequired, true);
+  assert.deepEqual(evidence.verificationFields, ["captcha_sitekey", "captcha_key", "captcha_service"]);
+  assert.match(evidence.discordMessage, /^Rejected \[redacted\]/);
+  for (const secret of ["account-secret", "password", "challenge-rqdata", "challenge-rqtoken", "challenge-sitekey", "ignored-extra-secret"]) {
+    assert.equal(JSON.stringify(evidence).includes(secret), false);
+  }
 });
