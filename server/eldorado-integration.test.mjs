@@ -6,7 +6,7 @@ import { registerEldoradoIntegration, integrationRequestHash, buildEldoradoDeliv
 const externalId = "eldorado-test-1";
 const key = "a".repeat(40);
 const payload = { externalId, kind: "boosts", amount: 14, invite: "https://discord.gg/customer", settings: { duration: 1 } };
-function fixture() {
+function fixture({ screening } = {}) {
   const routes = new Map(), records = new Map(), orders = new Map();
   let creates = 0, creationRequest, rejectInvite = false, failCreate = false;
   const app = { get: (path, ...handlers) => routes.set(`GET ${path}`, handlers), post: (path, ...handlers) => routes.set(`POST ${path}`, handlers) };
@@ -27,7 +27,7 @@ function fixture() {
     const order = { uniqid: req.integrationOrderId, provider: req.body.service ? "community" : "dcord", amount: req.body.amount, categoryAllocations: req.body.categoryAllocations, duration: req.body.duration, added: 0, status: "PROCESS", secretToken: "never-expose", dcordResults: [{ token: "never-expose" }], serverId: "guild" };
     orders.set(order.uniqid, order); res.json({ uniqid: order.uniqid });
   };
-  registerEldoradoIntegration(app, { pool, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async () => { if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); } });
+  registerEldoradoIntegration(app, { pool, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async () => { if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); return { screening }; } });
   const call = async (method, path, body = payload, authorization = `Bearer ${key}`) => {
     const req = Object.assign(Object.create({ protocol: "https", get() { return "dc.example.test"; } }), { headers: { authorization }, body, params: { externalId } });
     const res = { statusCode: 200, set() { return this; }, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } };
@@ -131,4 +131,10 @@ test("legacy provider records stay reviewable without falling back or submitting
   assert.equal((await f.call("POST", "/orders")).statusCode, 409);
   assert.equal(f.creates, 0);
   assert.equal(f.records.get(externalId), record);
+});
+
+
+test("unknown screening is reported honestly and the original Boost order is created once", async () => {
+ const f=fixture({screening:"unknown"});const checked=await f.call("POST","/validate");assert.equal(checked.body.ok,true);assert.equal(checked.body.screening,"unknown");
+ await f.call("POST","/orders");await f.call("POST","/orders");assert.equal(f.creates,1);assert.equal((await f.call("GET","/orders/:externalId")).body.status,"PROCESS");
 });

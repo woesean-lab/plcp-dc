@@ -15281,7 +15281,9 @@ async function validateEldoradoIntegrationInvite(input) {
   if (input.kind === "boosts") {
     const screening = await checkDcordBoostMembershipScreening(extractDiscordInviteCode(input.invite), info);
     if (screening.status === "open") throw Object.assign(new Error("Create a new invite with Bypass Join Application enabled and send us that new invite link."), { statusCode: 409, code: "join_application" });
-    if (screening.status !== "closed") throw Object.assign(new Error("Discord join application status could not be verified. Try again later."), { statusCode: 503, code: "screening_unknown" });
+    // Match createBoostOrder: only a confirmed open join application blocks.
+    // Bot access to the optional screening endpoint is not required to boost.
+    return { screening: screening.status === "closed" ? "closed" : "unknown" };
   }
 }
 registerEldoradoIntegrationSettings(app, { pool, requireSession });

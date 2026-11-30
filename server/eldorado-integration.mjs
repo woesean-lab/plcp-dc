@@ -48,7 +48,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
   };
   app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true, boostProviders: BOOST_SERVICES.map(service => service.id) }, boostProviders: BOOST_SERVICES.map(service => ({ ...service })), publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
   app.post(`${prefix}/validate`, authenticate, async (req, res, next) => {
-    try { await validateInvite(req.body); res.json({ ok: true }); }
+    try { const validation = await validateInvite(req.body); res.json({ ok: true, ...(["closed", "unknown"].includes(validation?.screening) ? { screening: validation.screening } : {}) }); }
     catch (error) { if (error.code) return res.status(error.statusCode || 400).json({ code: error.code, message: error.message }); next(error); }
   });
   app.get(`${prefix}/orders/:externalId`, authenticate, async (req, res, next) => {
