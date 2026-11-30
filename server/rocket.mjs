@@ -15,7 +15,10 @@ export function createRocketJoiner({ send, answerField, failureDetails }) {
   return async function join({ token, proxyUrl }, { invite, guildId }) {
     const request = (path, method = "GET", payload) => send(path, proxyUrl, token, method, payload);
     const reject = (label, result) => {
-      const error = new Error(failureDetails(label, { ...result, diagnosticSecrets: [token, proxyUrl] }));
+      const message = result?.response?.status === 401
+        ? `${label} failed (HTTP 401): Discord rejected this account's authentication. Check the saved token and its stock line format before retrying.`
+        : failureDetails(label, { ...result, diagnosticSecrets: [token, proxyUrl] });
+      const error = new Error(message);
       error.uncertain = !result?.response?.status || result.response.status >= 500;
       throw error;
     };
@@ -98,8 +101,10 @@ export function createRocketService({ load, save, claim, prepare, join, now = Da
           run.updatedAt = stamp();
           await save(key(id), JSON.stringify(run));
         }
-        run.status = run.results.some(result => result.state === "uncertain") ? "uncertain" : "completed";
-        run.message = run.status === "uncertain" ? "Some results could not be confirmed. Check those accounts before retrying." : "Rocket join finished.";
+        run.status = run.results.some(result => result.state === "uncertain") ? "uncertain"
+          : run.results.length > 0 && run.results.every(result => result.state === "failed") ? "failed" : "completed";
+        run.message = run.status === "uncertain" ? "Some results could not be confirmed. Check those accounts before retrying."
+          : run.status === "failed" ? "Rocket failed for every selected account. Review the account errors before retrying." : "Rocket join finished.";
       } catch (error) {
         run.status = run.results.length ? "uncertain" : "failed";
         run.message = !run.results.length && error?.expose === true ? String(error.message).slice(0, 300) : "Rocket could not finish this run. Check stock, proxies and saved results before retrying.";

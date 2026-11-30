@@ -69,6 +69,17 @@ test("CAPTCHA and invalid tokens stop without a second submission or application
   }
 });
 
+test("account-check HTTP 401 reports authentication failure and never attempts a join", async () => {
+  const api = joiner([{ response: { status: 401, ok: false }, payload: { message: "401: Unauthorized" } }]);
+  await assert.rejects(api.run, error => {
+    assert.equal(error.uncertain, false);
+    assert.match(error.message, /HTTP 401.*authentication.*stock line format/);
+    return true;
+  });
+  assert.equal(api.calls.length, 1);
+  assert.equal(api.calls[0][0], "users/@me");
+});
+
 test("unconfirmed membership and unsupported forms never become joined", async () => {
   for (const form_fields of [[], [{ field_type: "UNKNOWN" }]]) {
     const api = joiner([ok({ id: "user" }), missing, ok({}), missing, ok({ form_fields })]);
@@ -104,6 +115,37 @@ test("transport uncertainty is persisted with secrets redacted and no retries", 
   assert.equal(run.status, "uncertain"); assert.equal(run.results[0].state, "uncertain");
   assert.ok(!JSON.stringify(run).includes(account.token)); assert.ok(!JSON.stringify(run).includes("password"));
   assert.equal(testService.counts().joined, 1);
+});
+
+test("a run in which every account is rejected is failed rather than completed", async () => {
+  const rejected = service(async () => { throw Object.assign(new Error("Account authentication failed (HTTP 401)."), { uncertain: false }); });
+  await rejected.api.start(input, id);
+  const run = await settle(rejected.api);
+  assert.equal(run.status, "failed");
+  assert.equal(run.results[0].state, "failed");
+  assert.match(run.message, /every selected account/);
+  assert.equal(rejected.counts().joined, 1);
+});
+
+test("the production Rocket stock adapter passes only the token for bare, three-field and four-field lines", async () => {
+  const node = ast.statements.find(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "rocketService"));
+  const lines = ["account-token", "person@example.test:password:account-token", "person@example.test:password:account-token:two-factor-secret"];
+  for (const line of lines) {
+    let adapter;
+    const stock = { oneMonth: [line], threeMonth: ["other-token"] };
+    const adapterScope = {
+      createRocketService: value => { adapter = value; }, loadEncryptedSetting() {}, saveEncryptedSetting() {},
+      createRocketJoiner: () => {}, sendHumanizerDiscordRequest() {}, answerCommunityApplicationField() {}, discordFailureDetails,
+      loadBoostTokenStock: async () => stock,
+      resolveDiscordInvite: async () => ({ guildId: destination.guildId }),
+      reserveDcordProxies: async () => [account.proxyUrl], normalizeDiscordOnlinerProxyUrl: value => value
+    };
+    vm.runInNewContext(fn("extractDcordApiToken") + "\n" + fn("removeBoostTokenTwoFactor") + "\n" + node.getText(ast), adapterScope);
+    const prepared = await adapter.prepare(input);
+    assert.equal(prepared.accounts[0].token, "account-token");
+    assert.equal(prepared.accounts[0].proxyUrl, account.proxyUrl);
+    assert.equal(stock.oneMonth[0], line);
+  }
 });
 
 test("stale runs after interruption stay unconfirmed and are never resubmitted", async () => {
