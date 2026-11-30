@@ -1,6 +1,6 @@
-import { Cable, Check, Gem, Globe2 } from "lucide-react";
+import { Cable, Check, Gem, Globe2, Rocket } from "lucide-react";
 import type { BoostProvider } from "../types";
-export type BoostServiceChoice = BoostProvider | "solarix";
+export type BoostServiceChoice = BoostProvider | "solarix" | "rocket";
 
 export function BoostServiceField({ value, onChange, disabled = false, useProxy = true }: {
   value: BoostServiceChoice;
@@ -13,8 +13,8 @@ export function BoostServiceField({ value, onChange, disabled = false, useProxy 
       <span className="boost-order-label">Boost service</span>
       <small>Delivery provider.</small>
     </div>
-    <div className="community-speed-profile-options boost-service-options has-solarix" role="group" aria-label="Boost service">
-      {([{ key: "dcord", label: "Dcord", detail: useProxy ? "Uses your proxy" : "No proxy required", Icon: Cable }, { key: "salta7", label: "Salta7", detail: "No proxy required", Icon: Globe2 }, { key: "solarix", label: "SolarixAIO", detail: "Solarix stock", Icon: Gem }] as const).map(({ key, label, detail, Icon }) => <button
+    <div className="community-speed-profile-options boost-service-options has-rocket" role="group" aria-label="Boost service">
+      {([{ key: "dcord", label: "Dcord", detail: useProxy ? "Uses your proxy" : "No proxy required", Icon: Cable }, { key: "salta7", label: "Salta7", detail: "No proxy required", Icon: Globe2 }, { key: "solarix", label: "SolarixAIO", detail: "Solarix stock", Icon: Gem }, { key: "rocket", label: "Rocket", detail: "Our service · Join only", Icon: Rocket }] as const).map(({ key, label, detail, Icon }) => <button
         key={key} type="button" className={`${value === key ? "is-selected " : ""}disabled:pointer-events-none disabled:opacity-45`}
         aria-pressed={value === key} disabled={disabled} onClick={() => onChange(key)}>
         <Icon className="h-4 w-4" aria-hidden="true" />

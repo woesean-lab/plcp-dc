@@ -14,6 +14,7 @@ import { registerEldoradoIntegrationSettings } from "./eldorado-integration-sett
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client } from "./salta7.mjs";
 import { createSolarixService, registerSolarixRoutes } from "./solarix-aio.mjs";
+import { createRocketJoiner, createRocketService, registerRocketRoutes } from "./rocket.mjs";
 import { createRotatingTokenChecker } from "./rotating-token-check.mjs";
 import { diagnoseGuildJoinFailure, discordFailureDetails } from "./discord-join-diagnostics.mjs";
 import https from "node:https";
@@ -5511,6 +5512,32 @@ const solarixService = createSolarixService({
   load: loadEncryptedSetting, save: saveEncryptedSetting,
   claim: async (key, value) => (await pool.query("INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (setting_key) DO NOTHING", [key, encryptCredential(value)])).rowCount > 0,
   remove: async key => { await pool.query("DELETE FROM app_settings WHERE setting_key = $1", [key]); }
+});
+
+const rocketService = createRocketService({
+  load: loadEncryptedSetting, save: saveEncryptedSetting,
+  claim: async (key, value) => (await pool.query("INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (setting_key) DO NOTHING", [key, encryptCredential(value)])).rowCount > 0,
+  prepare: async input => {
+    const stock = await loadBoostTokenStock();
+    const tokens = stock[input.duration === 3 ? "threeMonth" : "oneMonth"].slice(0, input.amount);
+    if (tokens.length < input.amount) throw Object.assign(new Error("Not enough tokens in the selected Boost Stock duration."), { expose: true });
+    // Resolve the destination on the server; never trust a submitted guild ID.
+    const server = await resolveDiscordInvite(input.invite, { allowWebFallback: false });
+    const accountTokens = tokens.map(token => extractDcordApiToken(removeBoostTokenTwoFactor(token)));
+    if (accountTokens.some(token => !token)) throw new Error("The selected stock contains an invalid token.");
+    const proxies = await reserveDcordProxies(tokens.length).catch(error => {
+      if (error?.statusCode === 409) throw Object.assign(new Error(`Rocket needs ${tokens.length} available proxies, one per account.`), { expose: true });
+      throw error;
+    });
+    const accounts = accountTokens.map((token, index) => {
+      const proxyUrl = normalizeDiscordOnlinerProxyUrl(proxies[index]);
+      if (!proxyUrl) throw new Error("The assigned Rocket proxy is invalid.");
+      return { token, proxyUrl };
+    });
+    // Joining does not consume boost slots or remove the original stock lines.
+    return { accounts, guildId: server.guildId, guildName: server.guildName };
+  },
+  join: createRocketJoiner({ send: sendHumanizerDiscordRequest, answerField: answerCommunityApplicationField, failureDetails: discordFailureDetails })
 });
 
 function normalizeBoostTokenList(value) {
@@ -14699,6 +14726,7 @@ app.get("/api/admin/config", requireSession, async (_req, res, next) => {
 });
 
 registerSolarixRoutes(app, { requireSession, service: solarixService });
+registerRocketRoutes(app, { requireSession, service: rocketService });
 
 app.put("/api/salta7/config", requireSession, async (req, res, next) => {
   try {

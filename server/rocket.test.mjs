@@ -1,0 +1,136 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import { createRocketJoiner, createRocketService, normalizeRocketInput, registerRocketRoutes } from "./rocket.mjs";
+import { discordFailureDetails } from "./discord-join-diagnostics.mjs";
+
+const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const fn = name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(ast);
+const scope = {};
+vm.runInNewContext(fn("answerCommunityApplicationField") + ";this.answer = answerCommunityApplicationField", scope);
+const ok = payload => ({ response: { status: 200, ok: true }, payload });
+const missing = { response: { status: 404, ok: false }, payload: { code: 10007 } };
+const account = { token: "private-token", proxyUrl: "http://secret:password@proxy:80" };
+const destination = { guildId: "123456789012345678", invite: "sample-server" };
+const id = "11111111-1111-4111-8111-111111111111";
+const input = { invite: "sample-server", amount: 1, duration: 1 };
+
+function joiner(responses) {
+  const calls = [];
+  const join = createRocketJoiner({ send: async (...args) => {
+    calls.push(args);
+    assert.ok(responses.length, `Unexpected request: ${args[0]}`);
+    const result = responses.shift();
+    if (result instanceof Error) throw result;
+    return result;
+  }, answerField: scope.answer, failureDetails: discordFailureDetails });
+  return { calls, run: () => join(account, destination) };
+}
+
+test("Rocket joins open servers through Humanizer transport and verifies membership", async () => {
+  const api = joiner([ok({ id: "user" }), missing, ok({ guild: { id: destination.guildId } }), ok({ pending: false })]);
+  assert.equal((await api.run()).state, "joined");
+  assert.deepEqual(api.calls.find(call => call[3] === "POST"), ["invites/sample-server", account.proxyUrl, account.token, "POST", {}]);
+  assert.ok(api.calls.every(call => call[1] === account.proxyUrl && call[2] === account.token));
+  assert.equal(api.calls.some(call => /premium|boost|oauth|requests/.test(call[0])), false);
+});
+
+test("Rocket sends Experimental Join form answers without approving the application", async () => {
+  const fields = [{ field_type: "TERMS", label: "Rules" }, { field_type: "TEXT_INPUT" }, { field_type: "PARAGRAPH" }, { field_type: "MULTIPLE_CHOICE", values: ["First"] }];
+  const api = joiner([ok({ id: "user" }), missing, ok({ guild: { id: destination.guildId } }), missing, ok({ version: "v1", form_fields: fields }), ok({ status: "SUBMITTED" }), missing]);
+  assert.equal((await api.run()).state, "application_submitted");
+  const put = api.calls.find(call => call[3] === "PUT");
+  assert.equal(put[0], `guilds/${destination.guildId}/requests/@me`);
+  assert.equal(put[4].version, "v1");
+  assert.deepEqual(put[4].form_fields.map(field => field.response), [true, "I would like to join this server.", "I would like to join this server.", 0]);
+  assert.equal(api.calls.some(call => /ack|approve|oauth/.test(call[0])), false);
+});
+
+test("already joined accounts are skipped; pending members submit without another invite POST", async () => {
+  const existing = joiner([ok({ id: "user" }), ok({ pending: false })]);
+  assert.equal((await existing.run()).state, "already_member");
+  assert.equal(existing.calls.length, 2);
+  const pending = joiner([ok({ id: "user" }), ok({ pending: true }), ok({ version: "v1", form_fields: [{ field_type: "TERMS" }] }), ok({}), ok({ pending: false })]);
+  assert.equal((await pending.run()).state, "joined");
+  assert.equal(pending.calls.some(call => call[3] === "POST"), false);
+});
+
+test("CAPTCHA and invalid tokens stop without a second submission or application", async () => {
+  for (const denied of [
+    { response: { status: 400, ok: false }, payload: { captcha_key: ["required"], captcha_sitekey: "site" } },
+    { response: { status: 401, ok: false }, payload: { message: account.token } }
+  ]) {
+    const api = joiner([ok({ id: "user" }), missing, denied]);
+    await assert.rejects(api.run, error => { assert.equal(error.uncertain, false); assert.ok(!error.message.includes(account.token)); return true; });
+    assert.equal(api.calls.length, 3);
+  }
+});
+
+test("unconfirmed membership and unsupported forms never become joined", async () => {
+  for (const form_fields of [[], [{ field_type: "UNKNOWN" }]]) {
+    const api = joiner([ok({ id: "user" }), missing, ok({}), missing, ok({ form_fields })]);
+    await assert.rejects(api.run, error => error.uncertain === true);
+    assert.equal(api.calls.some(call => call[3] === "PUT"), false);
+  }
+});
+
+function service(join = async () => ({ state: "joined", message: "Joined." })) {
+  const store = new Map(); let prepared = 0; let joined = 0; let clock = Date.now();
+  const api = createRocketService({ load: async key => store.get(key), save: async (key, value) => { store.set(key, value); },
+    claim: async (key, value) => { if (store.has(key)) return false; store.set(key, value); return true; },
+    prepare: async () => { prepared++; return { guildId: destination.guildId, accounts: [account] }; },
+    join: async (...args) => { joined++; return join(...args); }, now: () => clock });
+  return { api, store, advance: () => { clock += 360000; }, counts: () => ({ prepared, joined }) };
+}
+async function settle(api) { for (let i = 0; i < 20; i++) { const run = await api.read(id); if (run.status !== "running") return run; await new Promise(resolve => setImmediate(resolve)); } assert.fail("Run did not settle"); }
+
+test("persistent request claims deduplicate concurrent submissions and reloaded results", async () => {
+  const testService = service();
+  await Promise.all([testService.api.start(input, id), testService.api.start(input, id)]);
+  assert.equal((await settle(testService.api)).results[0].state, "joined");
+  await testService.api.start(input, id);
+  assert.deepEqual(testService.counts(), { prepared: 1, joined: 1 });
+  await assert.rejects(testService.api.start({ ...input, duration: 3 }, id), error => error.statusCode === 409);
+  assert.ok(!JSON.stringify([...testService.store]).includes(account.token));
+});
+
+test("transport uncertainty is persisted with secrets redacted and no retries", async () => {
+  const testService = service(async () => { throw new Error(`Connection failed ${account.token} ${account.proxyUrl}`); });
+  await testService.api.start(input, id);
+  const run = await settle(testService.api);
+  assert.equal(run.status, "uncertain"); assert.equal(run.results[0].state, "uncertain");
+  assert.ok(!JSON.stringify(run).includes(account.token)); assert.ok(!JSON.stringify(run).includes("password"));
+  assert.equal(testService.counts().joined, 1);
+});
+
+test("stale runs after interruption stay unconfirmed and are never resubmitted", async () => {
+  const testService = service();
+  testService.store.set(`rocket_join_${id}`, JSON.stringify({ id, input, status: "running", updatedAt: new Date().toISOString(), results: [] }));
+  testService.advance();
+  assert.equal((await testService.api.start(input, id)).status, "uncertain");
+  assert.deepEqual(testService.counts(), { prepared: 0, joined: 0 });
+});
+
+test("input validation and both routes protect the independent join API", () => {
+  assert.deepEqual(normalizeRocketInput({ invite: "https://discord.gg/sample-server", amount: 3, duration: 3 }), { invite: "sample-server", amount: 3, duration: 3 });
+  for (const change of [{ amount: 0 }, { amount: 501 }, { amount: 1.5 }, { duration: 2 }, { invite: "https://other.example/invite" }]) assert.throws(() => normalizeRocketInput({ ...input, ...change }));
+  const routes = []; const requireSession = () => {};
+  registerRocketRoutes({ post: (...args) => routes.push(args), get: (...args) => routes.push(args) }, { requireSession, service: {} });
+  assert.deepEqual(routes.map(route => [route[0], route[1]]), [["/api/rocket/joins", requireSession], ["/api/rocket/joins/:id", requireSession]]);
+});
+
+test("the production Rocket adapter uses Humanizer headers and retains complete Boost Stock lines", () => {
+  const node = ast.statements.find(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "rocketService"));
+  const adapter = node.getText(ast);
+  assert.match(adapter, /send: sendHumanizerDiscordRequest/);
+  assert.match(adapter, /extractDcordApiToken\(removeBoostTokenTwoFactor\(token\)\)/);
+  assert.doesNotMatch(adapter, /saveBoostTokenStock|processDcordBoostOrder|runDcordBoostToken|salta7Client/);
+  const headerScope = { Buffer, createDiscordGatewayIdentityProperties: () => ({ browser_user_agent: "test-agent", system_locale: "en-US" }) };
+  vm.runInNewContext(fn("getHumanizerDiscordClientHeaders") + ";this.headers = getHumanizerDiscordClientHeaders('token', {buildNumber: 123, fingerprint: 'fingerprint', installationId: 'installation'});", headerScope);
+  assert.equal(headerScope.headers["X-Fingerprint"], "fingerprint");
+  assert.equal(headerScope.headers["X-Installation-ID"], "installation");
+  assert.equal(JSON.parse(Buffer.from(headerScope.headers["X-Super-Properties"], "base64")).client_build_number, 123);
+});

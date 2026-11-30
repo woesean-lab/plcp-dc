@@ -18,6 +18,7 @@ import { Button } from "./components/ui/button";
 import { ProfileAvatarButton, ProfileDialog } from "./components/ProfileDialog";
 import { BotSyncNotifications } from "./components/BotSyncNotifications";
 import { SolarixProvider, SolarixStockButton } from "./components/SolarixWorkspace";
+import { RocketProvider, RocketRunButton } from "./components/RocketWorkspace";
 
 const UiKitPage = lazy(() => import("./pages/UiKitPage"));
 
@@ -205,6 +206,7 @@ function ProtectedShell({ onSignedOut }: { onSignedOut: () => void }) {
                 <span>{checkingMembersBot ? "Checking" : "Members check"}</span>
               </button>
               <SolarixStockButton />
+              <RocketRunButton />
             </div>
             <div className="app-header-account" aria-label="Account actions">
               <BotSyncNotifications />
@@ -263,7 +265,7 @@ function ProtectedGate() {
     return <LoginPage onAuthenticated={() => setAuthState("authenticated")} />;
   }
 
-  return <SolarixProvider><ProtectedShell onSignedOut={() => setAuthState("anonymous")} /></SolarixProvider>;
+  return <SolarixProvider><RocketProvider><ProtectedShell onSignedOut={() => setAuthState("anonymous")} /></RocketProvider></SolarixProvider>;
 }
 
 function LegacyPublicOrderRedirect() {
