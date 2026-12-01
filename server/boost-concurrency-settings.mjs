@@ -1,5 +1,5 @@
 export const BOOST_CONCURRENCY_DEFAULT = 4;
-export const BOOST_CONCURRENCY_MAX = 4;
+export const BOOST_CONCURRENCY_MAX = 15;
 
 export function validateBoostConcurrencySettings(value) {
   if (!value || !Number.isInteger(value.boosts) || value.boosts < 1 || value.boosts > BOOST_CONCURRENCY_MAX) {

@@ -42,7 +42,7 @@ import { getActiveStockHumanizerJob, getLatestStockHumanizerJob, pruneHumanizerJ
 import { createCommunityOrderCategoryTransferHandler } from "./community-order-category-transfer.mjs";
 import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
-import { registerBoostConcurrencySettings } from "./boost-concurrency-settings.mjs";
+import { BOOST_CONCURRENCY_MAX, registerBoostConcurrencySettings } from "./boost-concurrency-settings.mjs";
 import { createCommunityReactionMessageHandler } from "./community-reaction-message.mjs";
 import { CUSTOMER_REACTION_SAVE_FIELDS_SQL, getCustomerReactionSummary, getCustomerReactionOverview, customerReactionMemberEligible, validateCustomerReactionLimit, saveCustomerReactionSettings } from "./customer-order-reactions.mjs";
 import { CUSTOMER_REACTION_SETTINGS_GUARD_SQL } from "./customer-order-reaction-settings-guard.mjs";
@@ -5798,7 +5798,7 @@ async function reserveDcordProxies(count) {
 }
 
 function normalizeDcordBoostConcurrency(value) {
-  return Math.min(Math.max(Number.parseInt(value, 10) || defaultDcordBoostConcurrency, 1), 4);
+  return Math.min(Math.max(Number.parseInt(value, 10) || defaultDcordBoostConcurrency, 1), BOOST_CONCURRENCY_MAX);
 }
 
 async function loadUsedBoostTokenHistory() {
@@ -15168,7 +15168,7 @@ async function createBoostOrder(req, res, next) {
     const stock = await loadBoostTokenStock();
     const stockKey = duration === 3 ? "threeMonth" : "oneMonth";
     const requiredTokens = amount / 2;
-    const recommendedConcurrency = Math.min(4, Math.max(1, Math.ceil(requiredTokens / 2)));
+    const recommendedConcurrency = Math.min(BOOST_CONCURRENCY_MAX, Math.max(1, Math.ceil(requiredTokens / 2)));
     const concurrency = Math.min(requestedConcurrency, recommendedConcurrency);
     if (boostStockPool === "regular" && stock[stockKey].length < requiredTokens) {
       return res.status(409).json({ message: `Only ${stock[stockKey].length * 2} ${duration} month boosts are in stock.` });

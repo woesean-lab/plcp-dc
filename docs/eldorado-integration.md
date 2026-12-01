@@ -35,7 +35,7 @@ Integration routes require Authorization: Bearer <generated API key>:
   settings }. kind is members or boosts. Members settings: service, categoryId,
   delay, speedProfile, joinMethod, durationMonths, reactionLimit. Boost settings:
   duration, boostProvider, boostStockPool, removeTwoFactor. Boost concurrency
-  comes from Settings → Connections → Boost concurrency (1–4, default 4),
+  comes from Settings → Connections → Boost concurrency (1–15, default 4),
   capped for small orders. Per-request concurrency is ignored; existing orders
   keep their saved limit.
 - GET /api/integrations/eldorado/orders/:externalId: sanitized status, counts,

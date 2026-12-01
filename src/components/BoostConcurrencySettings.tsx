@@ -27,7 +27,7 @@ export default function BoostConcurrencySettings({ preview = false }: { preview?
   }
   useEffect(() => { if (!preview) void load(); }, [preview]);
   const boosts = Number(draft);
-  const valid = draft.trim() !== "" && Number.isInteger(boosts) && boosts >= 1 && boosts <= 4;
+  const valid = draft.trim() !== "" && Number.isInteger(boosts) && boosts >= 1 && boosts <= 15;
   const dirty = Boolean(saved && boosts !== saved.boosts);
   async function save() {
     if (!valid || !saved || !dirty || pending.current) return;
@@ -46,9 +46,9 @@ export default function BoostConcurrencySettings({ preview = false }: { preview?
     <form className="settings-connection-form" aria-label="Boost concurrency settings" onSubmit={event => { event.preventDefault(); void save(); }}>
       <div className="settings-card-body">
         <label className="settings-field"><span className="field-label">Concurrent accounts</span>
-          <Input type="number" min={1} max={4} step={1} required disabled={loading || saving || !saved} value={draft} onChange={event => setDraft(event.target.value)} />
+          <Input type="number" min={1} max={15} step={1} required disabled={loading || saving || !saved} value={draft} onChange={event => setDraft(event.target.value)} />
         </label>
-        <p className="settings-field-note">Used by new Boost orders. Small orders use fewer accounts. Maximum 4.</p>
+        <p className="settings-field-note">Used by new Boost orders. Small orders use fewer accounts. Maximum 15.</p>
         {error ? <p className="text-xs text-[var(--app-danger)]" role="alert">{error}</p> : null}
       </div>
       <footer className="settings-card-footer"><div>

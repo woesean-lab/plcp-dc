@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerBoostConcurrencySettings, validateBoostConcurrencySettings } from "./boost-concurrency-settings.mjs";
 
-test("Boost concurrency accepts only whole account limits from 1 to 4", () => {
-  for (const boosts of [1, 2, 3, 4]) assert.deepEqual(validateBoostConcurrencySettings({ boosts }), { boosts });
-  for (const value of [null, {}, { boosts: "2" }, { boosts: true }, { boosts: 0 }, { boosts: 5 }, { boosts: 1.5 }, { boosts: NaN }]) {
+test("Boost concurrency accepts only whole account limits from 1 to 15", () => {
+  for (const boosts of [1, 2, 3, 4, 5, 14, 15]) assert.deepEqual(validateBoostConcurrencySettings({ boosts }), { boosts });
+  for (const value of [null, {}, { boosts: "2" }, { boosts: true }, { boosts: 0 }, { boosts: 16 }, { boosts: 1.5 }, { boosts: NaN }]) {
     assert.throws(() => validateBoostConcurrencySettings(value), { statusCode: 400 });
   }
 });
@@ -30,13 +30,13 @@ test("authenticated Boost settings default to 4 and persist across readers; inva
     return { body: res.body, error };
   }
   assert.deepEqual((await invoke("get")).body, { boosts: 4 });
-  for (const boosts of [1, 3, 4]) {
+  for (const boosts of [1, 3, 4, 15]) {
     assert.deepEqual((await invoke("put", { boosts })).body, { boosts });
     assert.deepEqual(await secondRead(), { boosts });
   }
-  assert.equal((await invoke("put", { boosts: 5 })).error.statusCode, 400);
-  assert.deepEqual(await read(), { boosts: 4 });
-  stored = '{"boosts":9}';
+  assert.equal((await invoke("put", { boosts: 16 })).error.statusCode, 400);
+  assert.deepEqual(await read(), { boosts: 15 });
+  stored = '{"boosts":16}';
   assert.equal((await invoke("get")).error.statusCode, 400);
   await assert.rejects(secondRead, { statusCode: 400 });
 });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { BOOST_CONCURRENCY_DEFAULT, BOOST_CONCURRENCY_MAX } from "./boost-concurrency-settings.mjs";
 
 const source=fs.readFileSync(new URL("./index.mjs",import.meta.url),"utf8");
 const ast=ts.createSourceFile("index.mjs",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
@@ -15,6 +16,7 @@ function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts 
   const stock=stockOverride??{oneMonth:["token1","token2","token3"],threeMonth:["3m-token"]};
   const scope={app:{post:(_path,_auth,fn)=>{handler=fn}},requireSession(){},loadSalta7ApiKey:async()=>"key",extractDiscordInviteCode:value=>value,normalizeDcordBoostConcurrency:()=>1,
     readBoostConcurrencySettings: async () => ({ boosts }),
+    BOOST_CONCURRENCY_MAX,
     getCommunityOAuthConfig:async()=>({}),normalizeSubmittedDiscordResolution:()=>({guildId:"guild",guildName:"Sample server"}),normalizeDiscordGuildName:value=>value,
     checkDcordBoostMembershipScreening:async()=>({status:"closed"}),loadBoostTokenStock:async()=>stock,saveBoostTokenStock:async value=>{remaining=value;return value},
     createDcordOrderId:()=>"boost-test",reserveDcordProxies:async count=>{proxyReservations.push(count);return ["proxy1","proxy2"]},
@@ -43,11 +45,11 @@ test("invalid provider cannot reserve or submit stock",async()=>{
 });
 
 test("new Boost orders use the Settings concurrency limit for either provider and stock pool", async () => {
-  const tokens = Array.from({ length: 8 }, (_, index) => `token-${index}`);
+  const tokens = Array.from({ length: 30 }, (_, index) => `token-${index}`);
   for (const boostProvider of ["salta7", "dcord"]) for (const boostStockPool of ["regular", "rotating"]) {
-    for (const boosts of [1, 2, 4]) for (const concurrency of [undefined, 0, 1, 99]) {
+    for (const boosts of [1, 2, 4, 5, 15]) for (const concurrency of [undefined, 0, 1, 99]) {
       const api = createRoute({ oneMonth: tokens, threeMonth: [] }, tokens, boosts);
-      const res = await api.run({ boostProvider, boostStockPool, amount: 16, concurrency });
+      const res = await api.run({ boostProvider, boostStockPool, amount: 60, concurrency });
       assert.equal(res.statusCode, 200);
       assert.equal(api.saved[0].concurrency, boosts);
       assert.equal(api.processing[0][0].concurrency, boosts);
@@ -58,8 +60,8 @@ test("new Boost orders use the Settings concurrency limit for either provider an
 
 test("small Boost orders retain their amount-based concurrency cap", async () => {
   for (const [amount, expected] of [[2, 1], [4, 1], [6, 2]]) {
-    const api = createRoute();
-    await api.run({ amount, concurrency: 4 });
+    const api = createRoute(undefined, undefined, 15);
+    await api.run({ amount, concurrency: 15 });
     assert.equal(api.saved[0].concurrency, expected);
   }
 });
@@ -93,16 +95,39 @@ function worker(result) {
   const saved=[],submissions=[],scheduled=[],returned=[];
   const scope={dcordOrderProcessingJobs:new Set(),dcordOrderPausedJobs:new Set(),dcordRetryBaseMs:1,dcordTaskPollIntervalMs:5,dcordMaxRetryAttempts:12,
     saveTrackedOrderPayload:async value=>saved.push(structuredClone(value)),loadDcordOrderProxies:async()=>assert.fail("Salta7 must not load delivery proxies"),
-    runDcordBoostToken:async(token,invite,options)=>{submissions.push({token,invite,options});if(!options.existingTaskId)await options.onTaskCreated("saved-job",{});return result},
+    runDcordBoostToken:async(token,invite,options)=>{submissions.push({token,invite,options});if(!options.existingTaskId)await options.onTaskCreated("saved-job",{});return typeof result === "function" ? result() : result},
     recordUsedBoostToken:async()=>({id:"usage"}),updateUsedBoostTokenResult:async()=>{},mutateUsedBoostTokenHistory:async()=>{},getDcordRetryDelay:()=>1,returnDcordTokenToStock:async(_order,token)=>{returned.push(token);return true},
     scheduleDcordOrderRetry:(...args)=>scheduled.push(args),markDcordProviderFailure:()=>assert.fail("Salta7 must not mutate Dcord circuit"),markDcordProviderHealthy:()=>assert.fail("Salta7 must not mutate Dcord circuit"),
-    checkDcordProviderAvailability:()=>assert.fail("Salta7 must not use Dcord availability"),redactToken:()=>"masked",normalizeDcordBoostConcurrency:()=>1,isDcordUpstreamVerificationMessage:()=>false
+    checkDcordProviderAvailability:()=>assert.fail("Salta7 must not use Dcord availability"),redactToken:()=>"masked",defaultDcordBoostConcurrency:BOOST_CONCURRENCY_DEFAULT,BOOST_CONCURRENCY_MAX,isDcordUpstreamVerificationMessage:()=>false
   };
-  const names=["getDcordResultBoostCount","isDcordTaskPendingResult","isDcordUnconfirmedRunningResult","isRunnableDcordResult","isDcordCloudflareBlockedResult","isUncertainDcordTransportResult","createQueuedDcordResult","processDcordBoostOrder"];
+  const names=["normalizeDcordBoostConcurrency","getDcordResultBoostCount","isDcordTaskPendingResult","isDcordUnconfirmedRunningResult","isRunnableDcordResult","isDcordCloudflareBlockedResult","isUncertainDcordTransportResult","createQueuedDcordResult","processDcordBoostOrder"];
   vm.runInNewContext(names.map(fn).join("\n")+";this.run=processDcordBoostOrder;",scope);
   return {run:scope.run,saved,submissions,scheduled,returned};
 }
 const base={uniqid:"boost",boostProvider:"salta7",provider:"dcord",amount:2,useProxy:true,concurrency:1};
+
+test("Boost runtime retains saved limits up to 15 and still defaults to 4", () => {
+  const scope = { defaultDcordBoostConcurrency: BOOST_CONCURRENCY_DEFAULT, BOOST_CONCURRENCY_MAX };
+  vm.runInNewContext(fn("normalizeDcordBoostConcurrency") + ";this.normalize=normalizeDcordBoostConcurrency;", scope);
+  for (const [value, expected] of [[undefined, 4], [1, 1], [4, 4], [5, 5], [15, 15], [16, 15]]) {
+    assert.equal(scope.normalize(value), expected);
+  }
+});
+
+test("production Boost worker runs 15 accounts concurrently when the order limit is 15", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const api = worker(async () => { await gate; return { status: "joined + boosted", joinStatus: "joined", boostStatus: "boosted", boostCount: 2 }; });
+  const tokens = Array.from({ length: 30 }, (_, index) => `token-${index}`);
+  const run = api.run({ ...base, amount: 60, concurrency: 15 }, tokens, "invite");
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(api.submissions.length, 15);
+  } finally { release(); await run; }
+  assert.equal(api.submissions.length, 30);
+  assert.equal(api.saved.at(-1).added, 60);
+  assert.equal(api.saved.at(-1).concurrency, 15);
+});
 
 test("production worker counts actual partial boosts and stores Salta7 service without proxy traffic",async()=>{
   const api=worker({status:"partial",joinStatus:"joined",boostStatus:"partial",boostCount:1,dcordTaskId:"saved-job"});
