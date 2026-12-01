@@ -159,7 +159,7 @@ function getDcordTokenResults(source: OrderStatusResponse | null): DcordTokenRes
       const timing = [
         ["Proxy", formatDcordTiming(row.proxyCheckMs)],
         ["Accepted", formatDcordTiming(row.dcordAcceptedMs)],
-        ["Dcord", formatDcordTiming(row.dcordElapsedMs)],
+        [source?.boostProvider === "salta7" ? "Salta7" : "Dcord", formatDcordTiming(row.dcordElapsedMs)],
         ["Total", formatDcordTiming(row.totalMs)]
       ].filter(([, value]) => value).map(([label, value]) => `${label} ${value}`).join(" · ");
       const isPending = [joinStatus, boostStatus, status].some((value) =>
