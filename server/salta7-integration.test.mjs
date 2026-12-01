@@ -10,10 +10,11 @@ const fn=name=>ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.na
 const route=path=>ast.statements.find(node=>ts.isExpressionStatement(node)&&ts.isCallExpression(node.expression)&&node.expression.expression.getText(ast)==="app.post"&&node.expression.arguments[0]?.text===path).getText(ast);
 const response=()=>({statusCode:200,status(code){this.statusCode=code;return this},json(body){this.body=body;return this},set(){return this}});
 
-function createRoute(stockOverride, rotatingTokens = ["rotating-token"]) {
+function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts = 4) {
   const saved=[],proxyReservations=[],processing=[],assigned=[];let handler;let remaining;
   const stock=stockOverride??{oneMonth:["token1","token2","token3"],threeMonth:["3m-token"]};
   const scope={app:{post:(_path,_auth,fn)=>{handler=fn}},requireSession(){},loadSalta7ApiKey:async()=>"key",extractDiscordInviteCode:value=>value,normalizeDcordBoostConcurrency:()=>1,
+    readBoostConcurrencySettings: async () => ({ boosts }),
     getCommunityOAuthConfig:async()=>({}),normalizeSubmittedDiscordResolution:()=>({guildId:"guild",guildName:"Sample server"}),normalizeDiscordGuildName:value=>value,
     checkDcordBoostMembershipScreening:async()=>({status:"closed"}),loadBoostTokenStock:async()=>stock,saveBoostTokenStock:async value=>{remaining=value;return value},
     createDcordOrderId:()=>"boost-test",reserveDcordProxies:async count=>{proxyReservations.push(count);return ["proxy1","proxy2"]},
@@ -39,6 +40,28 @@ test("Salta7 creation reserves our tokens without consuming delivery proxies; Dc
 test("invalid provider cannot reserve or submit stock",async()=>{
   const api=createRoute();assert.equal((await api.run({boostProvider:"other"})).statusCode,400);
   assert.equal(api.saved.length,0);assert.equal(api.processing.length,0);assert.equal(api.proxyReservations.length,0);
+});
+
+test("new Boost orders use the Settings concurrency limit for either provider and stock pool", async () => {
+  const tokens = Array.from({ length: 8 }, (_, index) => `token-${index}`);
+  for (const boostProvider of ["salta7", "dcord"]) for (const boostStockPool of ["regular", "rotating"]) {
+    for (const boosts of [1, 2, 4]) for (const concurrency of [undefined, 0, 1, 99]) {
+      const api = createRoute({ oneMonth: tokens, threeMonth: [] }, tokens, boosts);
+      const res = await api.run({ boostProvider, boostStockPool, amount: 16, concurrency });
+      assert.equal(res.statusCode, 200);
+      assert.equal(api.saved[0].concurrency, boosts);
+      assert.equal(api.processing[0][0].concurrency, boosts);
+      assert.equal(res.body.concurrency, boosts);
+    }
+  }
+});
+
+test("small Boost orders retain their amount-based concurrency cap", async () => {
+  for (const [amount, expected] of [[2, 1], [4, 1], [6, 2]]) {
+    const api = createRoute();
+    await api.run({ amount, concurrency: 4 });
+    assert.equal(api.saved[0].concurrency, expected);
+  }
 });
 
 test("boost creation uses Settings-managed replacement and keeps default request formatting without form flags", async () => {

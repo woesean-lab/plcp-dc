@@ -11,6 +11,7 @@ import type { CommunityBotGuild, CommunityConfig, CommunityConfigInput, Communit
 import "./SettingsWorkspace.css";
 import EldoradoIntegrationSettings from "./EldoradoIntegrationSettings";
 import AutoReplaceSettings from "./AutoReplaceSettings";
+import BoostConcurrencySettings from "./BoostConcurrencySettings";
 import DeliveryTransferSettings from "./DeliveryTransferSettings";
 
 export type SettingsWorkspaceProps = {
@@ -156,6 +157,7 @@ export default function SettingsWorkspace({ loading, error, onRefresh, members, 
             </section> : null}
             <EldoradoIntegrationSettings preview={integrationPreview} onConfigured={setIntegrationConfigured} />
             <AutoReplaceSettings preview={integrationPreview} />
+            <BoostConcurrencySettings preview={integrationPreview} />
             <DeliveryTransferSettings preview={integrationPreview} />
           </div>
         </div>

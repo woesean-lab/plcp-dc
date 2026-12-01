@@ -34,7 +34,10 @@ Integration routes require Authorization: Bearer <generated API key>:
 - POST /api/integrations/eldorado/orders: { externalId, kind, invite, amount,
   settings }. kind is members or boosts. Members settings: service, categoryId,
   delay, speedProfile, joinMethod, durationMonths, reactionLimit. Boost settings:
-  duration, boostProvider, boostStockPool, concurrency, removeTwoFactor.
+  duration, boostProvider, boostStockPool, removeTwoFactor. Boost concurrency
+  comes from Settings → Connections → Boost concurrency (1–4, default 4),
+  capped for small orders. Per-request concurrency is ignored; existing orders
+  keep their saved limit.
 - GET /api/integrations/eldorado/orders/:externalId: sanitized status, counts,
   remote uniqid and deliveryMessage. Never returns account tokens or credentials.
 

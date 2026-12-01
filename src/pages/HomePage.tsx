@@ -182,7 +182,6 @@ const EMPTY_FORM = {
   boostStockPool: "regular" as "regular" | "rotating",
   boostProvider: "salta7" as BoostServiceChoice,
   useProxy: true,
-  concurrency: 1,
   communityCategoryId: "offline",
   communityMultiCategory: false,
   communityCategoryAmounts: { offline: 100 } as Record<string, number>,
@@ -303,11 +302,6 @@ function getCommunityCategoryAppearance(colorKey: CommunityCategoryColorKey): CS
     "--service-tone-glow": `color-mix(in srgb, ${tone} 18%, transparent)`,
     "--service-tone-ink": `color-mix(in srgb, ${tone} 62%, white)`
   } as CSSProperties;
-}
-
-function getBoostConcurrency(amount: number) {
-  const tokenCount = Math.max(1, Math.ceil(amount / 2));
-  return Math.min(4, Math.max(1, Math.ceil(tokenCount / 2)));
 }
 
 function isBoostUsedTokenIssue(item: BoostUsedToken) {
@@ -3055,7 +3049,7 @@ export default function HomePage() {
       duration: payloadIsBoost ? payload.duration : undefined,
       boostStockPool: payloadIsBoost ? payload.boostStockPool : undefined,
       useProxy: payloadIsBoost ? payload.boostProvider !== "salta7" && payload.boostStockPool !== "rotating" : undefined,
-      concurrency: payloadIsBoost ? payload.concurrency : undefined,
+      concurrency: payloadIsBoost ? created.concurrency : undefined,
       cost: created.cost,
       botInvite: created.bot_invite,
       botApplicationId: created.botApplicationId, botName: created.botName, poolBotId: created.poolBotId, customBot: created.customBot, automaticBot: created.automaticBot,
@@ -3103,7 +3097,6 @@ export default function HomePage() {
       boostStockPool: selectedIsBoost ? form.boostStockPool : undefined,
       boostProvider: selectedIsBoost ? form.boostProvider : undefined,
       useProxy: selectedIsBoost ? form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" : undefined,
-      concurrency: selectedIsBoost ? form.concurrency : undefined,
       categoryId: selectedIsCommunity ? form.communityCategoryId : undefined,
       categoryAllocations: selectedIsCommunity && form.communityMultiCategory ? selectedCommunityAllocations.map(({ category, amount }) => ({ categoryId: category.id, amount })) : undefined,
       durationMonths: selectedIsCommunity && selectedCommunityHasPeriodic ? form.communityDurationMonths : undefined,
@@ -3589,7 +3582,6 @@ export default function HomePage() {
                                   amount: option.value === "boosts" ? 2 : option.value === "community" ? Math.max(1, Math.min(100, communityCategories[0]?.summary.ready ?? 1)) : 100,
                                   delay: option.value === "community" ? current.communityCustomDelay : current.delay,
                                   communitySpeedProfile: option.value === "community" ? "custom" : current.communitySpeedProfile,
-                                  concurrency: option.value === "boosts" ? 1 : current.concurrency
                                 }))
                               }
                             />
@@ -3772,7 +3764,6 @@ export default function HomePage() {
                                       duration: duration as 1 | 3,
                                       boostStockPool: pool,
                                       amount: nextAmount,
-                                      concurrency: getBoostConcurrency(nextAmount)
                                     };
                                   })
                                 }
@@ -3820,7 +3811,7 @@ export default function HomePage() {
                                 aria-label="Decrease boosts"
                                 onClick={() => setForm((current) => {
                                   const amount = Math.max(2, current.amount - 2);
-                                  return { ...current, amount, concurrency: getBoostConcurrency(amount) };
+                                  return { ...current, amount };
                                 })}
                               >
                                 <Minus className="h-4 w-4" aria-hidden="true" />
@@ -3833,7 +3824,7 @@ export default function HomePage() {
                                 onClick={() =>
                                   setForm((current) => {
                                     const amount = Math.min(Math.max(2, selectedBoostCapacity), current.amount + 2);
-                                    return { ...current, amount, concurrency: getBoostConcurrency(amount) };
+                                    return { ...current, amount };
                                   })
                                 }
                               >
@@ -3859,21 +3850,6 @@ export default function HomePage() {
                                 required
                               />
                             </div>
-                          </label>
-
-                          <label className="boost-order-field">
-                            <span className="boost-order-label">Concurrency</span>
-                            <input
-                              className="boost-number-input"
-                              type="number"
-                              min={1}
-                              max={getBoostConcurrency(form.amount)}
-                              value={form.concurrency}
-                              onChange={(event) => {
-                                const value = Math.min(Math.max(Number(event.target.value) || 1, 1), getBoostConcurrency(form.amount));
-                                setForm((current) => ({ ...current, concurrency: value }));
-                              }}
-                            />
                           </label>
 
                           {form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" ? <label className="boost-proxy-toggle is-enabled">
@@ -5148,10 +5124,9 @@ export default function HomePage() {
                       ?? communityCategories.find((category) => category.id === orderConfirmationPayload.categoryId)?.name
                       ?? "Members 2"
                     : (SERVICE_OPTIONS.find((option) => option.value === orderConfirmationPayload.service)?.title ?? orderConfirmationPayload.service)} amount={orderConfirmationPayload.amount} invite={orderConfirmationPayload.id} busy={creating} onClose={() => setOrderConfirmationPayload(null)} onConfirm={() => void confirmCreateOrder()}>
-              {(orderConfirmationPayload.duration || orderConfirmationPayload.concurrency || orderConfirmationPayload.delay) ? (
+              {(orderConfirmationPayload.duration || orderConfirmationPayload.delay) ? (
                 <div className="order-confirm-meta">
                   {orderConfirmationPayload.duration ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.boostStockPool === "rotating" ? "Rotating stock · 30 days" : `${orderConfirmationPayload.duration} month`}</span> : null}
-                  {orderConfirmationPayload.concurrency ? <span><Users className="h-3.5 w-3.5" />{orderConfirmationPayload.concurrency} workers</span> : null}
                   {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{orderConfirmationPayload.boostProvider === "salta7" ? "Salta7" : "Dcord"}</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && orderConfirmationPayload.joinMethod !== "directly" ? <span><Bot className="h-3.5 w-3.5" />Automatic bot assignment</span> : null}
                   {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider !== "salta7" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}

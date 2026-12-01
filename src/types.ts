@@ -153,6 +153,7 @@ export interface CreateOrderPayload {
 }
 
 export interface CreateOrderResponse {
+  concurrency?: number;
   automaticBot?: boolean;
   botApplicationId?: string;
   botName?: string;

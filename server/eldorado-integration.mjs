@@ -94,7 +94,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
         autoReplace: settings.autoReplace,
       } : {
         id: invite, amount, duration: settings.duration, boostProvider: settings.boostProvider,
-        boostStockPool: settings.boostStockPool, concurrency: settings.concurrency,
+        boostStockPool: settings.boostStockPool,
         removeTwoFactor: settings.removeTwoFactor, allowMembershipScreening: false, isEldoradoSale: true,
         autoReplace: settings.autoReplace,
       };

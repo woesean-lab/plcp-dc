@@ -58,6 +58,13 @@ export function saveDeliveryTransferSettings(settings: DeliveryTransferSettings)
 }
 
 export type AutoReplaceLimits = { members: number; boosts: number };
+export type BoostConcurrencySettings = { boosts: number };
+export function getBoostConcurrencySettings() {
+  return requestJson<BoostConcurrencySettings>("/api/settings/boost-concurrency");
+}
+export function saveBoostConcurrencySettings(settings: BoostConcurrencySettings) {
+  return requestJson<BoostConcurrencySettings>("/api/settings/boost-concurrency", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings) });
+}
 export function getAutoReplaceSettings() {
   return requestJson<AutoReplaceLimits>("/api/settings/auto-replace");
 }

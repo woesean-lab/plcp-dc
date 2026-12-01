@@ -42,6 +42,7 @@ import { getActiveStockHumanizerJob, getLatestStockHumanizerJob, pruneHumanizerJ
 import { createCommunityOrderCategoryTransferHandler } from "./community-order-category-transfer.mjs";
 import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
+import { registerBoostConcurrencySettings } from "./boost-concurrency-settings.mjs";
 import { createCommunityReactionMessageHandler } from "./community-reaction-message.mjs";
 import { CUSTOMER_REACTION_SAVE_FIELDS_SQL, getCustomerReactionSummary, getCustomerReactionOverview, customerReactionMemberEligible, validateCustomerReactionLimit, saveCustomerReactionSettings } from "./customer-order-reactions.mjs";
 import { CUSTOMER_REACTION_SETTINGS_GUARD_SQL } from "./customer-order-reaction-settings-guard.mjs";
@@ -15144,7 +15145,7 @@ async function createBoostOrder(req, res, next) {
       return res.status(400).json({ message: "Rotating stock is only available for 30-day orders." });
     }
     const useProxy = boostProvider !== "salta7" && boostStockPool !== "rotating";
-    const requestedConcurrency = normalizeDcordBoostConcurrency(req.body?.concurrency);
+    const requestedConcurrency = (await readBoostConcurrencySettings()).boosts;
     const allowMembershipScreening = req.body?.allowMembershipScreening === true;
     const humanizerPackageId = String(req.body?.humanizerPackageId ?? "").trim();
 
@@ -15263,7 +15264,8 @@ async function createBoostOrder(req, res, next) {
       serverId: order.serverId,
       serverName: order.serverName,
       serverMemberCount: order.serverMemberCount,
-      stock: summarizeBoostTokenStock(nextStock)
+      stock: summarizeBoostTokenStock(nextStock),
+      concurrency: order.concurrency
     });
   } catch (error) {
     next(error);
@@ -15889,6 +15891,9 @@ app.put("/api/orders", requireSession, async (req, res, next) => {
   }
 });
 
+const readBoostConcurrencySettings = registerBoostConcurrencySettings(app, {
+  requireSession, load: loadEncryptedSetting, save: saveEncryptedSetting
+});
 const readAutoReplaceSettings = registerAutoReplaceSettings(app, {
   requireSession, load: loadEncryptedSetting, save: saveEncryptedSetting
 });
