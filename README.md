@@ -175,6 +175,7 @@ yuklenen resim verisini ve ham servis hatalarini dondurmez.
 - Create > Boosts > Boost service seciminden Dcord veya Salta7 secilir. Yeni siparislerde varsayilan Salta7'dir; Dcord elle secilebilir.
 - Salta7 mevcut Boost Stock tokenlarini `/task/create` ile kullanir; saglayici stogundan satin alma yapmaz, proxy gondermez ve Dcord'un tek kullanimlik proxylerini tuketmez.
 - `/task/status` ve `/task/items` ile gercek 0/1/2 boost sonuclari izlenir. Kabul edilen job ID kaydedilir; sorgu kesilirse ayni job sorgulanir.
+- Paralel Boost iscilerinden biri hata alsa da diger kabul/islem cevaplari bitmeden siparis kilidi acilmaz. Gecici ilerleme kaydi hatasi sonraki kayitlari engellemez; saglayici sonucu, kullanim gecmisi yazimindan once korunur. Gonderim oncesi yerel hazirlik hatalari kuyrukta kalir.
 - POST sonucu belirsiz ve job ID yoksa token otomatik tekrar gonderilmez; saglayici uzerinden manuel dogrulama gerekir. Kabul edilmis veya belirsiz gorevde tokeni stoga iade/replacement engellenir.
 - Eski boost route/provider/result alanlari uyumluluk icin korunur; `boostProvider: "salta7"` saglayiciyi secer. Bu alan bulunmayan eski siparisler Dcord ile devam eder.
 - API referansi: https://salta7.store/api. Canli gorev acmak tokenlari Salta7'ye gonderir ve Salta7 bakiyesini kullanabilir.

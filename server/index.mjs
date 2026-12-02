@@ -8666,13 +8666,14 @@ async function processDcordBoostOrder(order, tokens, invite) {
   });
   let nextIndex = 0;
   let progressSave = Promise.resolve();
+  let workerError = null;
   let providerPaused = false;
   let retryAfterMs = dcordRetryBaseMs;
   let retryCount = Number.parseInt(order.dcordRetryCount, 10) || 0;
   const assignedProxies = !isSalta7 && order.boostStockPool !== "rotating" && order.useProxy === true ? await loadDcordOrderProxies(orderId) : [];
 
   async function saveCurrentProgress(forceWaiting = false) {
-    progressSave = progressSave.then(async () => {
+    const operation = progressSave.then(async () => {
       const added = results.reduce((total, item) => total + getDcordResultBoostCount(item), 0);
       const hasQueued = results.some((item) => String(item?.status ?? "").toLowerCase() === "queued");
       const hasRunning = results.some((item) => ["joining", "processing", "verifying", "pending"].includes(String(item?.status ?? "").toLowerCase()));
@@ -8705,7 +8706,9 @@ async function processDcordBoostOrder(order, tokens, invite) {
         dcordResults: results
       });
     });
-    await progressSave;
+    // One failed write must not reject every later attempt to save accepted task IDs.
+    progressSave = operation.then(() => undefined, () => undefined);
+    await operation;
   }
 
   async function stopAfterOutage() {
@@ -8735,7 +8738,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
   }
 
   async function runNextToken() {
-    if (providerPaused || dcordOrderPausedJobs.has(orderId)) return;
+    if (workerError || providerPaused || dcordOrderPausedJobs.has(orderId)) return;
     while (nextIndex < tokens.length && !isRunnableDcordResult(results[nextIndex])) nextIndex += 1;
     const index = nextIndex++;
     if (index >= tokens.length || providerPaused || dcordOrderPausedJobs.has(orderId)) return;
@@ -8776,16 +8779,8 @@ async function processDcordBoostOrder(order, tokens, invite) {
         return;
       }
     }
-    results[index] = {
-      ...results[index],
-      status: "joining",
-      joinStatus: "joining",
-      boostStatus: "waiting",
-      boostMessage: "Join + boost request is running.",
-      ...(proxyCheckMs !== undefined ? { proxyCheck: "passed", proxyCheckMs } : {})
-    };
-    await saveCurrentProgress();
-
+    // Finish local bookkeeping before marking a request as sent. No provider call
+    // has happened yet, so preparation failures must remain safely queued.
     let usedTokenId = results[index]?.usedTokenId;
     if (!usedTokenId) {
       const usageEntry = await recordUsedBoostToken({
@@ -8795,6 +8790,21 @@ async function processDcordBoostOrder(order, tokens, invite) {
         replacementFor: results[index]?.replacementFor
       });
       usedTokenId = usageEntry.id;
+    }
+    const beforeSubmission = results[index];
+    results[index] = {
+      ...results[index],
+      status: "joining",
+      joinStatus: "joining",
+      boostStatus: "waiting",
+      boostMessage: "Join + boost request is running.",
+      usedTokenId,
+      ...(proxyCheckMs !== undefined ? { proxyCheck: "passed", proxyCheckMs } : {})
+    };
+    try { await saveCurrentProgress(); }
+    catch (error) {
+      results[index] = { ...beforeSubmission, usedTokenId };
+      throw error;
     }
     const dcordStartedAt = Date.now();
     let dcordAcceptedMs = Number.isFinite(results[index]?.dcordAcceptedMs) ? results[index].dcordAcceptedMs : undefined;
@@ -8839,8 +8849,9 @@ async function processDcordBoostOrder(order, tokens, invite) {
       const { usedTokenId: _unusedId, ...currentResult } = results[index];
       results[index] = { ...currentResult, ...normalized };
     } else {
-      await updateUsedBoostTokenResult(usedTokenId, normalized);
       results[index] = { ...results[index], ...normalized, usedTokenId };
+      // Preserve the provider's result even if the separate usage-history write fails.
+      await updateUsedBoostTokenResult(usedTokenId, normalized);
     }
     if (isSalta7 && normalized.serverBlocked === true) {
       dcordOrderPausedJobs.add(orderId);
@@ -8862,7 +8873,6 @@ async function processDcordBoostOrder(order, tokens, invite) {
   }
 
   try {
-    const hasRunnable = results.some(isRunnableDcordResult);
     const hasUnsubmitted = results.some((item) => String(item?.status ?? "").toLowerCase() === "queued");
     if (hasUnsubmitted) {
       if (retryCount >= dcordMaxRetryAttempts) {
@@ -8885,12 +8895,18 @@ async function processDcordBoostOrder(order, tokens, invite) {
     }
 
     const workerCount = Math.min(tokens.length, normalizeDcordBoostConcurrency(order.concurrency));
-    await Promise.all(Array.from({ length: workerCount }, () => runNextToken()));
+    // Do not unlock while a sibling is still waiting for its create response or
+    // saving an accepted ID; recovery would misclassify that live request as lost.
+    await Promise.allSettled(Array.from({ length: workerCount }, async () => {
+      try { await runNextToken(); }
+      catch (error) { workerError ??= error; throw error; }
+    }));
     await saveCurrentProgress();
-    if (!dcordOrderPausedJobs.has(orderId) && (providerPaused || (isSalta7 && results.some(isDcordTaskPendingResult))) && (hasRunnable || results.some(isRunnableDcordResult))) {
+    if (!dcordOrderPausedJobs.has(orderId) && (workerError || providerPaused || (isSalta7 && results.some(isDcordTaskPendingResult))) && results.some(isRunnableDcordResult)) {
       await saveCurrentProgress(true);
       scheduleDcordOrderRetry(orderId, retryAfterMs);
     }
+    if (workerError) throw workerError;
   } finally {
     dcordOrderProcessingJobs.delete(orderId);
   }

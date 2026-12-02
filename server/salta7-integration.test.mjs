@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { BOOST_CONCURRENCY_DEFAULT, BOOST_CONCURRENCY_MAX } from "./boost-concurrency-settings.mjs";
 import * as rotatingDuration from "../shared/rotating-duration.mjs";
+import { createSalta7Client } from "./salta7.mjs";
 
 const source=fs.readFileSync(new URL("./index.mjs",import.meta.url),"utf8");
 const ast=ts.createSourceFile("index.mjs",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
@@ -120,7 +121,7 @@ test("boost status exposes current Settings enablement without overwriting the s
   }
 });
 
-function worker(result) {
+function worker(result, overrides = {}) {
   const saved=[],submissions=[],scheduled=[],returned=[];
   const scope={...rotatingDuration,dcordOrderProcessingJobs:new Set(),dcordOrderPausedJobs:new Set(),dcordRetryBaseMs:1,dcordTaskPollIntervalMs:5,dcordMaxRetryAttempts:12,
     saveTrackedOrderPayload:async value=>saved.push(structuredClone(value)),loadDcordOrderProxies:async()=>assert.fail("Salta7 must not load delivery proxies"),
@@ -128,13 +129,81 @@ function worker(result) {
     runDcordBoostToken:async(token,invite,options)=>{submissions.push({token,invite,options});if(!options.existingTaskId)await options.onTaskCreated("saved-job",{});return typeof result === "function" ? result() : result},
     recordUsedBoostToken:async()=>({id:"usage"}),updateUsedBoostTokenResult:async()=>{},mutateUsedBoostTokenHistory:async()=>{},getDcordRetryDelay:()=>1,returnDcordTokenToStock:async(_order,token)=>{returned.push(token);return true},
     scheduleDcordOrderRetry:(...args)=>scheduled.push(args),markDcordProviderFailure:()=>assert.fail("Salta7 must not mutate Dcord circuit"),markDcordProviderHealthy:()=>assert.fail("Salta7 must not mutate Dcord circuit"),
-    checkDcordProviderAvailability:()=>assert.fail("Salta7 must not use Dcord availability"),redactToken:()=>"masked",defaultDcordBoostConcurrency:BOOST_CONCURRENCY_DEFAULT,BOOST_CONCURRENCY_MAX,isDcordUpstreamVerificationMessage:()=>false
+    checkDcordProviderAvailability:()=>assert.fail("Salta7 must not use Dcord availability"),redactToken:()=>"masked",defaultDcordBoostConcurrency:BOOST_CONCURRENCY_DEFAULT,BOOST_CONCURRENCY_MAX,isDcordUpstreamVerificationMessage:()=>false,
+    ...overrides
   };
   const names=["normalizeDcordBoostConcurrency","getDcordResultBoostCount","isDcordTaskPendingResult","isDcordUnconfirmedRunningResult","isRunnableDcordResult","isDcordCloudflareBlockedResult","isUncertainDcordTransportResult","createQueuedDcordResult","processDcordBoostOrder"];
   vm.runInNewContext(names.map(fn).join("\n")+";this.run=processDcordBoostOrder;",scope);
-  return {run:scope.run,saved,submissions,scheduled,returned};
+  return {run:scope.run,saved,submissions,scheduled,returned,scope};
 }
 const base={uniqid:"boost",boostProvider:"salta7",provider:"dcord",amount:2,useProxy:true,concurrency:1};
+
+test("one worker failure cannot release the order while another Salta7 submission is still active", async () => {
+  let release, historyFailed;
+  const gate = new Promise(resolve => { release = resolve; });
+  const failed = new Promise(resolve => { historyFailed = resolve; });
+  const calls = [];
+  const api = worker(null, {
+    recordUsedBoostToken: async ({ token }) => ({ id: `usage-${token}` }),
+    updateUsedBoostTokenResult: async id => { if (id === "usage-fast") { historyFailed(); throw Error("History write failed"); } },
+    runDcordBoostToken: async (token, _invite, options) => {
+      calls.push(token);
+      if (token === "slow") await gate;
+      await options.onTaskCreated(`job-${token}`, {});
+      return { status: "joined + boosted", boosted: true, boostCount: 2, dcordTaskId: `job-${token}` };
+    }
+  });
+  const run = api.run({ ...base, amount: 6, concurrency: 2 }, ["slow", "fast", "queued"], "invite").catch(error => error);
+  try {
+    await failed; await new Promise(setImmediate);
+    assert.equal(api.scope.dcordOrderProcessingJobs.has("boost"), true);
+  } finally { release(); await run; }
+  assert.deepEqual(calls, ["slow", "fast"]);
+  const final = api.saved.at(-1);
+  assert.equal(final.added, 4);
+  assert.equal(final.dcordResults[0].dcordTaskId, "job-slow");
+  assert.equal(final.dcordResults[1].boostCount, 2);
+  assert.equal(final.dcordResults[2].status, "queued");
+  assert.equal(api.scheduled.length, 1);
+  assert.equal(api.scope.dcordOrderProcessingJobs.has("boost"), false);
+});
+
+test("a transient accepted-job save failure does not poison later progress or lose the ID", async () => {
+  const writes = []; let fail = true, creates = 0;
+  const client = createSalta7Client({ loadKey: async () => "test-key", fetch: async url => {
+    if (url.pathname === "/task/create") { creates++; return Response.json({ job_id: "saved-job" }); }
+    if (url.pathname === "/task/status") return Response.json({ job_id: "saved-job", status: "completed", total: 1 });
+    if (url.pathname === "/task/items") return Response.json({ job_id: "saved-job", items: [{ line: "test-token", status: "joined", boosts: 2 }] });
+    assert.fail(url.pathname);
+  } });
+  const api = worker(null, {
+    saveTrackedOrderPayload: async order => {
+      if (fail && order.dcordResults[0]?.dcordTaskId) { fail = false; throw Error("Temporary database outage"); }
+      writes.push(structuredClone(order));
+    }, runDcordBoostToken: (token, invite, options) => client.run(token, invite, options)
+  });
+  await api.run(base, ["test-token"], "invite");
+  assert.equal(writes.at(-1).dcordResults[0].dcordTaskId, "saved-job");
+  assert.equal(api.scheduled.length, 1);
+  await api.run(writes.at(-1), ["test-token"], "invite");
+  assert.equal(creates, 1);
+  assert.equal(writes.at(-1).added, 2);
+  assert.equal(writes.at(-1).status, "COMPLETED");
+});
+
+test("history preparation errors keep unsubmitted accounts queued for safe recovery", async () => {
+  let fail = true;
+  const api = worker({ status: "joined + boosted", boosted: true, boostCount: 2 }, {
+    recordUsedBoostToken: async () => { if (fail) { fail = false; throw Error("History unavailable"); } return { id: "usage" }; }
+  });
+  await assert.rejects(api.run(base, ["test-token"], "invite"), /History unavailable/);
+  assert.equal(api.submissions.length, 0);
+  assert.equal(api.saved.at(-1).dcordResults[0].status, "queued");
+  assert.equal(api.scheduled.length, 1);
+  await api.run(api.saved.at(-1), ["test-token"], "invite");
+  assert.equal(api.submissions.length, 1);
+  assert.equal(api.saved.at(-1).added, 2);
+});
 
 test("manual Salta7 retry submits only the requeued account as a fresh task", async () => {
   const api = worker({ success: true, status: "joined + boosted", boosted: true, boostCount: 2 });
