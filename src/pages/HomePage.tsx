@@ -3757,8 +3757,8 @@ export default function HomePage() {
                           const requiredTokens = Math.max(1, Math.ceil((Number(form.amount) || 0) / 2));
 
                           return (
+                            <div key={`${pool}-${duration}`} className={`community-category-choice boost-stock-choice${selected && pool === "rotating" ? " is-expanded" : ""}`}>
                             <label
-                              key={`${pool}-${duration}`}
                               className={`service-option ${selected ? "is-selected" : ""}`}
                               data-service={pool === "rotating" ? "boost-rotating" : duration === 3 ? "boost-duration-3" : "boost-duration-1"}
                             >
@@ -3799,14 +3799,15 @@ export default function HomePage() {
                               <span className="service-option-title">{pool === "rotating" ? "Rotating" : `${duration} Month`}</span>
                               <BoostStockCounts tokens={tokenStock} boosts={boostCapacity} requiredTokens={requiredTokens} />
                             </label>
+                            {selected && pool === "rotating" ? <RotatingDurationField value={form.rotatingDurationDays} disabled={creating} onChange={rotatingDurationDays => {
+                              availabilityRequestRef.current += 1;
+                              setAvailability("");
+                              setAvailabilityMaximum(null);
+                              setForm(current => ({ ...current, rotatingDurationDays }));
+                            }} /> : null}
+                            </div>
                           );
                         })}
-                        {form.boostStockPool === "rotating" ? <div className="boost-rotating-duration-slot"><RotatingDurationField value={form.rotatingDurationDays} disabled={creating} onChange={rotatingDurationDays => {
-                          availabilityRequestRef.current += 1;
-                          setAvailability("");
-                          setAvailabilityMaximum(null);
-                          setForm(current => ({ ...current, rotatingDurationDays }));
-                        }} /></div> : null}
                       </div>
                     </fieldset>
                   ) : null}
