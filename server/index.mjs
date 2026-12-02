@@ -711,6 +711,7 @@ async function forEachWithConcurrency(values, concurrency, task) {
 function getHumanizerJobSnapshot(job) {
   return {
     id: job.id,
+    ...(Array.isArray(job.targetIndices) ? { targetIndices: job.targetIndices } : {}),
     status: job.status,
     createdAt: job.createdAt,
     startedAt: job.startedAt,

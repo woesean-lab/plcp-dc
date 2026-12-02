@@ -35,7 +35,7 @@ import { RemainingMembersTransferCard } from "../components/RemainingMembersTran
 import DeliveryTransferSettings from "../components/DeliveryTransferSettings";
 import { HumanizerRunHeader } from "../components/HumanizerRunHeader";
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
-import { MonitorHumanizerPanel } from "../components/MonitorHumanizer";
+import { MonitorHumanizerTokens } from "../components/MonitorHumanizer";
 import type { PublicHumanizerState } from "../lib/public-humanizer";
 import { MemberActivityAvatar } from "../components/MemberActivityAvatar";
 import SettingsWorkspace from "../components/SettingsWorkspace";
@@ -224,12 +224,13 @@ function BoostHumanizerRetryExample() {
 
 function MonitorHumanizerExample() {
   const [phase, setPhase] = useState("ready");
+  const [target, setTarget] = useState<number | null>(null);
   const running = phase === "running";
   const state: PublicHumanizerState = { available: true, canStart: !running, running, reason: running ? "Your profile update is still being confirmed." : null,
-    job: phase === "ready" ? null : { id: "sample-profile-update", status: running ? "running" : "completed", total: 14, completed: running ? 8 : 14,
-      succeeded: running ? 7 : 12, partial: 1, failed: running ? 0 : 1, canRetry: !running, skippedUsername: true } };
+    job: phase === "ready" ? null : { id: "sample-profile-update", tokenIndex: target, status: running ? "running" : "completed", total: target === null ? 3 : 1, completed: running ? 0 : target === null ? 3 : 1,
+      succeeded: running ? 0 : target === null ? 2 : 0, partial: 0, failed: running ? 0 : 1, canRetry: !running, skippedUsername: false } };
   return <div className="ui-ref-stack"><div className="ui-ref-row"><Button size="xs" variant="secondary" disabled={!running} onClick={() => setPhase("completed")}>Complete profile update</Button><Button size="xs" variant="ghost" onClick={() => setPhase("ready")}>Reset profile studio</Button></div>
-    <MonitorHumanizerPanel state={state} packages={[{ id: "community", name: "Community", fields: ["avatar", "displayName", "bio", "hypesquad"] }, { id: "minimal", name: "Minimal", fields: ["displayName", "bio"] }, { id: "social", name: "Social", fields: ["avatar", "bio", "pronouns"] }]} onApply={() => setPhase("running")} onReload={() => {}} />
+    <MonitorHumanizerTokens state={state} tokens={[0, 1, 2].map(index => ({ index, token: "***", provider: "***", joinStatus: "joined", boostStatus: "boosted", slots: 2, humanizerState: phase === "ready" || (target !== null && target !== index) ? null : running ? "running" : index === (target ?? 2) ? "failed" : "success" }))} packages={[{ id: "community", name: "Community", fields: ["avatar", "displayName", "bio", "hypesquad"] }, { id: "minimal", name: "Minimal", fields: ["displayName", "bio"] }, { id: "social", name: "Social", fields: ["avatar", "bio", "pronouns"] }]} onApply={input => { if ("mode" in input) setTarget(input.mode === "custom" ? input.tokenIndex : null); setPhase("running"); }} onLoadPackages={() => {}} />
   </div>;
 }
 
@@ -691,7 +692,7 @@ export default function UiKitPage() {
           </Example>
           <Example title="Expired support notice" source="src/index.css · monitor-expired-support-note" code={'<div className="monitor-expired-support-note">\n  <Timer className="h-4 w-4" aria-hidden="true" />\n  <strong>Support period expired</strong>\n  <p>Member checks are no longer available for this order.</p>\n</div>'}><div className="monitor-expired-support-note"><Timer className="h-4 w-4" aria-hidden="true" /><strong>Support period expired</strong><p>Member checks are no longer available for this order.</p></div></Example>
           <Example title="Member avatar activity" source="src/components/MemberActivityAvatar.tsx · src/lib/use-member-log-order.ts" code={'<MemberActivityAvatar className="humanizer-avatar" src={avatarUrl}\n  state={state} fallback={<Users />} />\n// Processing spinner; subtle green confirmation on success.\n// Orders details and Monitor preserve a newly joined row for 200ms before reordering.'}><MemberAvatarExample /></Example>
-          <Example title="Monitor profile studio" source="src/components/MonitorHumanizer.tsx · MonitorHumanizer.css" code={'<MonitorHumanizerPanel state={state} packages={packages} onApply={applyProfile} onReload={reloadPackages} />\n// Order-scoped packages or custom display name, bio, pronouns and HypeSquad.\n// No upload control. Preview, progress and retry expose no account credentials or provider diagnostics.'}><MonitorHumanizerExample /></Example>
+          <Example title="Monitor profile studio" source="src/components/MonitorHumanizer.tsx · MonitorHumanizer.css" code={'<MonitorHumanizerTokens state={state} tokens={tokens} packages={packages} onApply={applyProfile} onLoadPackages={reloadPackages} />\n// Humanize all uses packages; each masked token opens its own custom editor.\n// Custom supports a validated avatar upload, preview and scoped retry.'}><MonitorHumanizerExample /></Example>
           <Example title="Boost Humanizer retry" source="src/components/BoostHumanizerRetryButton.tsx · OrderPage.tsx" code={'<BoostHumanizerRetryButton count={failedCount} running={retrying} disabled={blocked} onRetry={retryFailed} />\n// Salta7 orders reuse the saved package and retry only terminal Failed accounts.\n// Successful and Partial results retain their rows; pending or uncertain tasks block resubmission.'}><BoostHumanizerRetryExample /></Example>
           <Example title="Humanizer run controls" source="src/components/HumanizerRunHeader.tsx" code={'<HumanizerRunHeader job={job} stopping={requestPending} onStop={stopRun} />\n// Stop prevents queued accounts from starting; running accounts finish.\n// Stopping is disabled; stopped and failed are distinct terminal states.'}><HumanizerRunExample /></Example>
           <Example title="Live delivery motion" source="src/components/OrdersWorkspace.css · od-delivery-cell" code={'// Only delivery cells marked live animate; respects reduced motion.\n<div className="od-delivery-cell">\n  <div className="od-status" data-tone="live"><i aria-hidden="true" />In progress</div>\n  <div className="od-progress" data-tone="live"><span style={{ width: "65%" }} /></div>\n</div>'}>

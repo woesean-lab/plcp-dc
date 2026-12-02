@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { validateHumanizerAvatar } from "./humanizer-avatar.mjs";
 
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode, expose: true }); };
 const settled = row => ["success", "partial", "failed"].includes(row?.state) && !row.taskPending && !row.transportUncertain;
@@ -8,6 +9,7 @@ export function publicHumanizerState(order, now = Date.now()) {
   const available = order.boostProvider === "salta7";
   const job = order.humanizerJob;
   const results = Array.isArray(job?.results) ? job.results : [];
+  const scopedResults = Array.isArray(job?.targetIndices) ? job.targetIndices.map(index => results[index]).filter(Boolean) : results;
   const needsReview = Boolean(order.humanizerError) && !job;
   const busy = needsReview || ["queued", "running"].includes(order.humanizerStatus) || ["queued", "running"].includes(job?.status)
     || results.some(row => row.taskPending || row.transportUncertain);
@@ -15,16 +17,17 @@ export function publicHumanizerState(order, now = Date.now()) {
   const delivered = ["COMPLETED", "PARTIAL"].includes(String(order.status).toUpperCase());
   const expired = Number.isFinite(expires) && expires <= now;
   const canStart = available && delivered && !expired && !busy;
-  const failed = results.filter(row => row.state === "failed" && settled(row)).length;
+  const failed = scopedResults.filter(row => row.state === "failed" && settled(row)).length;
   return {
     available, canStart, running: busy,
     reason: !available ? "Profile customization is unavailable for this order." : expired ? "This order's support period has ended."
       : !delivered ? "Profile customization becomes available after delivery finishes." : needsReview ? "The previous update needs review. Please contact support." : busy ? "Your profile update is still being confirmed." : null,
-    job: job ? { id: job.id, status: busy ? "running" : job.status, total: results.length,
-      completed: results.filter(settled).length, succeeded: results.filter(row => row.state === "success" && settled(row)).length,
-      partial: results.filter(row => row.state === "partial" && settled(row)).length, failed,
-      canRetry: canStart && failed > 0 && results.every(settled),
-      skippedUsername: results.some(row => row.skippedFields?.includes("Username")),
+    job: job ? { id: job.id, status: busy ? "running" : job.status, total: scopedResults.length,
+      tokenIndex: job.targetIndices?.length === 1 ? job.targetIndices[0] : null,
+      completed: scopedResults.filter(settled).length, succeeded: scopedResults.filter(row => row.state === "success" && settled(row)).length,
+      partial: scopedResults.filter(row => row.state === "partial" && settled(row)).length, failed,
+      canRetry: canStart && failed > 0 && results.every(row => settled(row) || row.skipped === true),
+      skippedUsername: scopedResults.some(row => row.skippedFields?.includes("Username")),
       updatedAt: job.updatedAt ?? job.completedAt ?? job.startedAt } : null
   };
 }
@@ -40,12 +43,21 @@ export function sanitizePublicBoostOrder(order, now = Date.now()) {
     : state === "PAUSED" ? "Your boost delivery is paused."
     : state === "CANCELLED" ? "This order was cancelled." : state === "ERROR" ? "Delivery needs attention. Please contact support."
       : state === "HUMANIZING" ? "Account profiles are being prepared." : "Your boost delivery is in progress.";
-  return { ...result, provider: "dcord", service: "DCORD-BOOSTS", details, humanizer: publicHumanizerState(order, now) };
+  const allowedStatus = new Set(["joined", "joining", "boosted", "boosting", "failed", "skipped", "waiting", "queued", "pending", "verifying", "blocked", "partial", "replacing"]);
+  const safeStatus = (value, fallback) => allowedStatus.has(value) ? value : fallback;
+  const dcordResults = (Array.isArray(order.dcordResults) ? order.dcordResults : []).map((row, index) => ({
+    index, token: "***", provider: "***", joinStatus: safeStatus(row?.joinStatus, row?.success || row?.boosted ? "joined" : ["error", "failed", "invalid", "locked"].includes(row?.status) ? "failed" : "waiting"),
+    boostStatus: safeStatus(row?.boostStatus, row?.boosted ? "boosted" : ["error", "failed", "invalid", "locked"].includes(row?.status) ? "failed" : "waiting"),
+    slots: Math.min(2, Math.max(0, Number(row?.boostCount ?? row?.slots) || (row?.boosted ? 2 : 0))),
+    humanizerState: order.humanizerJob?.results?.[index]?.skipped ? null
+      : ["success", "partial", "failed", "running", "pending"].includes(order.humanizerJob?.results?.[index]?.state) ? order.humanizerJob.results[index].state : null
+  }));
+  return { ...result, provider: "dcord", service: "DCORD-BOOSTS", deliveryProvider: "***", dcordResults, details, humanizer: publicHumanizerState(order, now) };
 }
 
 export function customHumanizerPackage(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)
-    || Object.keys(input).some(key => !["displayName", "bio", "pronouns", "hypesquad"].includes(key))) fail("Use display name, bio, pronouns or HypeSquad only. Avatar uploads are unavailable.");
+    || Object.keys(input).some(key => !["displayName", "bio", "pronouns", "hypesquad", "avatar"].includes(key))) fail("Use the supported custom profile fields only.");
   const payload = { enabledFields: [], concurrency: 2 };
   for (const [key, target, maximum] of [["displayName", "displayNames", 32], ["bio", "bios", 190], ["pronouns", "pronouns", 40]]) {
     if (input[key] === undefined || input[key] === "") continue;
@@ -55,6 +67,9 @@ export function customHumanizerPackage(input) {
   if (input.hypesquad !== undefined && input.hypesquad !== "none") {
     if (!["random", "bravery", "brilliance", "balance"].includes(input.hypesquad)) fail("Choose a valid HypeSquad house.");
     payload.enabledFields.push("hypesquad"); payload.hypesquad = input.hypesquad;
+  }
+  if (input.avatar !== undefined && input.avatar !== "") {
+    payload.enabledFields.push("avatar"); payload.avatars = [{ dataUrl: validateHumanizerAvatar(input.avatar) }];
   }
   if (!payload.enabledFields.length) fail("Enter at least one profile field.");
   return { id: null, name: "Custom profile", payload };
@@ -88,7 +103,7 @@ export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey,
   async function start(req, res) {
     try {
       const body = req.body;
-      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !["mode", "packageId", "custom", "retryFailed", "jobId"].includes(key))) fail("Choose a package or enter custom profile fields.");
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !["mode", "packageId", "custom", "retryFailed", "jobId", "tokenIndex"].includes(key))) fail("Choose a package or enter custom profile fields.");
       const order = await orderFor(req);
       const state = publicHumanizerState(order);
       if (!state.canStart) fail(state.reason ?? "Profile customization is unavailable.", 409);
@@ -100,19 +115,24 @@ export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey,
         packageRow = order.humanizerPackageSnapshot;
         if (!packageRow && order.humanizerPackageId) packageRow = (await pool.query("SELECT id, name, payload FROM humanizer_packages WHERE id = $1 LIMIT 1", [order.humanizerPackageId])).rows[0];
       } else if (body.mode === "custom") {
-        if (body.packageId !== undefined) fail("Choose one profile source.");
+        if (body.packageId !== undefined || !Number.isSafeInteger(body.tokenIndex) || body.tokenIndex < 0) fail("Choose one account to customize.");
         packageRow = customHumanizerPackage(body.custom);
       } else if (body.mode === "package") {
-        if (body.custom !== undefined || typeof body.packageId !== "string" || !body.packageId.trim() || body.packageId.length > 160) fail("Choose a valid profile package.");
+        if (body.custom !== undefined || body.tokenIndex !== undefined || typeof body.packageId !== "string" || !body.packageId.trim() || body.packageId.length > 160) fail("Choose a valid profile package for Humanize all.");
         packageRow = (await pool.query("SELECT id, name, payload FROM humanizer_packages WHERE id = $1 LIMIT 1", [body.packageId])).rows[0];
       } else fail("Choose a package or custom profile.");
       if (!packageRow) fail("This profile package is no longer available.", 404);
       const tokens = await loadTokens(order.uniqid);
       if (!tokens.length) fail("There are no accounts available to customize.", 409);
-      await verifyAssignments(order, tokens);
+      if (!retry && body.mode === "custom" && body.tokenIndex >= tokens.length) fail("Choose a valid account to customize.");
+      const targetIndices = retry ? (order.humanizerJob.targetIndices ?? tokens.map((_, index) => index)).filter(index => order.humanizerJob.results[index]?.state === "failed")
+        : body.mode === "custom" ? [body.tokenIndex] : tokens.map((_, index) => index);
+      await verifyAssignments(order, targetIndices.map(index => tokens[index]));
       await loadKey();
       let prepared;
-      try { prepared = retry ? await service.prepareRetry(packageRow, tokens, order.humanizerJob) : await service.prepare(packageRow, tokens); }
+      try { prepared = retry ? await service.prepareRetry(packageRow, tokens, order.humanizerJob)
+        : body.mode === "custom" ? await service.prepareTarget(packageRow, tokens, order.humanizerJob, body.tokenIndex, order.uniqid)
+          : await service.prepare(packageRow, tokens); }
       catch (error) { fail(error.statusCode === 409 ? "Profile results changed. Refresh the monitor before retrying." : "This profile package cannot be applied. Please choose another package.", error.statusCode === 409 ? 409 : 400); }
       const jobId = crypto.randomUUID();
       const patch = { humanizerPackageId: packageRow.id, humanizerPackageName: packageRow.name, humanizerPackageSnapshot: packageRow,

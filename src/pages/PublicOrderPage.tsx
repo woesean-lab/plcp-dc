@@ -1,4 +1,5 @@
 import { MonitorHumanizer } from "../components/MonitorHumanizer";
+import type { PublicBoostToken } from "../lib/public-humanizer";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedPresetDelay } from "../../shared/community-speed.mjs";
@@ -873,7 +874,7 @@ export default function PublicOrderPage() {
                 <OrderStatusIndicator status={statusLabel} loading={isInitialLoading} />
                 <span className="lookup-service-name">
                   <small>Service</small>
-                  {isInitialLoading ? <Skeleton className="h-3 w-14" /> : <strong>{serviceName}</strong>}
+                  {isInitialLoading ? <Skeleton className="h-3 w-14" /> : <strong>{serviceName}{isBoostOrder ? " · ***" : ""}</strong>}
                 </span>
                 {!isInitialLoading && isCommunityOrder && status ? <OrderBotField order={status} /> : null}
               </div>
@@ -1029,7 +1030,7 @@ export default function PublicOrderPage() {
                   {isCommunityOrder && status?.customerReactions?.enabled ? <div className={transferPanel ? "monitor-transfer-reactions" : ""}><CustomerOrderReactionPanel key={uniqid} uniqid={uniqid} summary={status.customerReactions} onUpdate={(order) => setStatus((current) => mergeOrderStatus(current, order))} /></div> : null}
                 </div> : null}
 
-                {isBoostOrder && status?.humanizer?.available ? <MonitorHumanizer key={uniqid} uniqid={uniqid} state={status.humanizer} onUpdate={order => setStatus(current => mergeOrderStatus(current, order))} /> : null}
+                {isBoostOrder && status?.humanizer ? <MonitorHumanizer key={uniqid} uniqid={uniqid} state={status.humanizer} tokens={(status.dcordResults ?? []) as unknown as PublicBoostToken[]} onUpdate={order => setStatus(current => mergeOrderStatus(current, order))} /> : null}
 
                 {isCommunityOrder ? (
                   <MemberDeliveryPanel key={uniqid} audience="public"

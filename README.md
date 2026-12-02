@@ -159,13 +159,14 @@ Siparis detayindaki **Retry failed** ayni kayitli paketle yalnizca kesin olarak
 basarisiz Humanizer hesaplarini yeniden dener. Basarili ve Partial satirlar korunur;
 calisan/belirsiz gorevler, degisen hesaplar ve eski ya da eszamanli retry istekleri reddedilir.
 
-Musteri Monitor ekraninda **Humanizer** kayitli paket veya ozel display name, bio,
-pronouns ve HypeSquad ile kullanilir. Avatar yukleme/URL girisi kapatilmistir;
-paketler yoneticinin kayitli avatarlarini uygulayabilir. Token satirlari ve saglayici
-etiketi Monitor'da gizlidir; public API, admin oturumu acik olsa da hesap sirlarini
-ve ham servis hatalarini dondurmez. Ilerleme ve Retry failed yalniz toplam profil
-sayilarini gosterir. Islemler teslimat bittikten sonra halen bu siparise ait hesaplarla
-yapilir; eski/eszamanli istekler ve belirsiz gorevler tekrar gonderilmez.
+Musteri Monitor ekraninda token satirlari korunur; token ve saglayici degerleri
+`***` ile maskelenir. **Humanize all** yalniz kayitli paket secimini acar. Her
+tokenin **Custom humanize** alani yalniz o hesabin display name, bio, pronouns,
+HypeSquad ve avatarini degistirir. Avatar PNG/JPG/WEBP/GIF dosyasi olarak en fazla
+1 MB yuklenir; onizleme ve kaldirma vardir, uzak avatar URL/asset girisi kabul edilmez.
+Diger hesaplara gorev gonderilmez; Retry failed ve kesinti sonrasi devam ayni
+hesap kapsaminda kalir. Public API gercek hesap bilgilerini, saglayici adini,
+yuklenen resim verisini ve ham servis hatalarini dondurmez.
 
 - Settings > Connections altinda Salta7 API key dogrulanip sifreli saklanir. Check yalnizca `/balance` okur.
 - Create > Boosts > Boost service seciminden Dcord veya Salta7 secilir. Yeni siparislerde varsayilan Salta7'dir; Dcord elle secilebilir.

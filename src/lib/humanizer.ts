@@ -35,6 +35,7 @@ export type HumanizerResult = {
 
 export type HumanizerJob = {
   id: string;
+  targetIndices?: number[];
   status: "queued" | "running" | "stopping" | "stopped" | "completed" | "failed";
   createdAt: string;
   startedAt: string | null;

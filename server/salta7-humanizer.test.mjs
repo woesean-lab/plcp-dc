@@ -181,6 +181,27 @@ test("Salta7 profile updates respect the saved package concurrency", async () =>
   assert.equal(maximum, 2);
 });
 
+test("single-account edits preserve other completed rows and never submit unselected rows after recovery", async () => {
+  const calls = [];
+  const savedPackage = { payload: { enabledFields: ["bio"], bios: ["New bio"] } };
+  const fixture = humanizer({ humanize: async (token, _fields, control) => {
+    calls.push(token); await control.onTaskCreated("selected-task");
+    return { state: "pending", changed: [], taskPending: true, providerTaskId: "selected-task" };
+  } });
+  const prepared = await fixture.service.prepareTarget(savedPackage, ["one", "two", "three"], null, 1, "order");
+  const pending = await fixture.service.run("order", ["one", "two", "three"], savedPackage, "job", null, null, prepared);
+  assert.deepEqual(calls, ["two"]); assert.deepEqual(pending.targetIndices, [1]);
+  const resumed = humanizer({ humanize: async (token, _fields, control) => {
+    assert.equal(token, "two"); assert.equal(control.existingTaskId, "selected-task");
+    return { state: "success", changed: ["bio"], taskPending: false };
+  } });
+  const done = await resumed.service.run("order", ["one", "two", "three"], { payload: {} }, "job", null, pending);
+  assert.equal(done.status, "completed"); assert.equal(done.results[0].skipped, true); assert.equal(done.results[2].skipped, true);
+  assert.equal(done.results[1].state, "success");
+  const next = await resumed.service.prepareTarget(savedPackage, ["one", "two", "three"], done, 2, "order");
+  assert.deepEqual(next.retainedResults[1], done.results[1]);
+});
+
 test("retry creates fresh tasks only for Failed rows, preserving successful/partial results, indices and package values", async () => {
   const tokens = ["one", "two", "three"], calls = [], progress = [];
   const savedPackage = { payload: { enabledFields: ["displayName"], displayNames: ["One", "Two", "Three"] } };

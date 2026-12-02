@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import { validateHumanizerAvatar } from "./humanizer-avatar.mjs";
 
 const names = { name: "Display name", bio: "Bio", pronouns: "Pronouns", avatar: "Avatar", hypesquad: "HypeSquad" };
 const complete = result => ["success", "partial", "failed"].includes(result.state) && !result.taskPending && !result.transportUncertain;
+const finished = result => complete(result) || result?.skipped === true;
 const fingerprint = token => crypto.createHash("sha256").update(token).digest("hex");
 const invalid = message => { throw Object.assign(new Error(message), { statusCode: 400, expose: true }); };
 const conflict = message => { throw Object.assign(new Error(message), { statusCode: 409, expose: true }); };
@@ -33,12 +35,13 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
     const plans = [];
     for (let index = 0; index < tokens.length; index++) {
       const token = extractToken(tokens[index]);
-      if (!token) invalid(`Boost token ${index + 1} is invalid.`);
       const fields = {};
       if (retainedResults?.[index]) { plans.push({ token, fields }); continue; }
+      if (!token) invalid(`Boost token ${index + 1} is invalid.`);
       for (const [key, values] of Object.entries(options.values)) {
         const value = values[index % values.length];
         if (key === "avatar") {
+          if (value?.dataUrl) { fields.avatar = validateHumanizerAvatar(value.dataUrl); continue; }
           const id = String(value?.id ?? "");
           if (!avatars.has(id)) avatars.set(id, await loadAvatar(id));
           if (!avatars.get(id)) invalid("A selected Humanizer avatar is no longer available.");
@@ -49,19 +52,32 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
     }
     return { ...options, plans, retainedResults };
   }
+  async function prepareTarget(packageRow, tokens, previous, index, orderId) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= tokens.length) invalid("Choose a valid account.");
+    const retained = tokens.map((token, position) => {
+      if (position === index) return null;
+      const result = previous?.results?.[position];
+      if (result?.accountFingerprint === fingerprint(extractToken(token)) && finished(result)) return structuredClone(result);
+      return { id: `${orderId}:${position + 1}`, username: `Boost token ${position + 1}`, displayName: null, avatarUrl: null, categoryId: "dcord-boost",
+        state: "cancelled", skipped: true, changed: [], error: null, gatewayFallback: false, startedAt: null, completedAt: null,
+        accountFingerprint: fingerprint(extractToken(token)), requestedFields: [], skippedFields: [] };
+    });
+    return { ...await prepare(packageRow, tokens, retained), targetIndices: [index] };
+  }
   async function prepareRetry(packageRow, tokens, previous) {
     if (!previous?.results?.length || previous.results.length !== tokens.length
-      || !["completed", "failed"].includes(previous.status) || previous.results.some(result => !complete(result))) {
+      || !["completed", "failed"].includes(previous.status) || previous.results.some(result => !finished(result))) {
       conflict("Wait for a settled Humanizer result before retrying failed accounts.");
     }
-    if (!previous.results.some(result => result.state === "failed")) conflict("There are no failed Humanizer accounts to retry.");
+    const targets = new Set(previous.targetIndices ?? tokens.map((_, index) => index));
+    if (!previous.results.some((result, index) => targets.has(index) && result.state === "failed")) conflict("There are no failed Humanizer accounts to retry.");
     const retained = previous.results.map((result, index) => {
       if (result.accountFingerprint !== fingerprint(extractToken(tokens[index]))) {
         conflict(`The assigned account for token ${index + 1} changed. Start a new Humanizer run for the current accounts.`);
       }
-      return result.state === "failed" ? null : structuredClone(result);
+      return targets.has(index) && result.state === "failed" ? null : structuredClone(result);
     });
-    return prepare(packageRow, tokens, retained);
+    return { ...await prepare(packageRow, tokens, retained), targetIndices: previous.targetIndices };
   }
   async function run(orderId, tokens, packageRow, jobId, onProgress = null, previous = null, prepared = null) {
     if (active.has(jobId)) return snapshot(jobs.get(jobId));
@@ -72,6 +88,7 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
         : prepared ?? await prepare(packageRow, tokens);
       const timestamp = () => new Date(now()).toISOString();
       const job = { id: jobId, source: "boost-order", provider: "salta7", status: "running", createdAt: previous?.createdAt ?? timestamp(), startedAt: previous?.startedAt ?? timestamp(), completedAt: null,
+        targetIndices: previous?.targetIndices ?? options.targetIndices,
         total: tokens.length, completed: 0, succeeded: 0, failed: 0, unavailable: [],
         results: options.plans.map((plan, index) => previous?.results?.[index] ? { ...previous.results[index] } : options.retainedResults?.[index] ? structuredClone(options.retainedResults[index]) : {
           id: `${orderId}:${index + 1}`, username: `Boost token ${index + 1}`, displayName: null, avatarUrl: null, categoryId: "dcord-boost", state: "pending", changed: [], error: null, gatewayFallback: false,
@@ -88,7 +105,7 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
       await publish();
       await concurrency(options.plans, options.concurrency, async (plan, index) => {
         const result = job.results[index];
-        if (complete(result)) return;
+        if (finished(result)) return;
         if (result.accountFingerprint !== fingerprint(plan.token)) {
           Object.assign(result, { state: "failed", taskPending: false, transportUncertain: false, error: "The assigned account changed. Review the previous Humanizer task before running again.", completedAt: timestamp() });
           await publish(); return;
@@ -117,5 +134,5 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
       return { ...snapshot(job), provider: "salta7", updatedAt: job.updatedAt };
     } finally { active.delete(jobId); }
   }
-  return { recipe, prepare, prepareRetry, run, isRunning: id => active.has(id) };
+  return { recipe, prepare, prepareTarget, prepareRetry, run, isRunning: id => active.has(id) };
 }

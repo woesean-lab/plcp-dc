@@ -1,11 +1,12 @@
 export type PublicHumanizerPackage = { id: string; name: string; fields: string[] };
-export type CustomHumanizerProfile = { displayName: string; bio: string; pronouns: string; hypesquad: string };
+export type CustomHumanizerProfile = { displayName: string; bio: string; pronouns: string; hypesquad: string; avatar?: string };
+export type PublicBoostToken = { index: number; token: string; provider: string; joinStatus: string; boostStatus: string; slots: number; humanizerState: string | null };
 export type PublicHumanizerState = {
   available: boolean; canStart: boolean; running: boolean; reason: string | null;
   job: null | { id: string; status: string; total: number; completed: number; succeeded: number; partial: number; failed: number;
-    canRetry: boolean; skippedUsername: boolean; updatedAt?: string };
+    canRetry: boolean; skippedUsername: boolean; updatedAt?: string; tokenIndex?: number | null };
 };
-export type PublicHumanizerInput = { mode: "package"; packageId: string; jobId: string } | { mode: "custom"; custom: CustomHumanizerProfile; jobId: string } | { retryFailed: true; jobId: string };
+export type PublicHumanizerInput = { mode: "package"; packageId: string; jobId: string } | { mode: "custom"; custom: CustomHumanizerProfile; tokenIndex: number; jobId: string } | { retryFailed: true; jobId: string };
 async function response<T>(res: Response): Promise<T> {
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(payload.message ?? "Profile customization is temporarily unavailable.");
