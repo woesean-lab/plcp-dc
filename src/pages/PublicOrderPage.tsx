@@ -1,3 +1,4 @@
+import { MonitorHumanizer } from "../components/MonitorHumanizer";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedPresetDelay } from "../../shared/community-speed.mjs";
@@ -9,14 +10,13 @@ import { RemainingMembersTransferCard } from "../components/RemainingMembersTran
 import { previewPublicCommunityOrderTransfer, transferPublicCommunityOrderMembers } from "../lib/integration";
 import { getCommunityDeliveryTransfer } from "../../shared/community-delivery-transfer.mjs";
 import { Button } from "@/components/ui/button";
-import { StatusField } from "../components/ui/status-field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Activity, Bot, CalendarDays, CircleHelp, Copy, ExternalLink, LogIn, LogOut, Pause, Play, RefreshCw, Rocket, RotateCcw, ShieldCheck, Star, Timer, TriangleAlert } from "lucide-react";
+import { Activity, Bot, CalendarDays, CircleHelp, Copy, ExternalLink, LogOut, Pause, Play, RefreshCw, Rocket, RotateCcw, ShieldCheck, Star, Timer, TriangleAlert } from "lucide-react";
 import toast from "react-hot-toast";
 import { extractBotInvite, extractBotInviteFromError } from "../lib/bot-invite";
 import { getServiceTitle, isBoostService } from "../lib/services";
-import { checkPublicCommunityOrderMembers, getPublicCommunityOrderMemberCheckProgress, getPublicOrderStatus, leaveAllPublicCommunityOrderMembers, pausePublicCommunityOrder, pausePublicDcordBoostOrder, replaceAllCommunityMembers, replaceDcordBoostToken, restartPublicCommunityOrder, resumePublicCommunityOrder, resumePublicDcordBoostOrder, updatePublicOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
+import { checkPublicCommunityOrderMembers, getPublicCommunityOrderMemberCheckProgress, getPublicOrderStatus, leaveAllPublicCommunityOrderMembers, pausePublicCommunityOrder, pausePublicDcordBoostOrder, replaceAllCommunityMembers, restartPublicCommunityOrder, resumePublicCommunityOrder, resumePublicDcordBoostOrder, updatePublicOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
 import { getOrderSupportExpiration, mergeOrderStatus } from "../lib/order-status";
 import { getCommunityResultAllocation } from "../../shared/community-order-allocations.mjs";
 import { getCommunityRemainingAmount } from "../../shared/community-delivery-state.mjs";
@@ -25,30 +25,12 @@ import { OrderBotField } from "../components/OrderBotField";
 import { CustomerOrderReactionPanel } from "../components/CustomerOrderReactionPanel";
 import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/MemberDeliveryRow";
 import { MemberDeliveryPanel } from "../components/MemberDeliveryPanel";
-import { BoostTokenResultRow } from "../components/BoostTokenResultRow";
 import { useMemberLogOrder } from "../lib/use-member-log-order";
 import type { CommunityDeliveryTransferPreview, OrderStatusResponse } from "../types";
 
 const AUTO_REFRESH_SECONDS = 10;
 const DELAY_UPDATE_COOLDOWN_SECONDS = 60;
 const ELDORADO_STORE_URL = "https://www.eldorado.gg/users/PulcipStore/shop/CustomItem?gameId=217&searchQuery=members";
-
-type DcordTokenResult = {
-  index: number;
-  token: string;
-  status: string;
-  joinStatus: string;
-  boostStatus: string;
-  slots: string;
-  boostMessage: string;
-  proxy: string;
-  timing: string;
-  replaceable: boolean;
-  successful: boolean;
-  replacementKey: string;
-  replacing: boolean;
-  state: "success" | "pending" | "error";
-};
 
 type CommunityMemberResult = {
   index: number;
@@ -86,12 +68,6 @@ function getCommunityMemberLogPriority(item: CommunityMemberResult) {
   if (item.authorizationStatus === "unknown" || item.membershipStatus === "unknown") return 5;
   if (state === "queued") return 6;
   return 7;
-}
-
-function formatDcordTiming(value: unknown) {
-  const milliseconds = typeof value === "number" && Number.isFinite(value) ? value : null;
-  if (milliseconds === null) return "";
-  return milliseconds < 1_000 ? `${Math.round(milliseconds)}ms` : `${(milliseconds / 1_000).toFixed(1)}s`;
 }
 
 function maskUsername(value: string) {
@@ -198,78 +174,6 @@ function formatDuration(totalSeconds?: number) {
   return `about ${hours}h${remainingMinutes ? ` ${remainingMinutes}m` : ""}`;
 }
 
-function getDcordTokenResults(source: OrderStatusResponse | null): DcordTokenResult[] {
-  const results = source?.dcordResults;
-  if (!Array.isArray(results)) return [];
-
-  return results
-    .map((item, index) => {
-      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
-      const row = item as Record<string, unknown>;
-      const token = typeof row.token === "string" && row.token.trim() ? row.token.trim() : `Token ${index + 1}`;
-      const status = typeof row.status === "string" && row.status.trim() ? row.status.trim() : "unknown";
-      const normalizedStatus = status.toLowerCase();
-      const successful = row.boosted === true || normalizedStatus.includes("boosted");
-      const joined = row.success === true || successful || normalizedStatus.includes("joined");
-      const joinStatus = typeof row.joinStatus === "string" && row.joinStatus.trim()
-        ? row.joinStatus.trim()
-        : joined
-          ? "joined"
-          : ["queued", "pending", "waiting"].some((value) => normalizedStatus.includes(value))
-            ? "waiting"
-            : normalizedStatus.includes("joining") || normalizedStatus.includes("process")
-              ? "joining"
-              : "failed";
-      const boostStatus = typeof row.boostStatus === "string" && row.boostStatus.trim()
-        ? row.boostStatus.trim()
-        : successful
-          ? "boosted"
-          : ["queued", "joining", "pending", "process", "waiting", "verifying"].some((value) => normalizedStatus.includes(value))
-            ? "waiting"
-            : "failed";
-      const rawSlots = row.slots;
-      const boostCount = typeof row.boostCount === "number" && Number.isFinite(row.boostCount) ? row.boostCount : 0;
-      const slots = typeof rawSlots === "number" && Number.isFinite(rawSlots)
-        ? rawSlots > 0 ? `+${rawSlots}` : "-"
-        : typeof rawSlots === "string" && rawSlots.trim()
-          ? rawSlots.trim()
-          : successful
-            ? "+2"
-            : "-";
-      const boostMessage = typeof row.boostMessage === "string" && row.boostMessage.trim()
-        ? row.boostMessage.trim()
-        : typeof row.boost_message === "string" && row.boost_message.trim()
-          ? row.boost_message.trim()
-          : "";
-      const proxy = typeof row.proxy === "string" && row.proxy.trim() ? row.proxy.trim() : "";
-      const timing = [
-        ["Proxy", formatDcordTiming(row.proxyCheckMs)],
-        ["Accepted", formatDcordTiming(row.dcordAcceptedMs)],
-        [source?.boostProvider === "salta7" ? "Salta7" : "Dcord", formatDcordTiming(row.dcordElapsedMs)],
-        ["Total", formatDcordTiming(row.totalMs)]
-      ].filter(([, value]) => value).map(([label, value]) => `${label} ${value}`).join(" · ");
-      const isPending = [joinStatus, boostStatus, status].some((value) =>
-        ["queued", "joining", "pending", "process", "waiting", "verifying"].some((stateValue) => value.toLowerCase().includes(stateValue))
-      );
-      const isFailed = [joinStatus, boostStatus, status].some((value) =>
-        ["failed", "error", "skipped"].some((stateValue) => value.toLowerCase().includes(stateValue))
-      );
-      const state = successful
-        ? "success"
-        : isFailed
-          ? "error"
-          : isPending
-            ? "pending"
-            : "error";
-      const replaceable = boostCount <= 0;
-
-      const replacementKey = typeof row.replacedAt === "string" ? row.replacedAt : "";
-      const replacing = Boolean(replacementKey) && state === "pending";
-      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, replaceable, successful, state, replacementKey, replacing };
-    })
-    .filter((item): item is DcordTokenResult => Boolean(item));
-}
-
 export default function PublicOrderPage() {
   const { uniqid = "" } = useParams();
   const [searchParams] = useSearchParams();
@@ -281,7 +185,6 @@ export default function PublicOrderPage() {
   const [togglingDeliveryPause, setTogglingDeliveryPause] = useState(false);
   const [togglingDcordPause, setTogglingDcordPause] = useState(false);
   const [restartingOrder, setRestartingOrder] = useState(false);
-  const [replacingTokenIndex, setReplacingTokenIndex] = useState<number | null>(null);
   const [replacingAllCommunityMembers, setReplacingAllCommunityMembers] = useState(false);
   const [leavingAllMembers, setLeavingAllMembers] = useState(false);
   const [showLeaveAllModal, setShowLeaveAllModal] = useState(false);
@@ -534,9 +437,6 @@ export default function PublicOrderPage() {
       : null;
   const progressPercent = progress === null ? 0 : Math.round(progress * 100);
   const categoryAllocations = Array.isArray(status?.categoryAllocations) ? status.categoryAllocations : [];
-  const dcordTokenResults = getDcordTokenResults(status);
-  const dcordTokenCount = typeof status?.tokenCount === "number" ? status.tokenCount : "-";
-  const dcordCompletedTokenCount = dcordTokenResults.filter((item) => item.state !== "pending").length;
   const communityMemberResults = useMemo(() => getCommunityMemberResults(status), [status]);
   const displayedCommunityMembers = useMemberLogOrder(communityMemberResults, uniqid ?? "");
   const communityMemberJoining = communityMemberResults.some((item) => item.state.toLowerCase() === "joining");
@@ -715,21 +615,6 @@ export default function PublicOrderPage() {
       toast.success("Order ID copied.");
     } catch {
       toast.error("Order ID could not be copied.");
-    }
-  }
-
-  async function handleReplaceDcordToken(resultIndex: number) {
-    if (!uniqid || replacingTokenIndex !== null || normalizedStatus === "PROCESS") return;
-
-    try {
-      setReplacingTokenIndex(resultIndex);
-      const payload = await replaceDcordBoostToken(uniqid, resultIndex);
-      setStatus((current) => mergeOrderStatus(current, payload.order));
-      toast.success("Replacement token tried.");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Token could not be replaced.");
-    } finally {
-      setReplacingTokenIndex(null);
     }
   }
 
@@ -958,9 +843,9 @@ export default function PublicOrderPage() {
           </div>
 
           <div className="monitor-topbar-actions">
-            <span className="lookup-live-refresh monitor-live-refresh" data-active={!isTerminalStatus} aria-live="polite">
+            <span className="lookup-live-refresh monitor-live-refresh" data-active={!isTerminalStatus || status?.humanizer?.running} aria-live="polite">
               <span aria-hidden="true" />
-              {isTerminalStatus
+              {isTerminalStatus && !status?.humanizer?.running
                 ? "Refresh complete"
                 : isCommunityOrder && liveStreamConnected
                   ? "Live refresh · connected"
@@ -988,7 +873,7 @@ export default function PublicOrderPage() {
                 <OrderStatusIndicator status={statusLabel} loading={isInitialLoading} />
                 <span className="lookup-service-name">
                   <small>Service</small>
-                  {isInitialLoading ? <Skeleton className="h-3 w-14" /> : <strong>{serviceName}{isBoostOrder ? ` · ${status?.boostProvider === "salta7" ? "Salta7" : "Dcord"}` : ""}</strong>}
+                  {isInitialLoading ? <Skeleton className="h-3 w-14" /> : <strong>{serviceName}</strong>}
                 </span>
                 {!isInitialLoading && isCommunityOrder && status ? <OrderBotField order={status} /> : null}
               </div>
@@ -1144,6 +1029,8 @@ export default function PublicOrderPage() {
                   {isCommunityOrder && status?.customerReactions?.enabled ? <div className={transferPanel ? "monitor-transfer-reactions" : ""}><CustomerOrderReactionPanel key={uniqid} uniqid={uniqid} summary={status.customerReactions} onUpdate={(order) => setStatus((current) => mergeOrderStatus(current, order))} /></div> : null}
                 </div> : null}
 
+                {isBoostOrder && status?.humanizer?.available ? <MonitorHumanizer key={uniqid} uniqid={uniqid} state={status.humanizer} onUpdate={order => setStatus(current => mergeOrderStatus(current, order))} /> : null}
+
                 {isCommunityOrder ? (
                   <MemberDeliveryPanel key={uniqid} audience="public"
                 completed={communityCompletedCount} total={communityMemberResults.length || totalMembers || 0} status={normalizedStatus}
@@ -1219,65 +1106,7 @@ export default function PublicOrderPage() {
                   </MemberDeliveryPanel>
                 ) : null}
 
-                {isBoostOrder && canManageDcordTokens ? (
-                  <div className="monitor-token-panel">
-                    <div className="monitor-token-heading">
-                      <div><p className="app-kicker">Token results</p><h2>Per-token boost log</h2></div>
-                      <span>{dcordCompletedTokenCount}/{dcordTokenCount} completed</span>
-                    </div>
 
-                  {dcordTokenResults.length ? (
-                    <div className="public-token-results-list">
-                      <div className="public-token-results-head" aria-hidden="true">
-                        <span />
-                        <span>Token</span>
-                        <span className="public-token-result-flow boost-status-flow">
-                          <span />
-                          <span>Join</span>
-                          <span>Boost</span>
-                          <span>Slots</span>
-                        </span>
-                      </div>
-                      <PaginatedList key={uniqid} items={dcordTokenResults} label="Token result pages">{(pageItems, pageStart) => (<>
-                      {pageItems.map((item, pageIndex) => {
-                        const index = pageStart + pageIndex;
-                        return (
-                          <BoostTokenResultRow key={item.index} replacementKey={item.replacementKey} state={item.state}>
-                            <span className="public-token-result-index">{String(index + 1).padStart(2, "0")}</span>
-                            <span className="public-token-result-main">
-                              <strong>{item.token}</strong>
-                              <small>{item.boostMessage || item.status}{item.proxy ? ` · Proxy: ${item.proxy}` : ""}</small>
-                              {item.timing ? <small className="public-token-result-timing">{item.timing}</small> : null}
-                            </span>
-                            <span className="public-token-result-flow boost-status-flow">
-                              <span className="public-token-result-action">
-                                {item.state === "error" && item.replaceable ? (
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="xs"
-                                    className="public-token-replace-button"
-                                    onClick={() => void handleReplaceDcordToken(item.index)}
-                                    disabled={replacingTokenIndex !== null || normalizedStatus === "PROCESS"}
-                                  >
-                                    {replacingTokenIndex === item.index ? "Replacing..." : normalizedStatus === "PROCESS" ? "Wait" : "Replace"}
-                                  </Button>
-                                ) : null}
-                              </span>
-                              <StatusField label="Join" state={item.joinStatus} value={item.joinStatus} icon={<LogIn aria-hidden="true" />} />
-                              <StatusField label="Boost" state={item.replacing ? "replacing" : item.boostStatus} value={item.replacing ? "Replacing" : item.boostStatus} icon={item.replacing ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Rocket aria-hidden="true" />} />
-                              <span className="public-token-result-slots">{item.slots}</span>
-                            </span>
-                          </BoostTokenResultRow>
-                        );
-                      })}
-                      </>)}</PaginatedList>
-                    </div>
-                  ) : (
-                    <p className="public-token-results-empty">Waiting for the first token result.</p>
-                  )}
-                  </div>
-                ) : null}
               </div>
             </div>
           )}

@@ -1,0 +1,134 @@
+import crypto from "node:crypto";
+
+const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode, expose: true }); };
+const settled = row => ["success", "partial", "failed"].includes(row?.state) && !row.taskPending && !row.transportUncertain;
+const supported = new Set(["displayName", "bio", "pronouns", "avatar", "hypesquad"]);
+
+export function publicHumanizerState(order, now = Date.now()) {
+  const available = order.boostProvider === "salta7";
+  const job = order.humanizerJob;
+  const results = Array.isArray(job?.results) ? job.results : [];
+  const needsReview = Boolean(order.humanizerError) && !job;
+  const busy = needsReview || ["queued", "running"].includes(order.humanizerStatus) || ["queued", "running"].includes(job?.status)
+    || results.some(row => row.taskPending || row.transportUncertain);
+  const expires = Date.parse(order.expiredAt ?? order.expired_at);
+  const delivered = ["COMPLETED", "PARTIAL"].includes(String(order.status).toUpperCase());
+  const expired = Number.isFinite(expires) && expires <= now;
+  const canStart = available && delivered && !expired && !busy;
+  const failed = results.filter(row => row.state === "failed" && settled(row)).length;
+  return {
+    available, canStart, running: busy,
+    reason: !available ? "Profile customization is unavailable for this order." : expired ? "This order's support period has ended."
+      : !delivered ? "Profile customization becomes available after delivery finishes." : needsReview ? "The previous update needs review. Please contact support." : busy ? "Your profile update is still being confirmed." : null,
+    job: job ? { id: job.id, status: busy ? "running" : job.status, total: results.length,
+      completed: results.filter(settled).length, succeeded: results.filter(row => row.state === "success" && settled(row)).length,
+      partial: results.filter(row => row.state === "partial" && settled(row)).length, failed,
+      canRetry: canStart && failed > 0 && results.every(settled),
+      skippedUsername: results.some(row => row.skippedFields?.includes("Username")),
+      updatedAt: job.updatedAt ?? job.completedAt ?? job.startedAt } : null
+  };
+}
+
+// Public monitors always receive this allowlist, including when an admin is signed in.
+export function sanitizePublicBoostOrder(order, now = Date.now()) {
+  const keys = ["uniqid", "status", "added", "amount", "quantity", "remains", "remaining", "delivered", "completed", "total",
+    "createdAt", "created_at", "expiredAt", "expired_at", "serverId", "serverName", "serverIconUrl", "serverInvite", "serverMemberCount",
+    "boostStockPool", "rotatingDurationDays", "duration", "durationMonths", "isEldoradoSale", "delay", "deliveryPaused", "deliveryPausedAt"];
+  const result = Object.fromEntries(keys.filter(key => ["string", "number", "boolean"].includes(typeof order[key]) || order[key] === null).map(key => [key, order[key]]));
+  const state = String(order.status ?? "").toUpperCase();
+  const details = state === "COMPLETED" ? "Your boosts have been delivered." : state === "PARTIAL" ? "Some boosts could not be delivered."
+    : state === "PAUSED" ? "Your boost delivery is paused."
+    : state === "CANCELLED" ? "This order was cancelled." : state === "ERROR" ? "Delivery needs attention. Please contact support."
+      : state === "HUMANIZING" ? "Account profiles are being prepared." : "Your boost delivery is in progress.";
+  return { ...result, provider: "dcord", service: "DCORD-BOOSTS", details, humanizer: publicHumanizerState(order, now) };
+}
+
+export function customHumanizerPackage(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)
+    || Object.keys(input).some(key => !["displayName", "bio", "pronouns", "hypesquad"].includes(key))) fail("Use display name, bio, pronouns or HypeSquad only. Avatar uploads are unavailable.");
+  const payload = { enabledFields: [], concurrency: 2 };
+  for (const [key, target, maximum] of [["displayName", "displayNames", 32], ["bio", "bios", 190], ["pronouns", "pronouns", 40]]) {
+    if (input[key] === undefined || input[key] === "") continue;
+    if (typeof input[key] !== "string" || !input[key].trim() || input[key].length > maximum || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(input[key])) fail(`${key} must contain 1–${maximum} characters.`);
+    payload.enabledFields.push(key); payload[target] = [input[key].trim()];
+  }
+  if (input.hypesquad !== undefined && input.hypesquad !== "none") {
+    if (!["random", "bravery", "brilliance", "balance"].includes(input.hypesquad)) fail("Choose a valid HypeSquad house.");
+    payload.enabledFields.push("hypesquad"); payload.hypesquad = input.hypesquad;
+  }
+  if (!payload.enabledFields.length) fail("Enter at least one profile field.");
+  return { id: null, name: "Custom profile", payload };
+}
+
+export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey, run, verifyAssignments, enabledFields, jobs }) {
+  async function orderFor(req) {
+    const id = String(req.params.uniqid ?? "").trim();
+    if (!id || id.length > 160) fail("A valid order ID is required.");
+    const result = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [id]);
+    const order = result.rows[0]?.payload;
+    if (!order || (order.provider !== "dcord" && order.service !== "DCORD-BOOSTS")) fail("Boost order could not be found.", 404);
+    return order;
+  }
+  async function catalog(req, res) {
+    try {
+      const order = await orderFor(req);
+      if (!publicHumanizerState(order).available) fail("Profile customization is unavailable for this order.", 409);
+      const rows = await pool.query("SELECT id, name, payload FROM humanizer_packages ORDER BY updated_at DESC, name ASC");
+      const packages = rows.rows.flatMap(row => {
+        try { service.recipe(row); } catch { return []; }
+        return [{ id: row.id, name: row.name, fields: enabledFields(row.payload?.enabledFields, row.payload).filter(field => supported.has(field)) }];
+      });
+      res.set("Cache-Control", "no-store").json({ packages });
+    } catch (error) { sendError(res, error); }
+  }
+  function sendError(res, error) {
+    const status = [400, 404, 409].includes(error.statusCode) ? error.statusCode : 503;
+    res.status(status).set("Cache-Control", "no-store").json({ message: error.expose && status !== 503 ? error.message : "Profile customization is temporarily unavailable. Please try again." });
+  }
+  async function start(req, res) {
+    try {
+      const body = req.body;
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !["mode", "packageId", "custom", "retryFailed", "jobId"].includes(key))) fail("Choose a package or enter custom profile fields.");
+      const order = await orderFor(req);
+      const state = publicHumanizerState(order);
+      if (!state.canStart) fail(state.reason ?? "Profile customization is unavailable.", 409);
+      const retry = body.retryFailed === true;
+      if (!retry && String(body.jobId ?? "") !== String(order.humanizerJobId ?? "")) fail("Profile results changed. Refresh the monitor before starting a new update.", 409);
+      let packageRow;
+      if (retry) {
+        if (!state.job?.canRetry || body.jobId !== state.job.id) fail("Profile results changed. Refresh the monitor before retrying.", 409);
+        packageRow = order.humanizerPackageSnapshot;
+        if (!packageRow && order.humanizerPackageId) packageRow = (await pool.query("SELECT id, name, payload FROM humanizer_packages WHERE id = $1 LIMIT 1", [order.humanizerPackageId])).rows[0];
+      } else if (body.mode === "custom") {
+        if (body.packageId !== undefined) fail("Choose one profile source.");
+        packageRow = customHumanizerPackage(body.custom);
+      } else if (body.mode === "package") {
+        if (body.custom !== undefined || typeof body.packageId !== "string" || !body.packageId.trim() || body.packageId.length > 160) fail("Choose a valid profile package.");
+        packageRow = (await pool.query("SELECT id, name, payload FROM humanizer_packages WHERE id = $1 LIMIT 1", [body.packageId])).rows[0];
+      } else fail("Choose a package or custom profile.");
+      if (!packageRow) fail("This profile package is no longer available.", 404);
+      const tokens = await loadTokens(order.uniqid);
+      if (!tokens.length) fail("There are no accounts available to customize.", 409);
+      await verifyAssignments(order, tokens);
+      await loadKey();
+      let prepared;
+      try { prepared = retry ? await service.prepareRetry(packageRow, tokens, order.humanizerJob) : await service.prepare(packageRow, tokens); }
+      catch (error) { fail(error.statusCode === 409 ? "Profile results changed. Refresh the monitor before retrying." : "This profile package cannot be applied. Please choose another package.", error.statusCode === 409 ? 409 : 400); }
+      const jobId = crypto.randomUUID();
+      const patch = { humanizerPackageId: packageRow.id, humanizerPackageName: packageRow.name, humanizerPackageSnapshot: packageRow,
+        humanizerStatus: "running", humanizerJobId: jobId, humanizerJob: null, humanizerStartedAt: new Date().toISOString(), humanizerCompletedAt: null, humanizerError: null };
+      const claimed = await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW()
+        WHERE uniqid = $1 AND COALESCE(payload->>'humanizerStatus', '') NOT IN ('running', 'queued')
+          AND COALESCE(payload->>'humanizerJobId', '') = $3 AND payload->>'status' IN ('COMPLETED', 'PARTIAL') RETURNING payload`,
+      [order.uniqid, JSON.stringify(patch), String(order.humanizerJobId ?? "")]);
+      if (!claimed.rows.length) fail("This order changed. Refresh the monitor before trying again.", 409);
+      void run(order.uniqid, tokens, packageRow, jobId, null, prepared).catch(async () => {
+        await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW() WHERE uniqid = $1 AND payload->>'humanizerJobId' = $3`,
+          [order.uniqid, JSON.stringify({ humanizerStatus: "failed", humanizerError: "Profile customization could not finish." }), jobId]).catch(() => {});
+      });
+      const running = { ...claimed.rows[0].payload, humanizerJob: jobs.get(jobId) ?? null };
+      res.status(202).set("Cache-Control", "no-store").json(sanitizePublicBoostOrder(running));
+    } catch (error) { sendError(res, error); }
+  }
+  return { catalog, start };
+}

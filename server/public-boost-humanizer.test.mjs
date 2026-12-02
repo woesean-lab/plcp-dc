@@ -1,0 +1,189 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import { createPublicBoostHumanizer, customHumanizerPackage, publicHumanizerState, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
+import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
+
+const order = () => ({ uniqid: "example-order", provider: "dcord", service: "DCORD-BOOSTS", boostProvider: "salta7", status: "COMPLETED", amount: 4,
+  serverName: "Example server", dcordResults: [{ token: "private-token", proxy: "private-proxy" }], details: "private Salta7 service error" });
+const savedPackage = { id: "saved", name: "Community look", payload: { enabledFields: ["displayName", "bio", "avatar"], displayNames: ["Example"], bios: ["Hello"], avatars: [{ id: "private-asset" }] } };
+const custom = { mode: "custom", custom: { displayName: "My community", bio: "Hello world", pronouns: "they/them", hypesquad: "balance" }, jobId: "" };
+
+function fixture(options = {}) {
+  let stored = { ...order(), ...options.order };
+  const jobs = new Map(), runs = [], calls = [], packages = options.packages ?? [savedPackage];
+  const pool = { query: async (sql, args) => {
+    if (sql.startsWith("SELECT payload")) return { rows: options.missing ? [] : [{ payload: structuredClone(stored) }] };
+    if (sql.includes("FROM humanizer_packages")) return { rows: args ? packages.filter(row => row.id === args[0]) : packages };
+    if (sql.startsWith("UPDATE")) {
+      if (["queued", "running"].includes(stored.humanizerStatus) || String(stored.humanizerJobId ?? "") !== args[2] || !["COMPLETED", "PARTIAL"].includes(stored.status)) return { rows: [] };
+      stored = { ...stored, ...JSON.parse(args[1]) }; return { rows: [{ payload: structuredClone(stored) }] };
+    }
+    throw Error("Unexpected SQL");
+  } };
+  const service = createSalta7Humanizer({ jobs, enabledFields: value => value ?? [], extractToken: value => value,
+    loadAvatar: async () => "data:image/png;base64,c2FtcGxl", snapshot: job => structuredClone(job),
+    concurrency: async (items, _limit, action) => { for (let index = 0; index < items.length; index++) await action(items[index], index); },
+    client: { humanize: async (token, fields, control) => {
+      calls.push({ token, fields, existingTaskId: control.existingTaskId });
+      await control.onTaskCreated(`private-provider-${token}`);
+      return options.outcome?.(token) ?? { state: "success", changed: Object.keys(fields), taskPending: false };
+    } }
+  });
+  const api = createPublicBoostHumanizer({ pool, service, jobs, loadTokens: async () => ["first", "second"],
+    loadKey: async () => { if (options.keyFailure) throw Error("private Salta7 key error"); },
+    enabledFields: value => value ?? [], verifyAssignments: async () => { if (options.reassigned) throw Object.assign(Error("Accounts no longer available."), { statusCode: 409, expose: true }); },
+    run: (...args) => {
+      const run = service.run(args[0], args[1], args[2], args[3], async job => { stored.humanizerJob = structuredClone(job); }, args[4], args[5])
+        .then(job => { stored.humanizerJob = job; stored.humanizerStatus = "completed"; return job; });
+      runs.push(run); return run;
+    }
+  });
+  async function request(action, body) {
+    const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, set() { return this; }, json(data) { this.body = data; return this; } };
+    await api[action]({ params: { uniqid: "example-order" }, body }, res); return res;
+  }
+  return { request, read: () => stored, calls, finish: () => Promise.all(runs) };
+}
+
+test("public boost snapshots whitelist customer data and aggregate results without credentials, provider details or job internals", () => {
+  const source = { ...order(), humanizerStatus: "partial", humanizerJobId: "app-job", humanizerPackageSnapshot: savedPackage,
+    humanizerJob: { id: "app-job", status: "completed", results: [
+      { state: "success", token: "private-token", accountFingerprint: "private-hash", providerTaskId: "private-provider" },
+      { state: "failed", error: "private Salta7 error" }, { state: "partial", skippedFields: ["Username"], error: "private error" }
+    ] }, dcordRejoinJob: { results: [{ token: "private-token" }] }, unforeseenSecret: "private-secret" };
+  const publicOrder = sanitizePublicBoostOrder(source);
+  assert.ok(!JSON.stringify(publicOrder).includes("private"));
+  assert.ok(!JSON.stringify(publicOrder).includes("salta7"));
+  assert.equal(publicOrder.dcordResults, undefined); assert.equal(publicOrder.boostProvider, undefined);
+  assert.equal(publicOrder.humanizer.job.succeeded, 1); assert.equal(publicOrder.humanizer.job.partial, 1); assert.equal(publicOrder.humanizer.job.failed, 1);
+  assert.equal(publicOrder.humanizer.job.canRetry, true);
+  assert.equal(source.humanizerJob.results[1].error, "private Salta7 error");
+});
+
+test("custom profiles accept only bounded supported fields and reject every avatar or transport override", () => {
+  const row = customHumanizerPackage(custom.custom);
+  assert.deepEqual(row.payload.enabledFields, ["displayName", "bio", "pronouns", "hypesquad"]);
+  for (const input of [{}, { displayName: "x".repeat(33) }, { bio: "x".repeat(191) }, { pronouns: "x".repeat(41) }, { bio: 42 },
+    { bio: "\u0000" }, { hypesquad: "invalid" }, { avatar: "https://example.com/image.png" }, { avatars: [{ id: "asset" }] },
+    { avatarIds: ["asset"] }, { avatar: "data:image/png;base64,c2FtcGxl" }, { username: "name" }, { tokens: ["private-token"] }, { proxy: "private-proxy" }]) {
+    assert.throws(() => customHumanizerPackage(input), { statusCode: 400 });
+  }
+});
+
+test("order-scoped package catalog returns names and supported fields, never payloads or avatar assets", async () => {
+  const api = fixture({ packages: [savedPackage, { id: "unsupported", payload: { enabledFields: ["username"] } }] });
+  const result = await api.request("catalog");
+  assert.deepEqual(result.body.packages, [{ id: "saved", name: "Community look", fields: ["displayName", "bio", "avatar"] }]);
+  assert.ok(!JSON.stringify(result.body).includes("private"));
+  assert.equal((await fixture({ missing: true }).request("catalog")).statusCode, 404);
+});
+
+test("public package and custom runs use server-owned accounts, preserve a retry snapshot and return safe progress", async () => {
+  for (const input of [{ mode: "package", packageId: "saved", jobId: "" }, custom]) {
+    const api = fixture(); const result = await api.request("start", input);
+    assert.equal(result.statusCode, 202, result.body?.message); await api.finish();
+    assert.equal(api.calls.length, 2); assert.deepEqual(api.calls.map(call => call.token), ["first", "second"]);
+    assert.ok(!JSON.stringify(result.body).includes("private"));
+    assert.equal(api.read().humanizerPackageSnapshot.name, input.mode === "custom" ? "Custom profile" : "Community look");
+    assert.equal(api.read().humanizerJob.succeeded, 2);
+    if (input.mode === "custom") { assert.equal(api.calls[0].fields.name, "My community"); assert.equal(api.calls[0].fields.avatar, undefined); }
+    else assert.equal(api.calls[0].fields.avatar, "data:image/png;base64,c2FtcGxl");
+  }
+});
+
+test("concurrent or replayed public submissions start one job and stale requests cannot overwrite it", async () => {
+  const api = fixture(); const results = await Promise.all([api.request("start", custom), api.request("start", custom)]);
+  assert.deepEqual(results.map(result => result.statusCode).sort(), [202, 409]); await api.finish();
+  assert.equal((await api.request("start", custom)).statusCode, 409); assert.equal(api.calls.length, 2);
+});
+
+test("public retry uses the last custom snapshot and only resubmits failed profiles", async () => {
+  let retry = false;
+  const api = fixture({ outcome: token => ({ state: !retry && token === "second" ? "failed" : "success", changed: ["bio"], taskPending: false }) });
+  await api.request("start", custom); await api.finish();
+  const jobId = api.read().humanizerJobId; retry = true; api.calls.length = 0;
+  const result = await api.request("start", { retryFailed: true, jobId }); await api.finish();
+  assert.equal(result.statusCode, 202, result.body?.message);
+  assert.deepEqual(api.calls.map(call => call.token), ["second"]); assert.equal(api.read().humanizerJob.succeeded, 2);
+});
+
+test("public runs reject unsafe or ineligible requests before any external task, and hide service failures", async () => {
+  for (const patch of [{ status: "PROCESS" }, { status: "CANCELLED" }, { status: "HUMANIZING" }, { boostProvider: "dcord" },
+    { expiredAt: "2000-01-01T00:00:00Z" }, { humanizerStatus: "running" }, { humanizerError: "private uncertain error" },
+    { humanizerJob: { results: [{ state: "failed", transportUncertain: true }] } }, { humanizerJob: { results: [{ state: "pending", taskPending: true }] } }]) {
+    const api = fixture({ order: patch }); assert.equal((await api.request("start", custom)).statusCode, 409); assert.equal(api.calls.length, 0);
+  }
+  for (const input of [{ ...custom, tokens: ["private-token"] }, { mode: "custom", custom: { avatar: "https://example.com" } }, { mode: "package", packageId: "absent" }, { ...custom, packageId: "saved" }]) {
+    const api = fixture(); assert.ok([400, 404].includes((await api.request("start", input)).statusCode)); assert.equal(api.calls.length, 0);
+  }
+  assert.equal((await fixture({ reassigned: true }).request("start", custom)).statusCode, 409);
+  const keyFailure = await fixture({ keyFailure: true }).request("start", custom);
+  assert.equal(keyFailure.statusCode, 503); assert.ok(!JSON.stringify(keyFailure.body).includes("private"));
+  assert.equal(publicHumanizerState({ ...order(), humanizerStatus: "failed", humanizerError: "private" }).canStart, false);
+});
+
+test("the public status route always sanitizes boost orders, including active admin sessions", async () => {
+  const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const route = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(ast) === "app.get" && node.expression.arguments[0]?.text === "/api/public/orders/:uniqid/status").getText(ast);
+  for (const signedIn of [false, true]) {
+    let handler;
+    const scope = { app: { get: (_path, action) => { handler = action; } }, pool: { query: async () => ({ rows: [{ payload: order() }] }) },
+      summarizeBoostTokenStock: () => ({ oneMonth: 1, threeMonth: 1 }), loadBoostTokenStock: async () => ({}),
+      recoverStaleDcordBoostOrder: async value => value, hasActiveSession: async () => signedIn, sanitizePublicBoostOrder };
+    vm.runInNewContext(route, scope);
+    const res = { set() { return this; }, json(body) { this.body = body; return this; } };
+    await handler({ params: { uniqid: "example-order" } }, res, error => { throw error; });
+    assert.equal(res.body.boostProvider, undefined); assert.equal(res.body.dcordResults, undefined);
+    assert.ok(!JSON.stringify(res.body).includes("private")); assert.equal(res.body.humanizer.available, true);
+  }
+});
+
+test("production assignment guard rejects accounts transferred to another order or expired in Rotating stock", async () => {
+  const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const wiring = ast.statements.find(node => ts.isVariableStatement(node)
+    && node.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "publicBoostHumanizer")).getText(ast);
+  for (const rotating of [false, true]) {
+    const current = { ...order(), boostStockPool: rotating ? "rotating" : "regular" };
+    let rows = [{ token: "account", orderId: current.uniqid, status: "in_use", customerEndsAt: "2099-01-01T00:00:00Z" }];
+    const scope = { createPublicBoostHumanizer: options => options, pool: {}, salta7Humanizer: {}, loadDcordOrderTokens() {}, loadSalta7ApiKey() {}, runSalta7BoostHumanizer() {}, normalizeHumanizerEnabledFields() {}, humanizerJobs: new Map(),
+      loadUsedBoostTokenHistory: async () => rows, rotatingBoostStock: { list: async () => rows } };
+    vm.runInNewContext(wiring + ";this.guard = publicBoostHumanizer.verifyAssignments;", scope);
+    await scope.guard(current, ["account"]);
+    rows = [{ ...rows[0], orderId: "another-order" }];
+    await assert.rejects(scope.guard(current, ["account"]), error => error.statusCode === 409);
+    rows = [];
+    await assert.rejects(scope.guard(current, ["account"]), error => error.statusCode === 409);
+    if (rotating) {
+      rows = [{ token: "account", orderId: current.uniqid, status: "in_use", customerEndsAt: "2000-01-01T00:00:00Z" }];
+      await assert.rejects(scope.guard(current, ["account"]), error => error.statusCode === 409);
+    }
+  }
+});
+
+test("public pause/resume responses stay customer-safe while admin controls retain their account details", async () => {
+  const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  for (const [name, initialStatus] of [["pauseDcordBoostOrder", "PROCESS"], ["pauseDcordBoostOrder", "PAUSED"], ["resumeDcordBoostOrderHandler", "PAUSED"]]) {
+    const code = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(ast);
+    for (const publicRequest of [false, true]) {
+      const stored = { ...order(), status: initialStatus };
+      let revealed = 0;
+      const scope = { pool: { query: async () => ({ rows: [{ payload: stored }] }) }, sanitizePublicBoostOrder,
+        revealDcordOrderTokens: async value => { revealed++; return value; }, saveTrackedOrderPayload: async () => {},
+        dcordOrderPausedJobs: new Set(), dcordOrderRetryTimers: new Map(), dcordOrderProcessingJobs: new Set([stored.uniqid]),
+        isRunnableDcordResult: () => true, loadDcordOrderTokens: async () => ["private-token"], extractDiscordInviteCode: () => "invite",
+        dcordCircuitOpenUntil: 0 };
+      vm.runInNewContext(code + `;this.handler = ${name};`, scope);
+      const res = { set() { return this; }, json(body) { this.body = body; return this; } };
+      await scope.handler({ path: publicRequest ? "/api/public/orders/example/boost-pause" : "/api/dcord/boost-orders/example/pause", params: { uniqid: stored.uniqid } }, res, error => { throw error; });
+      assert.equal(revealed, publicRequest ? 0 : 1);
+      if (publicRequest) { assert.equal(res.body.dcordResults, undefined); assert.ok(!JSON.stringify(res.body).includes("private")); assert.equal(res.body.boostProvider, undefined); }
+    }
+  }
+});

@@ -34,7 +34,12 @@ Integration routes require Authorization: Bearer <generated API key>:
 - POST /api/integrations/eldorado/orders: { externalId, kind, invite, amount,
   settings }. kind is members or boosts. Members settings: service, categoryId,
   delay, speedProfile, joinMethod, durationMonths, reactionLimit. Boost settings:
-  duration, boostProvider, boostStockPool, removeTwoFactor. Boost concurrency
+  duration, boostProvider, boostStockPool, rotatingDurationDays, removeTwoFactor.
+  Rotating duration is an integer from 7 to 87 days (default 30 for legacy
+  requests); Regular orders keep their 1/3-month duration. The catalog advertises
+  `capabilities.rotatingDurationDays: true`; deploy this integration update with
+  the plcp-mng daily-duration controls. Saved Boost results include the pool and
+  Rotating day count. Boost concurrency
   comes from Settings → Connections → Boost concurrency (1–15, default 4),
   capped for small orders. Per-request concurrency is ignored; existing orders
   keep their saved limit.

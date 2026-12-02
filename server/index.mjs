@@ -14,6 +14,7 @@ import { registerEldoradoIntegrationSettings } from "./eldorado-integration-sett
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client } from "./salta7.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
+import { createPublicBoostHumanizer, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
 import { canRetrySalta7BoostResult } from "../shared/boost-token-retry.mjs";
 import { createRocketJoiner, createRocketService, registerRocketRoutes } from "./rocket.mjs";
 import { createRotatingTokenChecker } from "./rotating-token-check.mjs";
@@ -14640,13 +14641,7 @@ app.get("/api/public/orders/:uniqid/status", async (req, res, next) => {
     ) {
       trackedPayload = await recoverStaleDcordBoostOrder(trackedPayload);
       const canManageDcordTokens = await hasActiveSession(req);
-      if (canManageDcordTokens) {
-        const managedPayload = await revealDcordOrderTokens(trackedPayload);
-        return res.set("Cache-Control", "no-store").json({ ...managedPayload, liveBoostStock, canManageDcordTokens });
-      }
-
-      const { dcordResults, ...publicPayload } = trackedPayload;
-      return res.set("Cache-Control", "no-store").json({ ...publicPayload, liveBoostStock, canManageDcordTokens });
+      return res.set("Cache-Control", "no-store").json({ ...sanitizePublicBoostOrder(trackedPayload), liveBoostStock, canManageDcordTokens });
     }
 
     return res.status(404).set("Cache-Control", "no-store").json({ message: "Order could not be found." });
@@ -15303,6 +15298,7 @@ async function createBoostOrder(req, res, next) {
       isEldoradoSale: req.body?.isEldoradoSale !== false,
       humanizerPackageId: humanizerPackage?.id ?? null,
       humanizerPackageName: humanizerPackage?.name ?? null,
+      humanizerPackageSnapshot: boostProvider === "salta7" ? humanizerPackage : null,
       humanizerJobId: humanizerPackage ? crypto.randomUUID() : null,
       humanizerStartedAt: humanizerPackage ? new Date().toISOString() : null,
       humanizerStatus: humanizerPackage ? "queued" : null,
@@ -15405,6 +15401,22 @@ app.get("/api/dcord/boost-orders/:uniqid/status", requireSession, async (req, re
   }
 });
 
+const publicBoostHumanizer = createPublicBoostHumanizer({
+  pool, service: salta7Humanizer, loadTokens: loadDcordOrderTokens, loadKey: loadSalta7ApiKey,
+  run: runSalta7BoostHumanizer, enabledFields: normalizeHumanizerEnabledFields, jobs: humanizerJobs,
+  verifyAssignments: async (order, tokens) => {
+    const rows = order.boostStockPool === "rotating" ? await rotatingBoostStock.list({ includeTokens: true }) : await loadUsedBoostTokenHistory();
+    const valid = tokens.every(token => {
+      const row = rows.find(item => item.token === token);
+      return row?.orderId === order.uniqid && (order.boostStockPool !== "rotating"
+        || (row.status === "in_use" && Date.parse(row.customerEndsAt) > Date.now()));
+    });
+    if (!valid) throw Object.assign(new Error("These accounts are no longer available for this order. Please contact support."), { statusCode: 409, expose: true });
+  }
+});
+app.get("/api/public/orders/:uniqid/humanizer/packages", publicBoostHumanizer.catalog);
+app.post("/api/public/orders/:uniqid/humanizer", publicBoostHumanizer.start);
+
 app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req, res, next) => {
   try {
     const uniqid = String(req.params.uniqid ?? "").trim();
@@ -15441,7 +15453,7 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
       "SELECT id, name, payload, created_at, updated_at FROM humanizer_packages WHERE id = $1 LIMIT 1",
       [packageId]
     );
-    const humanizerPackage = packageResult.rows[0];
+    const humanizerPackage = retryFailed && order.humanizerPackageSnapshot ? order.humanizerPackageSnapshot : packageResult.rows[0];
     if (!humanizerPackage) return res.status(404).json({ message: "The selected Humanizer package could not be found." });
 
     const tokens = await loadDcordOrderTokens(uniqid);
@@ -15471,6 +15483,7 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
       ...order,
       humanizerPackageId: humanizerPackage.id,
       humanizerPackageName: humanizerPackage.name,
+      humanizerPackageSnapshot: useSalta7 ? humanizerPackage : null,
       humanizerStatus: "running",
       humanizerJobId: jobId,
       humanizerStartedAt: startedAt,
@@ -15482,7 +15495,7 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
       const claimed = await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW()
         WHERE uniqid = $1 AND COALESCE(payload->>'humanizerStatus', '') NOT IN ('running', 'queued')
           AND ($3::text IS NULL OR payload->>'humanizerJobId' = $3) RETURNING payload`,
-      [uniqid, JSON.stringify({ humanizerPackageId: humanizerPackage.id, humanizerPackageName: humanizerPackage.name, humanizerStatus: "running", humanizerJobId: jobId, humanizerStartedAt: startedAt, humanizerCompletedAt: null, humanizerError: null, humanizerJob: null }), expectedJobId]);
+      [uniqid, JSON.stringify({ humanizerPackageId: humanizerPackage.id, humanizerPackageName: humanizerPackage.name, humanizerPackageSnapshot: humanizerPackage, humanizerStatus: "running", humanizerJobId: jobId, humanizerStartedAt: startedAt, humanizerCompletedAt: null, humanizerError: null, humanizerJob: null }), expectedJobId]);
       if (!claimed.rows.length) return res.status(409).json({ message: "Humanizer is already running for this order." });
     } else await saveTrackedOrderPayload(runningOrder);
 
@@ -15593,7 +15606,7 @@ async function pauseDcordBoostOrder(req, res, next) {
       return res.status(409).json({ message: "This boost order has already finished." });
     }
     if (normalizedStatus === "PAUSED" || order.deliveryPaused === true || dcordOrderPausedJobs.has(uniqid)) {
-      return res.set("Cache-Control", "no-store").json(await revealDcordOrderTokens(order));
+      return res.set("Cache-Control", "no-store").json(req.path.startsWith("/api/public/") ? sanitizePublicBoostOrder(order) : await revealDcordOrderTokens(order));
     }
 
     dcordOrderPausedJobs.add(uniqid);
@@ -15610,7 +15623,7 @@ async function pauseDcordBoostOrder(req, res, next) {
       details: "Boost delivery is paused. No new tokens will be submitted until it is resumed."
     };
     await saveTrackedOrderPayload(pausedOrder);
-    res.set("Cache-Control", "no-store").json(await revealDcordOrderTokens(pausedOrder));
+    res.set("Cache-Control", "no-store").json(req.path.startsWith("/api/public/") ? sanitizePublicBoostOrder(pausedOrder) : await revealDcordOrderTokens(pausedOrder));
   } catch (error) {
     next(error);
   }
@@ -15663,7 +15676,7 @@ async function resumeDcordBoostOrderHandler(req, res, next) {
         console.error("Manual Dcord resume failed:", error instanceof Error ? error.message : error);
       });
     }
-    res.json(await revealDcordOrderTokens(resumedOrder));
+    res.json(req.path.startsWith("/api/public/") ? sanitizePublicBoostOrder(resumedOrder) : await revealDcordOrderTokens(resumedOrder));
   } catch (error) {
     next(error);
   }

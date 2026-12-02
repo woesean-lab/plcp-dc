@@ -198,6 +198,7 @@ export interface OrderTransferRecord {
 }
 
 export interface OrderStatusResponse {
+  humanizer?: import("./lib/public-humanizer").PublicHumanizerState;
   deliveryTransferStatuses?: string[];
   remainingTransfer?: OrderTransferRecord & { amount: number; serverName: string };
   transferredFrom?: OrderTransferRecord;

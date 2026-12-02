@@ -1,6 +1,7 @@
 import { blockedMemberStock, readBlockedStock } from "./eldorado-stock-failure.mjs";
 import { BOOST_SERVICES } from "../shared/boost-providers.mjs";
 import { getCommunitySpeedDescription } from "../shared/community-speed.mjs";
+import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays } from "../shared/rotating-duration.mjs";
 import crypto from "node:crypto";
 import { ensureEldoradoIntegrationSettings, readEldoradoIntegrationSettings, integrationKeyMatches } from "./eldorado-integration-settings.mjs";
 
@@ -13,7 +14,8 @@ export async function ensureEldoradoIntegrationStorage(pool) {
 export function buildEldoradoDeliveryMessage(order, publicBase) {
   const url = new URL(`/monitor/${encodeURIComponent(order.uniqid)}`, publicBase);
   url.searchParams.set("eldorado", "1");
-  if (order.provider === "dcord") return [`✅ Your ${order.amount} boosts (${order.duration} month${Number(order.duration) > 1 ? "s" : ""}) have been delivered.`, "", "📊 Order Monitor:", url.toString()].join("\n");
+  const boostPeriod = order.boostStockPool === "rotating" ? `${getRotatingDurationDays(order)} days` : `${order.duration} month${Number(order.duration) > 1 ? "s" : ""}`;
+  if (order.provider === "dcord") return [`✅ Your ${order.amount} boosts (${boostPeriod}) have been delivered.`, "", "📊 Order Monitor:", url.toString()].join("\n");
   const experimental = order.joinMethod === "experimental_join";
   const permission = experimental ? "Manage Server, Kick Members, and Create Invite." : "Create Invite.";
   const instructions = order.botInvite ? ["Please add the Members bot to your Discord server so we can begin delivery.", "", `🔑 Required bot permissions: ${permission}`, "", experimental ? "These permissions are mandatory for Experimental Join and must remain enabled until delivery is complete." : "The bot uses Create Invite for this order. You can remove the bot after delivery is complete.", "", "🤖 Add Bot:", order.botInvite, ""] : order.joinMethod === "directly" ? [] : ["✅ The Members bot has already been added to your Discord server.", "", `🔑 Required bot permissions: ${permission}`, "Please keep the bot in the server until delivery is complete.", ""];
@@ -47,9 +49,9 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     if (!order) return { ...base, status: "REVIEW", message: record.error || "Order creation is unconfirmed. Review this request before retrying; it will not be submitted twice.", deliveryMessage: "" };
     const matches = Number(order.amount) === record.amount && (record.kind === "boosts" ? order.provider === "dcord" : order.provider === "community");
     if (!matches) return { ...base, status: "REVIEW", message: "Stored order does not match the integration request.", deliveryMessage: "" };
-    return { ...base, status: String(order.status || "PROCESS"), deliveryMessage: publicBase ? buildEldoradoDeliveryMessage(order, publicBase) : "", serverId: order.serverId };
+    return { ...base, ...(record.kind === "boosts" ? { boostStockPool: order.boostStockPool || "regular", ...(order.boostStockPool === "rotating" ? { rotatingDurationDays: getRotatingDurationDays(order) } : {}) } : {}), status: String(order.status || "PROCESS"), deliveryMessage: publicBase ? buildEldoradoDeliveryMessage(order, publicBase) : "", serverId: order.serverId };
   };
-  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true, boostProviders: BOOST_SERVICES.map(service => service.id) }, boostProviders: BOOST_SERVICES.map(service => ({ ...service })), publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
+  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true, rotatingDurationDays: true, boostProviders: BOOST_SERVICES.map(service => service.id) }, boostProviders: BOOST_SERVICES.map(service => ({ ...service })), publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
   app.post(`${prefix}/validate`, authenticate, async (req, res, next) => {
     try { const validation = await validateInvite(req.body); res.json({ ok: true, ...(["closed", "unknown"].includes(validation?.screening) ? { screening: validation.screening } : {}) }); }
     catch (error) { if (error.code) return res.status(error.statusCode || 400).json({ code: error.code, message: error.message }); next(error); }
@@ -66,6 +68,10 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       const { externalId, kind, invite, amount, settings = {} } = req.body || {};
       if (!/^[a-z0-9-]{8,100}$/i.test(String(externalId)) || !["members", "boosts"].includes(kind) || !Number.isSafeInteger(amount) || amount < 1 || amount > 100000) return res.status(400).json({ message: "A valid external order, service and amount are required." });
       if (kind === "boosts" && settings.boostProvider !== undefined && !["salta7", "dcord"].includes(settings.boostProvider)) return res.status(400).json({ message: "Choose Dcord or Salta7." });
+      const rotating = kind === "boosts" && settings.boostStockPool === "rotating";
+      if (rotating && (Number(settings.duration) !== 1 || settings.boostProvider !== undefined && settings.boostProvider !== "salta7")) return res.status(400).json({ message: "Rotating stock requires Salta7 with a duration in days." });
+      const rotatingDurationDays = settings.rotatingDurationDays ?? ROTATING_DEFAULT_DAYS;
+      if (rotating && !isValidRotatingDurationDays(rotatingDurationDays)) return res.status(400).json({ message: `Rotating duration must be a whole number between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} days.` });
       let categoryAllocations;
       if (kind === "members" && settings.categoryAllocations !== undefined) {
         const rows = settings.categoryAllocations;
@@ -103,6 +109,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       } : {
         id: invite, amount, duration: settings.duration, boostProvider: settings.boostProvider,
         boostStockPool: settings.boostStockPool,
+        ...(rotating ? { rotatingDurationDays } : {}),
         removeTwoFactor: settings.removeTwoFactor, allowMembershipScreening: false, isEldoradoSale: true,
         autoReplace: settings.autoReplace,
       };

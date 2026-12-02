@@ -35,7 +35,7 @@ function fixture({ screening } = {}) {
     creates++; creationRequest = req;
     if (failCreate) return next(new Error("Provider disconnected"));
     if (shortage) return res.status(409).json(shortage);
-    const order = { uniqid: req.integrationOrderId, provider: req.body.service ? "community" : "dcord", amount: req.body.amount, categoryAllocations: req.body.categoryAllocations, duration: req.body.duration, added: 0, status: "PROCESS", secretToken: "never-expose", dcordResults: [{ token: "never-expose" }], serverId: "guild" };
+    const order = { uniqid: req.integrationOrderId, provider: req.body.service ? "community" : "dcord", amount: req.body.amount, categoryAllocations: req.body.categoryAllocations, duration: req.body.duration, boostStockPool: req.body.boostStockPool, rotatingDurationDays: req.body.rotatingDurationDays, added: 0, status: "PROCESS", secretToken: "never-expose", dcordResults: [{ token: "never-expose" }], serverId: "guild" };
     orders.set(order.uniqid, order); res.json({ uniqid: order.uniqid });
   };
   registerEldoradoIntegration(app, { pool, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async () => { if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); return { screening }; } });
@@ -196,4 +196,48 @@ test("legacy provider records stay reviewable without falling back or submitting
 test("unknown screening is reported honestly and the original Boost order is created once", async () => {
  const f=fixture({screening:"unknown"});const checked=await f.call("POST","/validate");assert.equal(checked.body.ok,true);assert.equal(checked.body.screening,"unknown");
  await f.call("POST","/orders");await f.call("POST","/orders");assert.equal(f.creates,1);assert.equal((await f.call("GET","/orders/:externalId")).body.status,"PROCESS");
+});
+
+
+test('Rotating duration capability, presets and custom days reach the persisted Boost order', async () => {
+  assert.equal((await fixture().call('GET', '/catalog')).body.capabilities.rotatingDurationDays, true);
+  for (const days of [7, 14, 30, 45, 87, undefined]) {
+    const f = fixture();
+    const request = { ...payload, settings: { duration: 1, boostProvider: 'salta7', boostStockPool: 'rotating', ...(days === undefined ? {} : { rotatingDurationDays: days }) } };
+    const first = await f.call('POST', '/orders', request);
+    assert.equal(first.statusCode, 200);
+    assert.equal(f.creationRequest.body.rotatingDurationDays, days ?? 30);
+    assert.equal(first.body.rotatingDurationDays, days ?? 30);
+    assert.match(first.body.deliveryMessage, new RegExp('\\(' + (days ?? 30) + ' days\\)'));
+    assert.equal((await f.call('GET', '/orders/:externalId')).body.rotatingDurationDays, days ?? 30);
+    await f.call('POST', '/orders', request);
+    assert.equal(f.creates, 1);
+    assert.equal((await f.call('POST', '/orders', { ...request, settings: { ...request.settings, rotatingDurationDays: days === 7 ? 14 : 7 } })).statusCode, 409);
+    assert.equal(f.creates, 1);
+  }
+});
+
+test('invalid Rotating days cannot reserve an integration claim or create an order', async () => {
+  for (const days of [6, 88, 7.5, '7', '', 0]) {
+    const f = fixture();
+    const result = await f.call('POST', '/orders', { ...payload, settings: { duration: 1, boostStockPool: 'rotating', rotatingDurationDays: days } });
+    assert.equal(result.statusCode, 400);
+    assert.equal(f.records.size, 0); assert.equal(f.creates, 0);
+  }
+});
+
+test('Regular Boosts ignore stale rotating days and retain monthly delivery text', async () => {
+  const f = fixture();
+  const result = await f.call('POST', '/orders', { ...payload, settings: { duration: 3, boostStockPool: 'regular', rotatingDurationDays: 7 } });
+  assert.equal(Object.hasOwn(f.creationRequest.body, 'rotatingDurationDays'), false);
+  assert.equal(Object.hasOwn(result.body, 'rotatingDurationDays'), false);
+  assert.match(result.body.deliveryMessage, /3 months/);
+});
+
+
+test('unsupported Rotating provider/month combinations are rejected before the durable claim', async () => {
+  for (const settings of [{duration:3,boostProvider:'salta7'}, {duration:1,boostProvider:'dcord'}]) {
+    const f=fixture(); const result=await f.call('POST','/orders',{...payload,settings:{...settings,boostStockPool:'rotating',rotatingDurationDays:7}});
+    assert.equal(result.statusCode,400);assert.equal(f.records.size,0);assert.equal(f.creates,0);
+  }
 });
