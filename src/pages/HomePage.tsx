@@ -3801,13 +3801,13 @@ export default function HomePage() {
                             </label>
                           );
                         })}
+                        {form.boostStockPool === "rotating" ? <div className="boost-rotating-duration-slot"><RotatingDurationField value={form.rotatingDurationDays} disabled={creating} onChange={rotatingDurationDays => {
+                          availabilityRequestRef.current += 1;
+                          setAvailability("");
+                          setAvailabilityMaximum(null);
+                          setForm(current => ({ ...current, rotatingDurationDays }));
+                        }} /></div> : null}
                       </div>
-                      {form.boostStockPool === "rotating" ? <RotatingDurationField value={form.rotatingDurationDays} disabled={creating} onChange={rotatingDurationDays => {
-                        availabilityRequestRef.current += 1;
-                        setAvailability("");
-                        setAvailabilityMaximum(null);
-                        setForm(current => ({ ...current, rotatingDurationDays }));
-                      }} /> : null}
                     </fieldset>
                   ) : null}
 

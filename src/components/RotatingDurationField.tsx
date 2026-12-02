@@ -9,24 +9,23 @@ export function RotatingDurationField({ value, onChange, disabled = false }: {
 }) {
   const id = useId();
   const valid = isValidRotatingDurationDays(Number(value));
-  return <div className="boost-order-panel mt-3">
-    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-      <div className="grid min-w-0 gap-2">
-        <label className="boost-order-label" htmlFor={id}>Rotating duration (days)</label>
-        <Input id={id} type="number" inputMode="numeric" min={ROTATING_MIN_DAYS} max={ROTATING_MAX_DAYS} step={1} required
+  return <div className="grid w-fit max-w-full gap-2">
+    <div className="flex items-center justify-between gap-4">
+      <label className="boost-order-label" htmlFor={id}>Duration (days)</label>
+      <span id={`${id}-note`} className="text-[10px] text-[var(--app-subtle)]">{ROTATING_MIN_DAYS}–{ROTATING_MAX_DAYS} days</span>
+    </div>
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="w-[72px] shrink-0">
+        <Input id={id} className="h-10" aria-label="Rotating duration (days)" type="number" inputMode="numeric" min={ROTATING_MIN_DAYS} max={ROTATING_MAX_DAYS} step={1} required
           value={value} disabled={disabled} aria-invalid={!valid} aria-describedby={`${id}-note`}
           onChange={event => onChange(event.target.value)} />
       </div>
-      <div className="flex min-w-0 flex-wrap items-end">
-        <div className="stock-duration-filter flex-wrap" role="group" aria-label="Rotating duration presets">
-          {[7, 14, 30].map(days => <button key={days} type="button" disabled={disabled}
-            className={`${Number(value) === days ? "is-active " : ""}disabled:pointer-events-none disabled:opacity-45`}
-            aria-pressed={Number(value) === days} onClick={() => onChange(String(days))}>{days} days</button>)}
-        </div>
+      <div className="stock-duration-filter" role="group" aria-label="Rotating duration presets">
+        {[7, 14, 30].map(days => <button key={days} type="button" disabled={disabled}
+          className={`${Number(value) === days ? "is-active " : ""}disabled:pointer-events-none disabled:opacity-45`}
+          aria-label={`${days} days`} aria-pressed={Number(value) === days} onClick={() => onChange(String(days))}>{days}</button>)}
       </div>
     </div>
-    <p id={`${id}-note`} className="service-selector-copy">{valid
-      ? `${ROTATING_MIN_DAYS}–${ROTATING_MAX_DAYS} whole days. Starts when boosts are delivered.`
-      : `Enter a whole number between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} days.`}</p>
+    {!valid ? <p role="alert" className="m-0 text-xs text-[var(--app-danger)]">Enter {ROTATING_MIN_DAYS}–{ROTATING_MAX_DAYS} whole days.</p> : null}
   </div>;
 }
