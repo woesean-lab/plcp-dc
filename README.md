@@ -160,8 +160,11 @@ basarisiz Humanizer hesaplarini yeniden dener. Basarili ve Partial satirlar koru
 calisan/belirsiz gorevler, degisen hesaplar ve eski ya da eszamanli retry istekleri reddedilir.
 
 Musteri Monitor ekraninda token satirlari korunur; token ve saglayici degerleri
-`***` ile maskelenir. **Humanize all** yalniz kayitli paket secimini acar. Her
-tokenin **Custom humanize** alani yalniz o hesabin display name, bio, pronouns,
+`***` ile maskelenir. **Humanize all**, **Choose pack / Custom all** secenekleri bulunan bir modal acar.
+Paketlerde resim, isim, bio ve diger desteklenen alanlarin adetleri gorunur;
+paket icerikleri public API ile paylasilmaz. **Custom all** girilen alanlari ve
+avatari siparisin tum hesaplarina uygular. Her
+tokenin **Custom humanize** modali yalniz o hesabin display name, bio, pronouns,
 HypeSquad ve avatarini degistirir. Avatar PNG/JPG/WEBP/GIF dosyasi olarak en fazla
 1 MB yuklenir; onizleme ve kaldirma vardir, uzak avatar URL/asset girisi kabul edilmez.
 Diger hesaplara gorev gonderilmez; Retry failed ve kesinti sonrasi devam ayni

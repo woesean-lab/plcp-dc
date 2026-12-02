@@ -90,8 +90,11 @@ export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey,
       if (!publicHumanizerState(order).available) fail("Profile customization is unavailable for this order.", 409);
       const rows = await pool.query("SELECT id, name, payload FROM humanizer_packages ORDER BY updated_at DESC, name ASC");
       const packages = rows.rows.flatMap(row => {
-        try { service.recipe(row); } catch { return []; }
-        return [{ id: row.id, name: row.name, fields: enabledFields(row.payload?.enabledFields, row.payload).filter(field => supported.has(field)) }];
+        let recipe;
+        try { recipe = service.recipe(row); } catch { return []; }
+        const fields = enabledFields(row.payload?.enabledFields, row.payload).filter(field => supported.has(field));
+        const counts = Object.fromEntries(fields.map(field => [field, recipe.values[field === "displayName" ? "name" : field]?.length ?? 0]));
+        return [{ id: row.id, name: row.name, fields, counts }];
       });
       res.set("Cache-Control", "no-store").json({ packages });
     } catch (error) { sendError(res, error); }
@@ -117,6 +120,9 @@ export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey,
       } else if (body.mode === "custom") {
         if (body.packageId !== undefined || !Number.isSafeInteger(body.tokenIndex) || body.tokenIndex < 0) fail("Choose one account to customize.");
         packageRow = customHumanizerPackage(body.custom);
+      } else if (body.mode === "custom-all") {
+        if (body.packageId !== undefined || body.tokenIndex !== undefined) fail("Custom all applies to every assigned account.");
+        packageRow = { ...customHumanizerPackage(body.custom), name: "Custom all" };
       } else if (body.mode === "package") {
         if (body.custom !== undefined || body.tokenIndex !== undefined || typeof body.packageId !== "string" || !body.packageId.trim() || body.packageId.length > 160) fail("Choose a valid profile package for Humanize all.");
         packageRow = (await pool.query("SELECT id, name, payload FROM humanizer_packages WHERE id = $1 LIMIT 1", [body.packageId])).rows[0];

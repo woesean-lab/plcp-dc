@@ -1,16 +1,17 @@
-.monitor-humanizer { min-width: 0; }
+.confirm-modal.monitor-humanizer-dialog { position: fixed; inset: 0; margin: auto; width: min(1000px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); overflow-y: auto; padding: 0; color: var(--app-text); }
+.monitor-humanizer-dialog::backdrop { background: var(--app-overlay-bg); backdrop-filter: blur(8px); }
+.monitor-humanizer { min-width: 0; padding: 19px; }
+.monitor-humanizer .monitor-humanizer-heading h2 { margin: 4px 0 0; font-size: 15px; }
 .monitor-token-statuses { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; min-width: 0; }
 .monitor-humanizer-tokens .monitor-token-heading { flex-wrap: wrap; gap: 12px; }
-.monitor-humanizer-drawer { margin: 12px 0; min-width: 0; }
-.monitor-humanizer-tokens .monitor-humanizer { overflow: visible; }
-.monitor-humanizer-tokens[data-custom-open="true"] .public-token-results-list { max-height: none; overflow: visible; }
 .monitor-token-custom-control { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--app-accent-bright); font-size: 11px; }
 .monitor-token-custom-control[data-disabled="true"] { cursor: not-allowed; color: var(--app-muted); }
 .monitor-humanizer-heading, .monitor-humanizer-progress-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.monitor-humanizer-heading-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .monitor-humanizer-intro { margin: 10px 0 24px; color: var(--app-text-secondary); font-size: 13px; }
 .monitor-humanizer-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr); gap: 24px; align-items: start; }
 .monitor-humanizer-editor { display: grid; min-width: 0; gap: 20px; }
-.monitor-humanizer .monitor-humanizer-modes { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+.monitor-humanizer .monitor-humanizer-modes { display: grid; grid-template-columns: 1fr 1fr; width: 100%; margin-bottom: 20px; }
 .monitor-humanizer-modes button { display: flex; align-items: center; justify-content: center; gap: 7px; white-space: normal; }
 .monitor-humanizer-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .monitor-humanizer-fields .boost-order-field { grid-template-rows: auto auto; }
@@ -37,7 +38,8 @@
 .monitor-humanizer-included span { display: flex; align-items: center; gap: 5px; color: var(--app-text-secondary); font-size: 11px; }
 .monitor-humanizer-included svg { color: var(--app-success); }
 .monitor-humanizer-hint { margin: 0; color: var(--app-muted); font-size: 11px; line-height: 1.6; }
-.monitor-humanizer-progress { display: grid; gap: 12px; margin-top: 24px; padding: 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface-soft); }
+.monitor-humanizer-progress { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 24px; padding: 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface-soft); }
+.monitor-humanizer-progress > .monitor-live-progress-track { grid-column: 1 / -1; width: 100%; min-width: 0; margin-top: 0; }
 .monitor-humanizer-progress-heading strong { color: var(--app-text); font-size: 12px; }
 .monitor-humanizer-progress-heading > span { color: var(--app-text-secondary); font-size: 11px; }
 .monitor-humanizer-result-counts { display: flex; flex-wrap: wrap; gap: 16px; color: var(--app-text-secondary); font-size: 11px; }

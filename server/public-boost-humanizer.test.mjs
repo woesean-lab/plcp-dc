@@ -133,9 +133,53 @@ test("single-account customization checks ownership of the selected account only
 test("order-scoped package catalog returns names and supported fields, never payloads or avatar assets", async () => {
   const api = fixture({ packages: [savedPackage, { id: "unsupported", payload: { enabledFields: ["username"] } }] });
   const result = await api.request("catalog");
-  assert.deepEqual(result.body.packages, [{ id: "saved", name: "Community look", fields: ["displayName", "bio", "avatar"] }]);
+  assert.deepEqual(result.body.packages, [{ id: "saved", name: "Community look", fields: ["displayName", "bio", "avatar"], counts: { displayName: 1, bio: 1, avatar: 1 } }]);
   assert.ok(!JSON.stringify(result.body).includes("private"));
   assert.equal((await fixture({ missing: true }).request("catalog")).statusCode, 404);
+});
+
+test("package counts describe supported entries without exposing names, bios or image assets", async () => {
+  const api = fixture({ packages: [{ id: "variety", name: "Variety", payload: { enabledFields: ["displayName", "bio", "pronouns", "avatar", "hypesquad", "username"],
+    displayNames: ["private-name-one", "private-name-two"], bios: ["private-bio"], pronouns: ["private-pronoun"],
+    avatars: [{ id: "private-one" }, { id: "private-two" }, { id: "private-three" }], hypesquad: "random", usernames: ["private-username"] } }] });
+  const result = await api.request("catalog");
+  assert.deepEqual(result.body.packages[0].counts, { displayName: 2, bio: 1, pronouns: 1, avatar: 3, hypesquad: 1 });
+  assert.ok(!JSON.stringify(result.body).includes("private"));
+  assert.ok(!JSON.stringify(result.body).includes("username"));
+});
+
+test("Custom all applies validated fields to every owned account and retries only failed accounts", async () => {
+  let retry = false;
+  const checked = [];
+  const api = fixture({ verifyAssignments: async (_order, tokens) => checked.push([...tokens]),
+    outcome: token => ({ state: token === "second" && !retry ? "failed" : "success", changed: ["name", "avatar"], taskPending: false }) });
+  const input = { mode: "custom-all", custom: { displayName: "Everyone", avatar }, jobId: "" };
+  assert.equal((await api.request("start", input)).statusCode, 202); await api.finish();
+  assert.deepEqual(checked[0], ["first", "second"]);
+  assert.deepEqual(api.calls.map(call => call.token), ["first", "second"]);
+  for (const call of api.calls) { assert.equal(call.fields.name, "Everyone"); assert.equal(call.fields.avatar, avatar); }
+  assert.equal(api.read().humanizerPackageSnapshot.name, "Custom all");
+  const original = structuredClone(api.read().humanizerJob.results[0]);
+  const publicOrder = sanitizePublicBoostOrder(api.read());
+  assert.equal(publicOrder.humanizer.job.tokenIndex, null); assert.equal(publicOrder.humanizer.job.total, 2);
+  assert.ok(!JSON.stringify(publicOrder).includes("base64"));
+  assert.equal((await api.request("start", input)).statusCode, 409);
+  retry = true; api.calls.length = 0;
+  assert.equal((await api.request("start", { retryFailed: true, jobId: api.read().humanizerJobId })).statusCode, 202); await api.finish();
+  assert.deepEqual(checked[1], ["second"]);
+  assert.deepEqual(api.calls.map(call => call.token), ["second"]);
+  assert.deepEqual(api.read().humanizerJob.results[0], original);
+});
+
+test("Custom all rejects mixed scopes, unsafe uploads and lost ownership before submission", async () => {
+  for (const input of [{ mode: "custom-all", custom: { displayName: "Name" }, tokenIndex: 0 },
+    { mode: "custom-all", custom: { displayName: "Name" }, packageId: "saved" }, { mode: "custom-all", custom: {} },
+    { mode: "custom-all", custom: { avatar: "https://example.com/image.png" } }]) {
+    const api = fixture(); assert.equal((await api.request("start", input)).statusCode, 400); assert.equal(api.calls.length, 0);
+  }
+  const api = fixture({ reassigned: true });
+  assert.equal((await api.request("start", { mode: "custom-all", custom: { displayName: "Name" } })).statusCode, 409);
+  assert.equal(api.calls.length, 0);
 });
 
 test("public package and custom runs use server-owned accounts, preserve a retry snapshot and return safe progress", async () => {

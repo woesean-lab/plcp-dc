@@ -110,7 +110,7 @@ export function FilterDropdown({
         <span>{selected?.label ?? value}</span>
         <ChevronDown className="h-4 w-4" aria-hidden="true" />
       </button>
-      {portal && typeof document !== "undefined" ? createPortal(menu, document.body) : menu}
+      {portal && typeof document !== "undefined" ? createPortal(menu, triggerRef.current?.closest("dialog") ?? document.body) : menu}
     </div>
   );
 }
