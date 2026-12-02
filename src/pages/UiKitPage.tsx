@@ -156,23 +156,24 @@ function MemberDeliveryExample() {
 }
 
 function BoostReplacementExample() {
-  const [phase, setPhase] = useState<"failed" | "replacing" | "completed">("failed");
+  const [phase, setPhase] = useState<"failed" | "replacing" | "retrying" | "completed">("failed");
   const [revision, setRevision] = useState(0);
   const replacing = phase === "replacing";
+  const retrying = phase === "retrying";
   const completed = phase === "completed";
   return <div className="ui-ref-stack">
     <div className="ui-ref-row">
       <Button type="button" size="sm" variant="secondary" disabled={phase !== "failed"} onClick={() => { setRevision(value => value + 1); setPhase("replacing"); }}>Preview replacement</Button>
-      <Button type="button" size="sm" variant="secondary" disabled={!replacing} onClick={() => setPhase("completed")}>Complete replacement</Button>
-      <Button type="button" size="sm" variant="ghost" onClick={() => setPhase("failed")}>Reset</Button>
+      <Button type="button" size="sm" variant="secondary" disabled={!replacing && !retrying} onClick={() => setPhase("completed")}>{retrying ? "Complete retry" : "Complete replacement"}</Button>
+      <Button type="button" size="sm" variant="ghost" onClick={() => { setPhase("failed"); setRevision(0); }}>Reset</Button>
     </div>
-    <BoostTokenResultRow replacementKey={phase === "failed" ? "" : String(revision)} state={completed ? "success" : replacing ? "pending" : "error"}>
+    <BoostTokenResultRow replacementKey={revision ? String(revision) : ""} state={completed ? "success" : replacing || retrying ? "pending" : "error"}>
       <span className="public-token-result-index">01</span>
-      <span className="public-token-result-main"><strong>{phase === "failed" ? "Previous sample account" : "Replacement sample account"}</strong><small>{completed ? "Boosts delivered." : replacing ? "Replacement account is being processed." : "Account could not deliver boosts."}</small></span>
+      <span className="public-token-result-main"><strong>{revision ? "Replacement sample account" : "Previous sample account"}</strong><small>{completed ? "Boosts delivered." : retrying ? "Retrying the same Salta7 account." : replacing ? "Replacement account is being processed." : "Account could not deliver boosts."}</small></span>
       <span className="public-token-result-flow boost-status-flow">
-        <span />
+        <span className="public-token-result-action"><Button type="button" variant="ghost" size="xs" className="public-token-replace-button" disabled={phase !== "failed"} onClick={() => { setRevision(value => value + 1); setPhase("replacing"); }}>Replace</Button><Button type="button" variant="ghost" size="xs" className="public-token-replace-button public-token-retry-button" disabled={phase !== "failed"} onClick={() => setPhase("retrying")}>{retrying ? "Retrying..." : "Retry"}</Button></span>
         <StatusField label="Join" state={phase === "failed" ? "failed" : completed ? "joined" : "joining"} value={phase === "failed" ? "Failed" : completed ? "Joined" : "Joining"} icon={<Users aria-hidden="true" />} />
-        <StatusField label="Boost" state={completed ? "boosted" : replacing ? "replacing" : "failed"} value={completed ? "Boosted" : replacing ? "Replacing" : "Failed"} icon={replacing ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Gem aria-hidden="true" />} />
+        <StatusField label="Boost" state={completed ? "boosted" : retrying ? "running" : replacing ? "replacing" : "failed"} value={completed ? "Boosted" : retrying ? "Retrying" : replacing ? "Replacing" : "Failed"} icon={replacing || retrying ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Gem aria-hidden="true" />} />
         <span className="public-token-result-slots">{completed ? "+2" : "-"}</span>
       </span>
     </BoostTokenResultRow>
@@ -611,7 +612,7 @@ export default function UiKitPage() {
 
         {visible("badges") ? <Section id="badges">
           <Example title="Assigned order bot" source="src/components/OrderBotField.tsx · OrderPage.tsx · PublicOrderPage.tsx" code={'<OrderBotField order={order} />\n// Use the same labelled field and outline SVG fruit icon in admin and public Monitor.\n// Directly and orders without a bot assignment omit this field.'}><OrderBotFieldExample /></Example>
-          <Example title="Boost token replacement" source="src/components/BoostTokenResultRow.tsx" code={'<BoostTokenResultRow replacementKey={replacedAt} state={state}>{row}</BoostTokenResultRow>\n// Only a newly assigned replacement animates; polling does not replay it.\n// Failed results stay visible when no replacement was allocated.'}><BoostReplacementExample /></Example>
+          <Example title="Boost token replacement" source="src/components/BoostTokenResultRow.tsx" code={'<BoostTokenResultRow replacementKey={replacedAt} state={state}>{row}</BoostTokenResultRow>\n// Only a newly assigned replacement animates; polling does not replay it.\n// Failed results stay visible when no replacement was allocated.\n// Salta7 Retry reuses the same account; Replace assigns another.'}><BoostReplacementExample /></Example>
           <Example title="Shared status geometry" source="src/components/ui/badge.tsx · src/components/ui/badge.css" code={'import { Badge } from "@/components/ui/badge";\n\n<Badge variant="success"><CheckCircle2 className="h-3 w-3" />Active</Badge>\n<Badge variant="destructive">Inactive</Badge>\n<Badge variant="default">In progress</Badge>\n<Badge variant="secondary">Waiting</Badge>\n<Badge variant="outline">Available</Badge>'}>
             <div className="ui-ref-row"><Badge variant="success"><CheckCircle2 className="h-3 w-3" />Active</Badge><Badge variant="destructive">Inactive</Badge><Badge>In progress</Badge><Badge variant="secondary">Waiting</Badge><Badge variant="outline">Available</Badge></div>
           </Example>

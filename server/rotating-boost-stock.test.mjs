@@ -486,6 +486,37 @@ test("bulk polling can finish after selected accounts are removed without restor
   await service.startMany(rows.map(row => row.id)); await service.refresh(); assert.deepEqual(await f.stock.list(), []);
 });
 
+test("failed delivery retries reuse the original Rotating reservation and start support on success", async t => {
+  let clock = Date.now(); t.mock.method(Date, "now", () => clock);
+  const f = fixture(); await f.seed(["same-account"], later(90));
+  const order = { uniqid: "retry-order", rotatingDurationDays: 14, dcordResults: [{ status: "error", boostCount: 0 }] };
+  await f.stock.reserveForDelivery(1, order);
+  await f.stock.sync(order);
+  const before = f.read()[0];
+  assert.equal(before.status, "review");
+  clock += day;
+  await f.stock.retryFailed(order, "same-account", 0);
+  const retried = f.read()[0];
+  assert.equal(retried.status, "reserved");
+  for (const key of ["id", "token", "orderId", "orderIndex", "expiresAt", "subscriptionStartedAt", "reservedAt", "rotatingDurationDays"]) assert.equal(retried[key], before[key]);
+  assert.equal(await f.stock.canSubmit(order.uniqid, "same-account"), true);
+  await f.stock.sync({ ...order, dcordResults: [{ boosted: true, boostCount: 2, deliveredAt: new Date(clock).toISOString() }] });
+  assert.equal(Date.parse(f.read()[0].customerEndsAt), clock + 14 * day);
+  assert.equal(f.read()[0].expiresAt, before.expiresAt);
+  await assert.rejects(f.stock.retryFailed(order, "same-account", 0), /no longer assigned/);
+});
+
+test("Rotating retry rejects a different account, changed slot and insufficient remaining subscription", async () => {
+  const f = fixture(); await f.seed(["same-account"], later(90));
+  const order = { uniqid: "retry-order", rotatingDurationDays: 14, dcordResults: [{ status: "error", boostCount: 0 }] };
+  await f.stock.reserveForDelivery(1, order); await f.stock.sync(order);
+  await assert.rejects(f.stock.retryFailed(order, "other-account", 0), /no longer assigned/);
+  await assert.rejects(f.stock.retryFailed(order, "same-account", 1), /no longer assigned/);
+  const rows = f.read(); rows[0].expiresAt = later(5); f.write(rows);
+  await assert.rejects(f.stock.retryFailed(order, "same-account", 0), /insufficient subscription/);
+  assert.equal(f.read()[0].status, "review");
+});
+
 test("chosen day periods survive reservation, delivery, restart and automatic reuse without resetting the subscription", async t => {
   let clock = Date.now(); t.mock.method(Date, "now", () => clock);
   for (const days of [7, 14, 30, 45, 87]) {

@@ -13,6 +13,7 @@ import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceR
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client } from "./salta7.mjs";
+import { canRetrySalta7BoostResult } from "../shared/boost-token-retry.mjs";
 import { createRocketJoiner, createRocketService, registerRocketRoutes } from "./rocket.mjs";
 import { createRotatingTokenChecker } from "./rotating-token-check.mjs";
 import { diagnoseGuildJoinFailure, discordFailureDetails } from "./discord-join-diagnostics.mjs";
@@ -15634,6 +15635,51 @@ app.post("/api/dcord/boost-orders/:uniqid/cancel", requireSession, async (req, r
   } catch (error) {
     next(error);
   }
+});
+
+async function retrySalta7BoostTokenHandler(req, res, next) {
+  try {
+    const uniqid = String(req.params.uniqid ?? "").trim();
+    const resultIndex = req.body?.resultIndex;
+    if (!uniqid || uniqid.length > 160 || !Number.isSafeInteger(resultIndex) || resultIndex < 0) {
+      return res.status(400).json({ message: "A valid order ID and token row are required." });
+    }
+    const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [uniqid]);
+    const order = tracked.rows[0]?.payload;
+    if (!order || (order.provider !== "dcord" && order.service !== "DCORD-BOOSTS")) return res.status(404).json({ message: "Boost order could not be found." });
+    if (order.boostProvider !== "salta7") return res.status(400).json({ message: "Retry is available for Salta7 orders only." });
+    if (String(order.status).toUpperCase() === "CANCELLED") return res.status(409).json({ message: "Cancelled order accounts cannot be retried." });
+    if (String(order.status).toUpperCase() === "PROCESS" || order.deliveryPaused || dcordOrderPausedJobs.has(uniqid) || dcordOrderProcessingJobs.has(uniqid) || dcordRejoinJobs.has(uniqid) || order.dcordRejoinJob?.status === "running") {
+      return res.status(409).json({ message: "Wait until delivery finishes, or resume a paused order, before retrying an account." });
+    }
+    const results = Array.isArray(order.dcordResults) ? [...order.dcordResults] : [];
+    const previous = results[resultIndex];
+    if (!previous) return res.status(404).json({ message: "Token result could not be found." });
+    if (!canRetrySalta7BoostResult(previous) || getDcordResultBoostCount(previous) > 0 || results.some(item => item?.taskPending || isRunnableDcordResult(item) || isUncertainDcordTransportResult(item))) {
+      return res.status(409).json({ message: "Only confirmed failed accounts with zero delivered boosts can be retried. Verify any pending task first." });
+    }
+    const invite = extractDiscordInviteCode(order.serverInvite);
+    if (!invite) return res.status(400).json({ message: "Server invite is missing from this order." });
+    const tokens = await loadDcordOrderTokens(uniqid);
+    const token = tokens[resultIndex];
+    if (!token || tokens.length !== results.length) return res.status(409).json({ message: "The saved account assignment could not be verified." });
+    await loadSalta7ApiKey();
+    if (order.boostStockPool === "rotating") await rotatingBoostStock.retryFailed(order, token, resultIndex);
+    const queued = { ...previous, ...createQueuedDcordResult(token), retrying: true, retryCount: (Number(previous.retryCount) || 0) + 1, retriedAt: new Date().toISOString() };
+    for (const key of ["dcordTaskId", "dcordTaskStatus", "taskPending", "transportUncertain", "providerBlocked", "serverBlocked", "deliveredAt", "dcordAcceptedMs", "dcordElapsedMs", "totalMs"]) delete queued[key];
+    results[resultIndex] = queued;
+    const nextOrder = { ...order, status: "PROCESS", providerStatus: "checking", dcordRetryCount: 0, nextRetryAt: null, details: "Retrying the selected Salta7 account.", dcordResults: results };
+    await saveTrackedOrderPayload(nextOrder);
+    void processDcordBoostOrder(nextOrder, tokens, invite).catch(error => {
+      console.error("Salta7 retry failed:", error instanceof Error ? error.message : error);
+    });
+    res.set("Cache-Control", "no-store").json(await revealDcordOrderTokens(nextOrder));
+  } catch (error) { next(error); }
+}
+app.post("/api/dcord/boost-orders/:uniqid/retry-token", requireSession, async (req, res, next) => {
+  try {
+    await withOrderReplacementLock(pool, String(req.params.uniqid ?? ""), () => retrySalta7BoostTokenHandler(req, res, next));
+  } catch (error) { next(error); }
 });
 
 async function replaceDcordBoostTokenHandler(req, res, next, { automatic = false, deferDelivery = false } = {}) {

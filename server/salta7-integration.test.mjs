@@ -109,6 +109,23 @@ function worker(result) {
 }
 const base={uniqid:"boost",boostProvider:"salta7",provider:"dcord",amount:2,useProxy:true,concurrency:1};
 
+test("manual Salta7 retry submits only the requeued account as a fresh task", async () => {
+  const api = worker({ success: true, status: "joined + boosted", boosted: true, boostCount: 2 });
+  await api.run({ ...base, amount: 6, dcordResults: [
+    { token: "done", status: "joined + boosted", boosted: true, boostCount: 2 },
+    { token: "retry", status: "queued", joinStatus: "waiting", boostStatus: "waiting", usedTokenId: "same-usage", retryCount: 1, retrying: true },
+    { token: "other-failure", status: "error", joinStatus: "failed", boostStatus: "failed", dcordTaskId: "old-failed-job", boostCount: 0 }
+  ] }, ["done", "retry", "other-failure"], "invite");
+  assert.equal(api.submissions.length, 1);
+  assert.equal(api.submissions[0].token, "retry");
+  assert.equal(api.submissions[0].options.existingTaskId, undefined);
+  const final = api.saved.at(-1);
+  assert.equal(final.added, 4);
+  assert.equal(final.dcordResults[1].usedTokenId, "same-usage");
+  assert.equal(final.dcordResults[1].boostCount, 2);
+  assert.equal(final.dcordResults[2].status, "error");
+});
+
 test("Boost runtime retains saved limits up to 15 and still defaults to 4", () => {
   const scope = { defaultDcordBoostConcurrency: BOOST_CONCURRENCY_DEFAULT, BOOST_CONCURRENCY_MAX };
   vm.runInNewContext(fn("normalizeDcordBoostConcurrency") + ";this.normalize=normalizeDcordBoostConcurrency;", scope);

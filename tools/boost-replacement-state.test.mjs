@@ -10,6 +10,16 @@ const scope = { exports: {}, Date };
 vm.runInNewContext(code, scope);
 const { mergeOrderStatus } = scope.exports;
 const order = row => ({ uniqid: "boost-order", provider: "dcord", status: "PROCESS", dcordResults: [row] });
+
+test("retry starts the same account cleanly and stale attempts cannot restore its old failure", () => {
+  const previous = { token: "same-account", usedTokenId: "same-usage", status: "error", boostMessage: "Salta7: solver down.", dcordTaskId: "old-task", totalMs: 1000 };
+  const retry = { token: "same-account", usedTokenId: "same-usage", status: "queued", boostStatus: "waiting", retryCount: 1, retriedAt: "2026-12-02T12:00:00Z" };
+  assert.equal(mergeOrderStatus(order(previous), order(retry)).dcordResults[0], retry);
+  assert.equal(mergeOrderStatus(order(retry), order(previous)).dcordResults[0], retry);
+  assert.equal(mergeOrderStatus(order(previous), order(retry)).dcordResults[0].dcordTaskId, undefined);
+  const completed = { ...retry, status: "joined + boosted", boosted: true, boostCount: 2 };
+  assert.equal(mergeOrderStatus(order(retry), order(completed)).dcordResults[0].boosted, true);
+});
 const failed = { token: "old-account", usedTokenId: "old-usage", status: "error", joinStatus: "failed", boostStatus: "failed", boostMessage: "Previous failure", dcordTaskId: "old-task", totalMs: 1234 };
 const replacement = { token: "new-account", replacedAt: "2026-11-30T12:00:00Z", status: "queued", joinStatus: "waiting", boostStatus: "waiting", boostMessage: "Waiting for worker." };
 

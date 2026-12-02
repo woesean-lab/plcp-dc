@@ -72,6 +72,10 @@ function mergeTokenResult(current: unknown, incoming: unknown) {
     return incomingReplacement > currentReplacement ? incoming : current;
   }
 
+  const currentRetry = Number(current.retryCount) || 0;
+  const incomingRetry = Number(incoming.retryCount) || 0;
+  if (currentRetry !== incomingRetry) return incomingRetry > currentRetry ? incoming : current;
+
   const currentIdentity = getTokenIdentity(current);
   const incomingIdentity = getTokenIdentity(incoming);
   if (currentIdentity && incomingIdentity && currentIdentity !== incomingIdentity) {

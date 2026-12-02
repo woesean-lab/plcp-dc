@@ -216,6 +216,16 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
       }
       return true;
     }),
+    retryFailed: (order, token, orderIndex) => mutate((rows) => {
+      const row = rows.find(item => item.orderId === order.uniqid && item.orderIndex === orderIndex && item.fingerprint === fingerprint(token));
+      if (!row || !["reserved", "review"].includes(row.status) || row.startedAt || row.customerEndsAt) {
+        fail("This Rotating account is no longer assigned to this failed delivery.");
+      }
+      if (!(Date.parse(row.expiresAt) >= Date.now() + getRotatingDurationDays(row) * ROTATING_DAY_MS)) {
+        fail("This Rotating account has insufficient subscription time for another delivery attempt.");
+      }
+      row.status = "reserved";
+    }),
     release: (orderId, tokens) => mutate((rows) => {
       const ids = new Set(tokens.map(fingerprint));
       let count = 0;

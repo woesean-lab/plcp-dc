@@ -1,5 +1,6 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
+import { canRetrySalta7BoostResult } from "../../shared/boost-token-retry.mjs";
 import { communityInviteRestrictionSummary } from "../../shared/community-invite-restriction.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedDescription } from "../../shared/community-speed.mjs";
 import { PaginatedList } from "../components/ListPagination";
@@ -14,7 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Activity, Bot, CalendarPlus, Check, CircleHelp, Copy, ExternalLink, FileJson, Hash, LogIn, LogOut, MessageSquareText, Pause, Play, RefreshCw, Rocket, RotateCcw, Server, ShieldCheck, Sparkles, Timer, TriangleAlert, X, Zap } from "lucide-react";
 import toast from "react-hot-toast";
 import { extractBotInvite, extractBotInviteFromError, getPlainDetails } from "../lib/bot-invite";
-import { cancelCommunityOrder, cancelDcordBoostOrder, checkCommunityOrderMembers, extendCommunityOrderSupport, getCommunityOrderMemberCheckProgress, getOrderStatus, leaveAllCommunityOrderMembers, pauseCommunityOrder, pauseDcordBoostOrder, rejoinDcordBoostOrder, replaceAllCommunityMembers, replaceDcordBoostToken, restartCommunityOrder, retryFailedCommunityMembers, resumeCommunityOrder, resumeDcordBoostOrder, updateOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
+import { cancelCommunityOrder, cancelDcordBoostOrder, checkCommunityOrderMembers, extendCommunityOrderSupport, getCommunityOrderMemberCheckProgress, getOrderStatus, leaveAllCommunityOrderMembers, pauseCommunityOrder, pauseDcordBoostOrder, rejoinDcordBoostOrder, replaceAllCommunityMembers, replaceDcordBoostToken, retryDcordBoostToken, restartCommunityOrder, retryFailedCommunityMembers, resumeCommunityOrder, resumeDcordBoostOrder, updateOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
 import { getOrderSupportExpiration, mergeOrderStatus } from "../lib/order-status";
 import { getCommunityResultAllocation } from "../../shared/community-order-allocations.mjs";
 import { getCommunityRemainingAmount, isCommunityDeliverySettled } from "../../shared/community-delivery-state.mjs";
@@ -48,6 +49,8 @@ type DcordTokenResult = {
   proxy: string;
   timing: string;
   replaceable: boolean;
+  retryable: boolean;
+  retrying: boolean;
   successful: boolean;
   replacementKey: string;
   replacing: boolean;
@@ -179,8 +182,10 @@ function getDcordTokenResults(source: OrderStatusResponse | null): DcordTokenRes
       const replaceable = boostCount <= 0;
 
       const replacementKey = typeof row.replacedAt === "string" ? row.replacedAt : "";
-      const replacing = Boolean(replacementKey) && state === "pending";
-      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, replaceable, successful, state, replacementKey, replacing };
+      const retrying = row.retrying === true && state === "pending";
+      const replacing = Boolean(replacementKey) && state === "pending" && !retrying;
+      const retryable = source?.boostProvider === "salta7" && canRetrySalta7BoostResult(row);
+      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, replaceable, retryable, retrying, successful, state, replacementKey, replacing };
     })
     .filter((item): item is DcordTokenResult => Boolean(item));
 }
@@ -400,6 +405,8 @@ export default function OrderPage() {
   const [communityExtensionMonths, setCommunityExtensionMonths] = useState(1);
   const [extendingCommunityOrder, setExtendingCommunityOrder] = useState(false);
   const [replacingTokenIndex, setReplacingTokenIndex] = useState<number | null>(null);
+  const [retryingTokenIndex, setRetryingTokenIndex] = useState<number | null>(null);
+  const boostTokenActionPending = useRef(false);
   const [dcordReplaceQueue, setDcordReplaceQueue] = useState<number[]>([]);
   const [replacingAllCommunityMembers, setReplacingAllCommunityMembers] = useState(false);
   const [retryingFailedCommunityMembers, setRetryingFailedCommunityMembers] = useState(false);
@@ -950,6 +957,7 @@ export default function OrderPage() {
   }
 
   async function handleReplaceDcordToken(resultIndex: number) {
+    if (boostTokenActionPending.current || retryingTokenIndex !== null) return;
     const target = String(result?.uniqid ?? uniqid).trim();
     if (!target) {
       toast.error("Order ID is required.");
@@ -957,6 +965,7 @@ export default function OrderPage() {
     }
 
     try {
+      boostTokenActionPending.current = true;
       setReplacingTokenIndex(resultIndex);
       const payload = await replaceDcordBoostToken(target, resultIndex);
       setResult((current) => mergeOrderStatus(current, payload.order));
@@ -964,13 +973,31 @@ export default function OrderPage() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Token could not be replaced.");
     } finally {
+      boostTokenActionPending.current = false;
       setReplacingTokenIndex(null);
+    }
+  }
+
+  async function handleRetryDcordToken(resultIndex: number) {
+    const target = String(result?.uniqid ?? uniqid).trim();
+    if (!target || boostTokenActionPending.current || replacingTokenIndex !== null || dcordReplaceQueue.length || normalizedStatus === "PROCESS") return;
+    boostTokenActionPending.current = true;
+    setRetryingTokenIndex(resultIndex);
+    try {
+      const updated = await retryDcordBoostToken(target, resultIndex);
+      setResult(current => mergeOrderStatus(current, updated));
+      toast.success("Account retry started.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Account could not be retried.");
+    } finally {
+      boostTokenActionPending.current = false;
+      setRetryingTokenIndex(null);
     }
   }
 
   function handleReplaceAllDcordTokens() {
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (!target || replacingTokenIndex !== null || normalizedStatus === "PROCESS" || !replaceableDcordTokenIndices.length) return;
+    if (!target || boostTokenActionPending.current || replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || !replaceableDcordTokenIndices.length) return;
     setDcordReplaceQueue(replaceableDcordTokenIndices);
     toast.success(`${replaceableDcordTokenIndices.length} token replacement${replaceableDcordTokenIndices.length === 1 ? "" : "s"} queued.`);
   }
@@ -978,10 +1005,11 @@ export default function OrderPage() {
   useEffect(() => {
     const nextIndex = dcordReplaceQueue[0];
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (nextIndex === undefined || !target || replacingTokenIndex !== null || normalizedStatus === "PROCESS") return;
+    if (nextIndex === undefined || !target || boostTokenActionPending.current || replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS") return;
 
     void (async () => {
       try {
+        boostTokenActionPending.current = true;
         setReplacingTokenIndex(nextIndex);
         const payload = await replaceDcordBoostToken(target, nextIndex);
         setResult((current) => mergeOrderStatus(current, payload.order));
@@ -990,10 +1018,11 @@ export default function OrderPage() {
         setDcordReplaceQueue([]);
         toast.error(error instanceof Error ? error.message : "Bulk token replacement stopped.");
       } finally {
+        boostTokenActionPending.current = false;
         setReplacingTokenIndex(null);
       }
     })();
-  }, [dcordReplaceQueue, normalizedStatus, replacingTokenIndex, result?.uniqid, uniqid]);
+  }, [dcordReplaceQueue, normalizedStatus, replacingTokenIndex, retryingTokenIndex, result?.uniqid, uniqid]);
 
   async function handleCheckCommunityMembers() {
     const target = String(result?.uniqid ?? uniqid).trim();
@@ -1518,7 +1547,7 @@ export default function OrderPage() {
                     </Button>
                   ) : null}
                   {replaceableDcordTokenIndices.length || dcordReplaceQueue.length ? (
-                    <Button type="button" variant="secondary" size="xs" onClick={handleReplaceAllDcordTokens} disabled={replacingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
+                    <Button type="button" variant="secondary" size="xs" onClick={handleReplaceAllDcordTokens} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
                       <RefreshCw className={`h-3.5 w-3.5 ${dcordReplaceQueue.length > 0 || replacingTokenIndex !== null ? "animate-spin" : ""}`} aria-hidden="true" />
                       {dcordReplaceQueue.length > 0 ? `Replacing all (${dcordReplaceQueue.length})` : "Replace all"}
                     </Button>
@@ -1559,13 +1588,18 @@ export default function OrderPage() {
                       <span className="public-token-result-flow boost-status-flow">
                         <span className="public-token-result-action">
                           {item.state === "error" && item.replaceable && normalizedStatus !== "CANCELLED" ? (
-                            <Button type="button" variant="ghost" size="xs" className="public-token-replace-button" onClick={() => void handleReplaceDcordToken(item.index)} disabled={replacingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
+                            <Button type="button" variant="ghost" size="xs" className="public-token-replace-button" onClick={() => void handleReplaceDcordToken(item.index)} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
                               {replacingTokenIndex === item.index ? "Replacing..." : normalizedStatus === "PROCESS" ? "Wait" : "Replace"}
+                            </Button>
+                          ) : null}
+                          {item.state === "error" && item.retryable && normalizedStatus !== "CANCELLED" ? (
+                            <Button type="button" variant="ghost" size="xs" className="public-token-replace-button public-token-retry-button" onClick={() => void handleRetryDcordToken(item.index)} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
+                              {retryingTokenIndex === item.index ? "Retrying..." : "Retry"}
                             </Button>
                           ) : null}
                         </span>
                         <StatusField label="Join" state={item.joinStatus} value={item.joinStatus} icon={<LogIn aria-hidden="true" />} />
-                        <StatusField label="Boost" state={item.replacing ? "replacing" : item.boostStatus} value={item.replacing ? "Replacing" : item.boostStatus} icon={item.replacing ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Rocket aria-hidden="true" />} />
+                        <StatusField label="Boost" state={item.retrying ? "running" : item.replacing ? "replacing" : item.boostStatus} value={item.retrying ? "Retrying" : item.replacing ? "Replacing" : item.boostStatus} icon={item.retrying || item.replacing ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Rocket aria-hidden="true" />} />
                         <span className="public-token-result-slots">{item.slots}</span>
                       </span>
                     </BoostTokenResultRow>

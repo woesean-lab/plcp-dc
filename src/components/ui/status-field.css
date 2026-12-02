@@ -3,6 +3,7 @@
 .member-delivery-value > span { display: block; overflow: hidden; text-overflow: ellipsis; }
 .member-delivery-value > span::first-letter { text-transform: uppercase; }
 .public-token-result-flow.boost-status-flow { grid-template-columns: 76px minmax(0, 128px) minmax(0, 140px) 52px; }
+.public-token-result-flow.boost-status-flow:has(.public-token-retry-button) { grid-template-columns: max-content minmax(0, 128px) minmax(0, 140px) 52px; }
 .boost-status-flow .member-delivery-field { justify-self: start; }
 @media (max-width: 900px) {
   .public-token-result-row:has(.boost-status-flow) { grid-template-columns: 30px minmax(0, 1fr); }
@@ -12,11 +13,17 @@
 }
 @media (max-width: 640px) {
   .public-token-result-flow.boost-status-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .public-token-result-flow.boost-status-flow:has(.public-token-retry-button) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .boost-status-flow .public-token-result-action { grid-column: 1; grid-row: 2; }
   .boost-status-flow .public-token-result-slots { grid-column: 2; grid-row: 2; }
+  .boost-status-flow .public-token-result-action:has(.public-token-retry-button) { grid-column: 1 / -1; grid-row: 2; }
+  .boost-status-flow:has(.public-token-retry-button) .public-token-result-slots { grid-column: 1; grid-row: 3; }
 }
 @media (max-width: 380px) {
   .public-token-result-flow.boost-status-flow { grid-template-columns: minmax(0, 1fr); }
+  .public-token-result-flow.boost-status-flow:has(.public-token-retry-button) { grid-template-columns: minmax(0, 1fr); }
   .boost-status-flow .public-token-result-action { grid-column: 1; grid-row: 3; }
   .boost-status-flow .public-token-result-slots { grid-column: 1; grid-row: 4; }
+  .boost-status-flow .public-token-result-action:has(.public-token-retry-button) { grid-row: 3; }
+  .boost-status-flow:has(.public-token-retry-button) .public-token-result-slots { grid-row: 4; }
 }
