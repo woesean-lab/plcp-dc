@@ -1,4 +1,5 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { canRetrySalta7BoostResult } from "../../shared/boost-token-retry.mjs";
 import { communityInviteRestrictionSummary } from "../../shared/community-invite-restriction.mjs";
@@ -31,7 +32,7 @@ import { BoostTokenResultRow } from "../components/BoostTokenResultRow";
 import { OrderDetailDisclosure } from "../components/OrderDetailDisclosure";
 import { OrderDetailsLayout } from "../components/OrderDetailsLayout";
 import { useMemberLogOrder } from "../lib/use-member-log-order";
-import { getHumanizerPackages, startDcordOrderHumanizer, type HumanizerJob, type HumanizerPackage } from "../lib/humanizer";
+import { getHumanizerPackages, startDcordOrderHumanizer, retryFailedDcordOrderHumanizer, type HumanizerJob, type HumanizerPackage } from "../lib/humanizer";
 import { getServiceTitle } from "../lib/services";
 import type { CommunityMemberResult, OrderProvider, OrderStatusResponse } from "../types";
 
@@ -422,6 +423,8 @@ export default function OrderPage() {
   const [selectedHumanizerPackageId, setSelectedHumanizerPackageId] = useState("");
   const [loadingHumanizerPackages, setLoadingHumanizerPackages] = useState(false);
   const [humanizingAll, setHumanizingAll] = useState(false);
+  const [retryingHumanizer, setRetryingHumanizer] = useState(false);
+  const humanizerActionPending = useRef(false);
   const [humanizerOrderJob, setHumanizerOrderJob] = useState<HumanizerJob | null>(null);
   const [pageLoading, setPageLoading] = useState(true);
   const [secondsUntilRefresh, setSecondsUntilRefresh] = useState(2);
@@ -505,6 +508,10 @@ export default function OrderPage() {
   const humanizerOrderTotal = effectiveHumanizerOrderJob?.total ?? dcordTokenResults.length;
   const humanizedTokenCount = effectiveHumanizerOrderJob?.results.filter((item) => item.state === "success").length ?? 0;
   const allOrderTokensHumanized = humanizerOrderTotal > 0 && humanizedTokenCount >= humanizerOrderTotal;
+  const failedHumanizerCount = effectiveHumanizerOrderJob?.results.filter(item => item.state === "failed" && !item.taskPending && !item.transportUncertain).length ?? 0;
+  const humanizerRetryBlocked = humanizingAll || ["queued", "running"].includes(String(result?.humanizerStatus))
+    || !["completed", "failed"].includes(effectiveHumanizerOrderJob?.status ?? "")
+    || effectiveHumanizerOrderJob?.results.some(item => item.taskPending || item.transportUncertain);
   const replaceableDcordTokenIndices = dcordTokenResults
     .filter((item) => item.state === "error" && item.replaceable)
     .map((item) => item.index);
@@ -638,6 +645,7 @@ export default function OrderPage() {
         if (!active || ["queued", "running"].includes(job.status)) return;
         finished = true;
         setHumanizingAll(false);
+        setRetryingHumanizer(false);
         const partial = job.results.filter(result => result.state === "partial").length;
         toast.success(updated.boostProvider === "salta7" && partial
           ? `Humanizer finished: ${job.succeeded} complete, ${partial} partial, ${job.failed - partial} failed.`
@@ -765,12 +773,13 @@ export default function OrderPage() {
 
   async function handleHumanizeAll() {
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (!target || humanizingAll) return;
+    if (!target || humanizingAll || humanizerActionPending.current) return;
     if (!selectedHumanizerPackageId) {
       toast.error("Choose a Humanizer package.");
       return;
     }
     try {
+      humanizerActionPending.current = true;
       setHumanizerOrderJob(null);
       setHumanizingAll(true);
       const data = await startDcordOrderHumanizer(target, selectedHumanizerPackageId);
@@ -781,6 +790,29 @@ export default function OrderPage() {
     } catch (error) {
       setHumanizingAll(false);
       toast.error(error instanceof Error ? error.message : "Humanizer could not be started.");
+    } finally {
+      humanizerActionPending.current = false;
+    }
+  }
+
+  async function handleRetryFailedHumanizer() {
+    const target = String(result?.uniqid ?? uniqid).trim();
+    const jobId = effectiveHumanizerOrderJob?.id;
+    if (!target || !jobId || !failedHumanizerCount || humanizerRetryBlocked || humanizerActionPending.current) return;
+    humanizerActionPending.current = true;
+    setRetryingHumanizer(true);
+    setHumanizingAll(true);
+    try {
+      const data = await retryFailedDcordOrderHumanizer(target, jobId);
+      setHumanizerOrderJob(data.job);
+      setResult(current => mergeOrderStatus(current, data.order));
+      toast.success(`Humanizer retry started for ${failedHumanizerCount} failed tokens.`);
+    } catch (error) {
+      setRetryingHumanizer(false);
+      setHumanizingAll(false);
+      toast.error(error instanceof Error ? error.message : "Humanizer retry could not be started.");
+    } finally {
+      humanizerActionPending.current = false;
     }
   }
 
@@ -1520,12 +1552,12 @@ export default function OrderPage() {
 
           {isDcordProvider ? (
             <section className="lookup-token-panel">
-              <div className="lookup-section-heading">
+              <div className="lookup-section-heading flex-wrap">
                 <div>
                   <p className="app-kicker">Token results</p>
                   <h3>Per-token boost log</h3>
                 </div>
-                <span className="public-secure-mark gap-2">
+                <span className="public-secure-mark max-w-full flex-wrap gap-2">
                   {["COMPLETED", "PARTIAL", "ERROR"].includes(normalizedStatus) && dcordTokenResults.length ? (
                     <Button className="member-log-action-button" type="button" variant="secondary" size="xs" onClick={() => void handleRejoinDcordOrder()} disabled={startingDcordRejoin || dcordRejoinRunning}>
                       <LogIn className={`h-3.5 w-3.5 ${dcordRejoinRunning ? "animate-pulse" : ""}`} aria-hidden="true" />
@@ -1549,6 +1581,9 @@ export default function OrderPage() {
                           : "Humanize all"}
                     </Button>
                   ) : null}
+                  {result?.boostProvider === "salta7" ? <BoostHumanizerRetryButton count={failedHumanizerCount}
+                    running={retryingHumanizer} disabled={humanizerRetryBlocked}
+                    onRetry={() => void handleRetryFailedHumanizer()} /> : null}
                   {replaceableDcordTokenIndices.length || dcordReplaceQueue.length ? (
                     <Button type="button" variant="secondary" size="xs" onClick={handleReplaceAllDcordTokens} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
                       <RefreshCw className={`h-3.5 w-3.5 ${dcordReplaceQueue.length > 0 || replacingTokenIndex !== null ? "animate-spin" : ""}`} aria-hidden="true" />

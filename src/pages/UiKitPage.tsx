@@ -34,6 +34,7 @@ import { OrderStatusIndicator } from "../components/OrderStatusIndicator";
 import { RemainingMembersTransferCard } from "../components/RemainingMembersTransferCard";
 import DeliveryTransferSettings from "../components/DeliveryTransferSettings";
 import { HumanizerRunHeader } from "../components/HumanizerRunHeader";
+import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { MemberActivityAvatar } from "../components/MemberActivityAvatar";
 import SettingsWorkspace from "../components/SettingsWorkspace";
 import BotPoolSettings, { PREVIEW_POOL_BOTS } from "../components/BotPoolSettings";
@@ -199,6 +200,22 @@ function MemberAvatarExample() {
     <div className="ui-ref-row">
       <Button type="button" size="sm" disabled={joined} onClick={() => setJoined(true)}>Complete sample</Button>
       <Button type="button" size="sm" variant="secondary" onClick={() => setJoined(false)}>Reset sample</Button>
+    </div>
+  </div>;
+}
+
+function BoostHumanizerRetryExample() {
+  const [phase, setPhase] = useState<"failed" | "running" | "success">("failed");
+  return <div className="ui-ref-stack">
+    <div className="ui-ref-row">
+      <BoostHumanizerRetryButton count={phase === "failed" ? 1 : 0} running={phase === "running"} onRetry={() => setPhase("running")} />
+      <Button type="button" size="xs" variant="secondary" disabled={phase !== "running"} onClick={() => setPhase("success")}>Complete retry</Button>
+      <Button type="button" size="xs" variant="ghost" onClick={() => setPhase("failed")}>Reset retry</Button>
+    </div>
+    <div className="ui-ref-row">
+      <StatusField label="Humanizer" state="success" value="Humanized" icon={<Sparkles aria-hidden="true" />} />
+      <StatusField label="Humanizer" state={phase} value={phase === "failed" ? "Failed" : phase === "running" ? "Humanizing" : "Humanized"} icon={<Sparkles aria-hidden="true" />} />
+      <StatusField label="Humanizer" state="partial" value="Partial" details="Username skipped: Salta7 does not support changing usernames." icon={<Sparkles aria-hidden="true" />} />
     </div>
   </div>;
 }
@@ -661,6 +678,7 @@ export default function UiKitPage() {
           </Example>
           <Example title="Expired support notice" source="src/index.css · monitor-expired-support-note" code={'<div className="monitor-expired-support-note">\n  <Timer className="h-4 w-4" aria-hidden="true" />\n  <strong>Support period expired</strong>\n  <p>Member checks are no longer available for this order.</p>\n</div>'}><div className="monitor-expired-support-note"><Timer className="h-4 w-4" aria-hidden="true" /><strong>Support period expired</strong><p>Member checks are no longer available for this order.</p></div></Example>
           <Example title="Member avatar activity" source="src/components/MemberActivityAvatar.tsx · src/lib/use-member-log-order.ts" code={'<MemberActivityAvatar className="humanizer-avatar" src={avatarUrl}\n  state={state} fallback={<Users />} />\n// Processing spinner; subtle green confirmation on success.\n// Orders details and Monitor preserve a newly joined row for 200ms before reordering.'}><MemberAvatarExample /></Example>
+          <Example title="Boost Humanizer retry" source="src/components/BoostHumanizerRetryButton.tsx · OrderPage.tsx" code={'<BoostHumanizerRetryButton count={failedCount} running={retrying} disabled={blocked} onRetry={retryFailed} />\n// Salta7 orders reuse the saved package and retry only terminal Failed accounts.\n// Successful and Partial results retain their rows; pending or uncertain tasks block resubmission.'}><BoostHumanizerRetryExample /></Example>
           <Example title="Humanizer run controls" source="src/components/HumanizerRunHeader.tsx" code={'<HumanizerRunHeader job={job} stopping={requestPending} onStop={stopRun} />\n// Stop prevents queued accounts from starting; running accounts finish.\n// Stopping is disabled; stopped and failed are distinct terminal states.'}><HumanizerRunExample /></Example>
           <Example title="Live delivery motion" source="src/components/OrdersWorkspace.css · od-delivery-cell" code={'// Only delivery cells marked live animate; respects reduced motion.\n<div className="od-delivery-cell">\n  <div className="od-status" data-tone="live"><i aria-hidden="true" />In progress</div>\n  <div className="od-progress" data-tone="live"><span style={{ width: "65%" }} /></div>\n</div>'}>
             <div className="orderdesk"><div className="ui-ref-grid">{[{ tone: "live", label: "In progress", percent: 65 }, { tone: "success", label: "Completed", percent: 100 }, { tone: "warning", label: "Paused", percent: 45 }].map(({ tone, label, percent }) => <div key={tone} className="od-delivery-cell"><div className="od-status" data-tone={tone}><i aria-hidden="true" />{label}</div><div className="od-delivery-numbers"><span><b>{percent}</b><span> / 100</span></span><small>{100 - percent} left</small></div><div className="od-progress" data-tone={tone} role="progressbar" aria-label={label + " delivery example"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: percent + "%" }} /></div></div>)}</div></div>

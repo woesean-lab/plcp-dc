@@ -17,9 +17,10 @@ function fixture(boostProvider = "salta7", options = {}) {
     app: { post: (_path, auth, action) => { assert.equal(auth, requireSession); handler = action; } },
     pool: { query: async (sql, args) => {
       if (sql.startsWith("SELECT payload")) return { rows: [{ payload: structuredClone(stored) }] };
-      if (sql.includes("FROM humanizer_packages")) return { rows: [{ id: "package", name: "Saved package", payload: {} }] };
+      if (sql.includes("FROM humanizer_packages")) { calls.push(["package", args[0]]); return { rows: [{ id: "package", name: "Saved package", payload: {} }] }; }
       if (sql.includes("NOT IN ('running', 'queued')")) {
         if (["running", "queued"].includes(stored.humanizerStatus)) return { rows: [] };
+        if (args[2] && stored.humanizerJobId !== args[2]) return { rows: [] };
         stored = { ...stored, ...JSON.parse(args[1]) }; return { rows: [{ payload: structuredClone(stored) }] };
       }
       return { rows: [] };
@@ -29,7 +30,8 @@ function fixture(boostProvider = "salta7", options = {}) {
     extractDcordApiToken: value => value,
     normalizeDiscordOnlinerProxyUrl: value => value,
     loadSalta7ApiKey: async () => { calls.push("load-salta-key"); },
-    salta7Humanizer: { prepare: async (...args) => { calls.push(["prepare", ...args]); return { prepared: true }; } },
+    salta7Humanizer: { prepare: async (...args) => { calls.push(["prepare", ...args]); return { prepared: true }; },
+      prepareRetry: async (...args) => { calls.push(["prepare-retry", ...args]); return { prepared: true, retainedResults: ["saved-success", null] }; } },
     runSalta7BoostHumanizer: async (...args) => { calls.push(["salta7", ...args]); jobs.set(args[3], { id: args[3], total: 2, status: "running" }); },
     runDcordOrderHumanizer: async (...args) => { calls.push(["dcord", ...args]); return new Promise(() => {}); },
     getHumanizerJobSnapshot: job => job ?? null,
@@ -38,9 +40,9 @@ function fixture(boostProvider = "salta7", options = {}) {
     console
   };
   vm.runInNewContext(route, scope);
-  const run = async () => {
+  const run = async (body = { packageId: "package" }) => {
     const res = { statusCode: 200, status(value) { this.statusCode = value; return this; }, set() { return this; }, json(value) { this.body = value; return this; } };
-    await handler({ params: { uniqid: "order" }, body: { packageId: "package" } }, res, error => { res.status(error.statusCode || 500).json({ message: error.message }); });
+    await handler({ params: { uniqid: "order" }, body }, res, error => { res.status(error.statusCode || 500).json({ message: error.message }); });
     return res;
   };
   return { run, calls, scope };
@@ -90,6 +92,36 @@ test("pending or uncertain Humanizer tasks block fresh submissions and bad packa
   invalid.scope.salta7Humanizer.prepare = async () => { throw Object.assign(new Error("Unsupported package"), { statusCode: 400 }); };
   assert.equal((await invalid.run()).statusCode, 400);
   assert.equal(invalid.calls.some(value => value[0] === "salta7"), false);
+});
+
+test("Retry failed uses the saved package and result snapshot, and claims concurrent or stale requests once", async () => {
+  const order = { humanizerPackageId: "saved-package", humanizerStatus: "partial", humanizerJobId: "previous", humanizerJob: { id: "previous", results: [{ state: "success" }, { state: "failed" }] } };
+  const body = { retryFailed: true, jobId: "previous", packageId: "must-not-replace-saved-package" };
+  const api = fixture("salta7", { order });
+  const results = await Promise.all([api.run(body), api.run(body)]);
+  assert.deepEqual(results.map(result => result.statusCode).sort(), [202, 409]);
+  assert.equal(api.calls.filter(value => value[0] === "salta7").length, 1);
+  const preparation = api.calls.find(value => value[0] === "prepare-retry");
+  assert.deepEqual(preparation[3], order.humanizerJob);
+  const call = api.calls.find(value => value[0] === "salta7");
+  assert.deepEqual(call[6].retainedResults, ["saved-success", null]);
+  assert.ok(!api.calls.includes("load-proxies"));
+  assert.equal(api.calls.find(value => value[0] === "package")[1], "saved-package");
+  assert.equal(api.calls.some(value => value[0] === "prepare"), false);
+  const stale = fixture("salta7", { order });
+  assert.equal((await stale.run({ retryFailed: true, jobId: "older" })).statusCode, 409);
+  assert.equal(stale.calls.length, 0);
+  assert.equal((await stale.run({ retryFailed: true })).statusCode, 400);
+  const invalid = fixture("salta7", { order });
+  invalid.scope.salta7Humanizer.prepareRetry = async () => { throw Object.assign(new Error("No failed accounts"), { statusCode: 409 }); };
+  assert.equal((await invalid.run(body)).statusCode, 409);
+  assert.equal(invalid.calls.some(value => value[0] === "salta7"), false);
+  const changedDuringPreparation = fixture("salta7", { order });
+  const originalQuery = changedDuringPreparation.scope.pool.query;
+  changedDuringPreparation.scope.pool.query = (sql, args) => sql.includes("NOT IN ('running', 'queued')")
+    ? Promise.resolve({ rows: [] }) : originalQuery(sql, args);
+  assert.equal((await changedDuringPreparation.run(body)).statusCode, 409);
+  assert.equal(changedDuringPreparation.calls.some(value => value[0] === "salta7"), false);
 });
 
 test("provider dispatcher selects Salta7 Humanizer before inspecting any local proxy", async () => {

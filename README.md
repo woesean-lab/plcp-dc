@@ -155,6 +155,9 @@ uygulanir. Username desteklenmedigi icin atlanir ve hesap sonucunda acikca belir
 yalniz Username iceren paketler gorev baslatilmadan reddedilir. Kabul edilen gorev
 kimlikleri kaydedilir, kesintiden sonra ayni gorevler sorgulanir ve otomatik yeniden
 gonderim yapilmaz. Dcord ve bagimsiz Humanizer mevcut yollarini kullanmaya devam eder.
+Siparis detayindaki **Retry failed** ayni kayitli paketle yalnizca kesin olarak
+basarisiz Humanizer hesaplarini yeniden dener. Basarili ve Partial satirlar korunur;
+calisan/belirsiz gorevler, degisen hesaplar ve eski ya da eszamanli retry istekleri reddedilir.
 
 - Settings > Connections altinda Salta7 API key dogrulanip sifreli saklanir. Check yalnizca `/balance` okur.
 - Create > Boosts > Boost service seciminden Dcord veya Salta7 secilir. Yeni siparislerde varsayilan Salta7'dir; Dcord elle secilebilir.

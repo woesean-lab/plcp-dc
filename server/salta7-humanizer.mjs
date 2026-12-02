@@ -4,6 +4,7 @@ const names = { name: "Display name", bio: "Bio", pronouns: "Pronouns", avatar: 
 const complete = result => ["success", "partial", "failed"].includes(result.state) && !result.taskPending && !result.transportUncertain;
 const fingerprint = token => crypto.createHash("sha256").update(token).digest("hex");
 const invalid = message => { throw Object.assign(new Error(message), { statusCode: 400, expose: true }); };
+const conflict = message => { throw Object.assign(new Error(message), { statusCode: 409, expose: true }); };
 
 export function createSalta7Humanizer({ client, jobs, enabledFields, extractToken, loadAvatar, snapshot, concurrency, now = Date.now }) {
   const active = new Set();
@@ -26,7 +27,7 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
     if (!Object.keys(values).length) invalid("This package has no fields supported by Salta7. Add avatar, display name, bio, pronouns or HypeSquad.");
     return { values, skipsUsername: enabled.has("username"), concurrency: Math.min(Math.max(Number.parseInt(payload.concurrency, 10) || 1, 1), 5) };
   }
-  async function prepare(packageRow, tokens) {
+  async function prepare(packageRow, tokens, retainedResults = null) {
     const options = recipe(packageRow);
     const avatars = new Map();
     const plans = [];
@@ -34,6 +35,7 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
       const token = extractToken(tokens[index]);
       if (!token) invalid(`Boost token ${index + 1} is invalid.`);
       const fields = {};
+      if (retainedResults?.[index]) { plans.push({ token, fields }); continue; }
       for (const [key, values] of Object.entries(options.values)) {
         const value = values[index % values.length];
         if (key === "avatar") {
@@ -45,7 +47,21 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
       }
       plans.push({ token, fields });
     }
-    return { ...options, plans };
+    return { ...options, plans, retainedResults };
+  }
+  async function prepareRetry(packageRow, tokens, previous) {
+    if (!previous?.results?.length || previous.results.length !== tokens.length
+      || !["completed", "failed"].includes(previous.status) || previous.results.some(result => !complete(result))) {
+      conflict("Wait for a settled Humanizer result before retrying failed accounts.");
+    }
+    if (!previous.results.some(result => result.state === "failed")) conflict("There are no failed Humanizer accounts to retry.");
+    const retained = previous.results.map((result, index) => {
+      if (result.accountFingerprint !== fingerprint(extractToken(tokens[index]))) {
+        conflict(`The assigned account for token ${index + 1} changed. Start a new Humanizer run for the current accounts.`);
+      }
+      return result.state === "failed" ? null : structuredClone(result);
+    });
+    return prepare(packageRow, tokens, retained);
   }
   async function run(orderId, tokens, packageRow, jobId, onProgress = null, previous = null, prepared = null) {
     if (active.has(jobId)) return snapshot(jobs.get(jobId));
@@ -57,7 +73,7 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
       const timestamp = () => new Date(now()).toISOString();
       const job = { id: jobId, source: "boost-order", provider: "salta7", status: "running", createdAt: previous?.createdAt ?? timestamp(), startedAt: previous?.startedAt ?? timestamp(), completedAt: null,
         total: tokens.length, completed: 0, succeeded: 0, failed: 0, unavailable: [],
-        results: options.plans.map((plan, index) => previous?.results?.[index] ? { ...previous.results[index] } : {
+        results: options.plans.map((plan, index) => previous?.results?.[index] ? { ...previous.results[index] } : options.retainedResults?.[index] ? structuredClone(options.retainedResults[index]) : {
           id: `${orderId}:${index + 1}`, username: `Boost token ${index + 1}`, displayName: null, avatarUrl: null, categoryId: "dcord-boost", state: "pending", changed: [], error: null, gatewayFallback: false,
           startedAt: null, completedAt: null, accountFingerprint: fingerprint(plan.token), requestedFields: Object.keys(plan.fields), skippedFields: options.skipsUsername ? ["Username"] : []
         }) };
@@ -101,5 +117,5 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
       return { ...snapshot(job), provider: "salta7", updatedAt: job.updatedAt };
     } finally { active.delete(jobId); }
   }
-  return { recipe, prepare, run, isRunning: id => active.has(id) };
+  return { recipe, prepare, prepareRetry, run, isRunning: id => active.has(id) };
 }

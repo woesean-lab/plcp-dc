@@ -29,6 +29,8 @@ export type HumanizerResult = {
   gatewayFallback: boolean;
   startedAt: string | null;
   completedAt: string | null;
+  taskPending?: boolean;
+  transportUncertain?: boolean;
 };
 
 export type HumanizerJob = {
@@ -166,5 +168,12 @@ export function startDcordOrderHumanizer(uniqid: string, packageId: string) {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ packageId })
+  }).then(parseResponse<{ order: import("../types").OrderStatusResponse; job: HumanizerJob }>);
+}
+
+export function retryFailedDcordOrderHumanizer(uniqid: string, jobId: string) {
+  return fetch(`/api/dcord/boost-orders/${encodeURIComponent(uniqid)}/humanize`, {
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ retryFailed: true, jobId })
   }).then(parseResponse<{ order: import("../types").OrderStatusResponse; job: HumanizerJob }>);
 }

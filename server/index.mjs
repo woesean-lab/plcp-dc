@@ -15408,8 +15408,10 @@ app.get("/api/dcord/boost-orders/:uniqid/status", requireSession, async (req, re
 app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req, res, next) => {
   try {
     const uniqid = String(req.params.uniqid ?? "").trim();
-    const packageId = String(req.body?.packageId ?? "").trim();
-    if (!uniqid || uniqid.length > 160 || !packageId) {
+    const retryFailed = req.body?.retryFailed === true;
+    const expectedJobId = retryFailed ? String(req.body?.jobId ?? "").trim() : null;
+    let packageId = String(req.body?.packageId ?? "").trim();
+    if (!uniqid || uniqid.length > 160 || (!retryFailed && !packageId) || (retryFailed && !expectedJobId)) {
       return res.status(400).json({ message: "A valid boost order and Humanizer package are required." });
     }
 
@@ -15417,6 +15419,13 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     const order = tracked.rows[0]?.payload;
     if (!order || typeof order !== "object" || Array.isArray(order) || (order.provider !== "dcord" && order.service !== "DCORD-BOOSTS")) {
       return res.status(404).json({ message: "Boost order could not be found." });
+    }
+    if (retryFailed) {
+      if (order.boostProvider !== "salta7") return res.status(400).json({ message: "Retry failed is available for Salta7 Humanizer orders." });
+      if (order.humanizerJobId !== expectedJobId || order.humanizerJob?.id !== expectedJobId) {
+        return res.status(409).json({ message: "Humanizer results changed. Refresh the order before retrying." });
+      }
+      packageId = String(order.humanizerPackageId ?? "");
     }
     if (order.humanizerStatus === "running" || order.humanizerStatus === "queued") {
       return res.status(409).json({ message: "Humanizer is already running for this order." });
@@ -15451,7 +15460,9 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     let salta7Prepared = null;
     if (useSalta7) {
       await loadSalta7ApiKey();
-      salta7Prepared = await salta7Humanizer.prepare(humanizerPackage, tokens);
+      salta7Prepared = retryFailed
+        ? await salta7Humanizer.prepareRetry(humanizerPackage, tokens, order.humanizerJob)
+        : await salta7Humanizer.prepare(humanizerPackage, tokens);
     }
 
     const jobId = crypto.randomUUID();
@@ -15469,8 +15480,9 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     };
     if (useSalta7) {
       const claimed = await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW()
-        WHERE uniqid = $1 AND COALESCE(payload->>'humanizerStatus', '') NOT IN ('running', 'queued') RETURNING payload`,
-      [uniqid, JSON.stringify({ humanizerPackageId: humanizerPackage.id, humanizerPackageName: humanizerPackage.name, humanizerStatus: "running", humanizerJobId: jobId, humanizerStartedAt: startedAt, humanizerCompletedAt: null, humanizerError: null, humanizerJob: null })]);
+        WHERE uniqid = $1 AND COALESCE(payload->>'humanizerStatus', '') NOT IN ('running', 'queued')
+          AND ($3::text IS NULL OR payload->>'humanizerJobId' = $3) RETURNING payload`,
+      [uniqid, JSON.stringify({ humanizerPackageId: humanizerPackage.id, humanizerPackageName: humanizerPackage.name, humanizerStatus: "running", humanizerJobId: jobId, humanizerStartedAt: startedAt, humanizerCompletedAt: null, humanizerError: null, humanizerJob: null }), expectedJobId]);
       if (!claimed.rows.length) return res.status(409).json({ message: "Humanizer is already running for this order." });
     } else await saveTrackedOrderPayload(runningOrder);
 

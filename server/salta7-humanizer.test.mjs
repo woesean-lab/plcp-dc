@@ -180,3 +180,64 @@ test("Salta7 profile updates respect the saved package concurrency", async () =>
   assert.equal((await run).succeeded, 4);
   assert.equal(maximum, 2);
 });
+
+test("retry creates fresh tasks only for Failed rows, preserving successful/partial results, indices and package values", async () => {
+  const tokens = ["one", "two", "three"], calls = [], progress = [];
+  const savedPackage = { payload: { enabledFields: ["displayName"], displayNames: ["One", "Two", "Three"] } };
+  let retry = false;
+  const fixture = humanizer({ humanize: async (token, fields, options) => {
+    calls.push({ token, fields, existingTaskId: options.existingTaskId });
+    const providerTaskId = `${retry ? "retry" : "first"}-${token}`;
+    await options.onTaskCreated(providerTaskId);
+    return { state: retry || token === "one" ? "success" : token === "two" ? "failed" : "partial",
+      changed: token === "two" && !retry ? [] : ["name"], error: token === "two" && !retry ? "Temporary error" : null, providerTaskId, taskPending: false };
+  } });
+  const previous = await fixture.service.run("order", tokens, savedPackage, "old-job");
+  const saved = structuredClone(previous);
+  retry = true; calls.length = 0;
+  const prepared = await fixture.service.prepareRetry(savedPackage, tokens, previous);
+  const result = await fixture.service.run("order", tokens, savedPackage, "retry-job", async job => progress.push(structuredClone(job)), null, prepared);
+  assert.deepEqual(calls, [{ token: "two", fields: { name: "Two" }, existingTaskId: undefined }]);
+  assert.deepEqual(result.results[0], previous.results[0]);
+  assert.deepEqual(result.results[2], previous.results[2]);
+  assert.equal(result.results[1].id, "order:2");
+  assert.equal(result.results[1].providerTaskId, "retry-two");
+  assert.equal(result.results[1].error, null);
+  assert.equal(result.total, 3); assert.equal(result.completed, 3); assert.equal(result.succeeded, 2);
+  assert.equal(result.results.filter(row => row.state === "failed").length, 0);
+  assert.equal(progress[0].results[1].state, "pending");
+  assert.deepEqual(progress[0].results[0], previous.results[0]);
+  assert.deepEqual(previous, saved);
+});
+
+test("retry rejects pending, uncertain, incomplete, changed-account and no-failure snapshots before submitting", async () => {
+  const fixture = humanizer({ humanize: async () => ({ state: "failed", changed: [], taskPending: false }) });
+  const savedPackage = { payload: { enabledFields: ["bio"], bios: ["Hello"] } };
+  const previous = await fixture.service.run("order", ["one"], savedPackage, "old");
+  for (const patch of [{ status: "running" }, { results: [] }, { results: [{ ...previous.results[0], taskPending: true }] },
+    { results: [{ ...previous.results[0], transportUncertain: true }] }, { results: [{ ...previous.results[0], state: "pending" }] },
+    { results: [{ ...previous.results[0], state: "success" }] }, { results: [{ ...previous.results[0], state: "partial" }] }]) {
+    await assert.rejects(fixture.service.prepareRetry(savedPackage, ["one"], { ...previous, ...patch }), { statusCode: 409 });
+  }
+  await assert.rejects(fixture.service.prepareRetry(savedPackage, ["replacement"], previous), { statusCode: 409 });
+});
+
+test("a pending retried task recovers by saved ID while retained successful rows are never submitted again", async () => {
+  const savedPackage = { payload: { enabledFields: ["bio"], bios: ["Hello"] } };
+  const initial = humanizer({ humanize: async token => ({ state: token === "one" ? "success" : "failed", changed: token === "one" ? ["bio"] : [], taskPending: false }) });
+  const previous = await initial.service.run("order", ["one", "two"], savedPackage, "initial");
+  const waiting = humanizer({ humanize: async (token, fields, options) => {
+    assert.equal(token, "two"); await options.onTaskCreated("retry-accepted");
+    return { state: "pending", changed: [], taskPending: true, providerTaskId: "retry-accepted" };
+  } });
+  const prepared = await waiting.service.prepareRetry(savedPackage, ["one", "two"], previous);
+  const pending = await waiting.service.run("order", ["one", "two"], savedPackage, "retry", null, null, prepared);
+  assert.equal(pending.status, "running");
+  const resumed = humanizer({ humanize: async (token, fields, options) => {
+    assert.equal(token, "two"); assert.equal(options.existingTaskId, "retry-accepted");
+    return { state: "success", changed: ["bio"], taskPending: false };
+  } });
+  const done = await resumed.service.run("order", ["one", "two"], { payload: {} }, "retry", null, pending);
+  assert.equal(done.succeeded, 2); assert.equal(done.status, "completed");
+  assert.deepEqual(done.results[0], previous.results[0]);
+});
