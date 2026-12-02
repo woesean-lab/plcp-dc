@@ -209,6 +209,28 @@ Failed or uncertain deliveries are kept separate as delivery issues until resolv
 they are not treated as successfully completed customer periods.
 Run lifecycle checks with `node --test server/rotating-boost-stock.test.mjs`.
 
+For a one-off test on an existing COMPLETED order, run these from the project
+directory with the application's database and admin-password environment loaded:
+
+Deploy the version containing this tool first. The Docker runtime copies the
+maintenance command to `/app/tools/set-rotating-order-duration.mjs`; older running
+containers do not contain it.
+
+```sh
+node tools/set-rotating-order-duration.mjs --order ORDER_ID --days 7
+node tools/set-rotating-order-duration.mjs --order ORDER_ID --days 7 --apply
+```
+
+The first command previews account IDs, new delivery end times and resulting
+statuses without saving. The second atomically changes that order and its current
+In use assignments. End times use each account's original successful delivery time
+plus seven days. Elapsed assignments move into history and become Available when
+their remaining Nitro subscription permits it. The token subscription clock,
+unrelated orders and the default duration stay unchanged. Pending/uncertain tasks
+and assignments no longer attached to the order are rejected. Run this tool on the
+server; it does not load `.env` automatically (use `node --env-file=.env tools/...`
+when the app's environment is stored there).
+
 Rotating inventory has its own **Fixed proxies** panel. Add proxies there, one per
 line (`user:pass@host:port` or `host:port:user:pass`). On first delivery, a proxy
 binds to the account and is saved in encrypted inventory. Later orders and

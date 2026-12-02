@@ -19,5 +19,6 @@ RUN apt-get update \
 COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY shared ./shared
+COPY tools/set-rotating-order-duration.mjs ./tools/set-rotating-order-duration.mjs
 EXPOSE 3000
 CMD ["node", "server/index.mjs"]
