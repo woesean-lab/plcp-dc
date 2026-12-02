@@ -8,7 +8,7 @@ const key = "a".repeat(40);
 const payload = { externalId, kind: "boosts", amount: 14, invite: "https://discord.gg/customer", settings: { duration: 1 } };
 function fixture({ screening } = {}) {
   const routes = new Map(), records = new Map(), orders = new Map();
-  let creates = 0, creationRequest, rejectInvite = false, failCreate = false;
+  let creates = 0, creationRequest, rejectInvite = false, failCreate = false, shortage = null;
   const app = { get: (path, ...handlers) => routes.set(`GET ${path}`, handlers), post: (path, ...handlers) => routes.set(`POST ${path}`, handlers) };
   const pool = { query: async (sql, args) => {
     if (sql.startsWith("SELECT payload")) return { rows: orders.has(args[0]) ? [{ payload: orders.get(args[0]) }] : [] };
@@ -18,12 +18,23 @@ function fixture({ screening } = {}) {
       const row = { external_id: args[0], uniqid: args[1], kind: args[2], amount: args[3], request_hash: args[4], state: args[5] || "creating" };
       records.set(args[0], row); return { rows: [row] };
     }
-    if (sql.startsWith("UPDATE")) return { rows: [] };
+    if (sql.includes("AND state='blocked_stock'")) {
+      const row = records.get(args[0]);
+      if (!row || row.state !== 'blocked_stock' || row.request_hash !== args[1]) return { rows: [] };
+      const updated = { ...row, state: 'creating', error: '' };
+      records.set(args[0], updated); return { rows: [updated] };
+    }
+    if (sql.startsWith("UPDATE")) {
+      const row = records.get(args[0]);
+      records.set(args[0], { ...row, state: args[1] || 'created', error: args[2] || '' });
+      return { rows: [] };
+    }
     throw new Error("Unexpected SQL");
   } };
   const create = async (req, res, next) => {
     creates++; creationRequest = req;
     if (failCreate) return next(new Error("Provider disconnected"));
+    if (shortage) return res.status(409).json(shortage);
     const order = { uniqid: req.integrationOrderId, provider: req.body.service ? "community" : "dcord", amount: req.body.amount, categoryAllocations: req.body.categoryAllocations, duration: req.body.duration, added: 0, status: "PROCESS", secretToken: "never-expose", dcordResults: [{ token: "never-expose" }], serverId: "guild" };
     orders.set(order.uniqid, order); res.json({ uniqid: order.uniqid });
   };
@@ -37,8 +48,56 @@ function fixture({ screening } = {}) {
     if (accepted) await handlers[1](req, res, error => { throw error; });
     return res;
   };
-  return { call, records, orders, get creationRequest() { return creationRequest; }, get creates() { return creates; }, reject: () => { rejectInvite = true; }, fail: () => { failCreate = true; } };
+  return { call, records, orders, get creationRequest() { return creationRequest; }, get creates() { return creates; }, reject: () => { rejectInvite = true; }, fail: () => { failCreate = true; }, stock: value => { shortage = value; } };
 }
+
+const members = { ...payload, kind: 'members', amount: 1500, settings: { service: 'COMMUNITY-OFFLINE', categoryId: 'offline' } };
+test('1500 requested with 1000 available reports a definite shortage and resumes only the same claim', async () => {
+  const f = fixture(); f.stock({ message: 'Only 1000 OAuth Offline members are currently available.' });
+  const first = (await f.call('POST', '/orders', members)).body;
+  assert.equal(first.status, 'INSUFFICIENT_STOCK');
+  assert.equal(first.orderCreated, false); assert.equal(first.retryable, true);
+  assert.deepEqual(first.stock, { required: 1500, available: 1000, scope: 'order' });
+  assert.equal(f.orders.size, 0); assert.equal(f.creates, 1);
+  assert.deepEqual((await f.call('GET', '/orders/:externalId')).body, first);
+  assert.equal(f.creates, 1);
+  assert.equal((await f.call('POST', '/orders', { ...members, amount: 1000 })).statusCode, 409);
+  f.stock(null);
+  const results = await Promise.all([f.call('POST', '/orders', members), f.call('POST', '/orders', members)]);
+  assert.equal(f.creates, 2); assert.equal(f.orders.size, 1);
+  assert.ok(results.every(result => result.body.uniqid === first.uniqid));
+  assert.equal((await f.call('GET', '/orders/:externalId')).body.status, 'PROCESS');
+  await f.call('POST', '/orders', members); assert.equal(f.creates, 2);
+});
+
+test('ongoing shortages never reserve member stock or expose category names and arbitrary errors', async () => {
+  const f = fixture(); f.stock({ message: 'Only 1000 private-category-name members are currently available.' });
+  const body = { ...members, settings: { ...members.settings, categoryAllocations: [{ categoryId: 'a', amount: 500 }, { categoryId: 'b', amount: 1000 }] } };
+  const first = (await f.call('POST', '/orders', body)).body;
+  const second = (await f.call('POST', '/orders', body)).body;
+  assert.equal(first.uniqid, second.uniqid); assert.equal(second.stock.scope, 'category');
+  assert.equal(JSON.stringify(second).includes('private-category'), false); assert.equal(f.orders.size, 0);
+  f.stock({ message: 'unknown private upstream error' });
+  const review = (await f.call('POST', '/orders', body)).body;
+  assert.equal(review.status, 'REVIEW'); assert.equal(review.retryable, undefined);
+  await f.call('POST', '/orders', body); assert.equal(f.creates, 3);
+});
+
+test('a persisted order overrides a stale stock rejection and cannot be submitted again', async () => {
+  const f = fixture(); f.stock({ message: 'Only 1000 OAuth Offline members are currently available.' });
+  const first = (await f.call('POST', '/orders', members)).body;
+  f.orders.set(first.uniqid, { uniqid: first.uniqid, provider: 'community', amount: 1500, added: 0, status: 'WAITING' });
+  assert.equal((await f.call('POST', '/orders', members)).body.status, 'WAITING');
+  assert.equal(f.creates, 1);
+});
+
+test('capacity rejection has no invented available count and is limited to Members', async () => {
+  const f = fixture(); f.stock({ message: 'No enabled bot has enough OAuth-authorized stock for this order. Run Sync in Settings > Bots first.' });
+  const result = (await f.call('POST', '/orders', members)).body;
+  assert.equal(result.failureCode, 'bot_capacity'); assert.equal(result.stock.available, undefined);
+  const boost = fixture(); boost.stock({ message: 'Only 1000 Offline members are currently available.' });
+  assert.equal((await boost.call('POST', '/orders')).body.status, 'REVIEW');
+});
 test("API access rejects missing or incorrect keys before touching orders", async () => {
   const f = fixture();
   for (const auth of ["", "Bearer wrong", `Bearer ${"b".repeat(40)}`]) assert.equal((await f.call("POST", "/orders", payload, auth)).statusCode, 401);

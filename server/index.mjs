@@ -4491,34 +4491,6 @@ async function checkCommunityBotGuildAccess(config, guildId) {
   };
 }
 
-async function checkCommunityMemberVerification(config, guildId, invite) {
-  try {
-    const params = new URLSearchParams({
-      with_guild: "false",
-      invite_code: invite
-    });
-    const { response, payload } = await requestDiscord(
-      `guilds/${encodeURIComponent(guildId)}/member-verification?${params.toString()}`,
-      { headers: { Authorization: `Bot ${config.botToken}` } }
-    );
-    if (response.status === 404) {
-      return { status: "closed", enabled: false };
-    }
-    if (!response.ok) {
-      return { status: "unknown", enabled: false };
-    }
-    const fields = Array.isArray(payload?.form_fields) ? payload.form_fields : [];
-    const enabled = fields.length > 0;
-    return {
-      status: enabled ? "open" : "closed",
-      enabled,
-      fields: fields.length
-    };
-  } catch {
-    return { status: "unknown", enabled: false };
-  }
-}
-
 const communityApplicationFieldTypes = new Set(["TEXT_INPUT", "PARAGRAPH", "MULTIPLE_CHOICE"]);
 
 function hasCommunityApplyToJoin(guild) {
@@ -4669,15 +4641,47 @@ async function createCommunityExperimentalServerInvite(config, guildId) {
 }
 
 async function checkDcordBoostMembershipScreening(invite, serverInfo) {
-  if (serverInfo?.bypassesJoinApplication === true) {
-    return { status: "closed", enabled: false, bypassedByInvite: true };
-  }
-
   const config = await getCommunityOAuthConfig();
-  if (!config.botToken || !isDiscordGuildId(String(serverInfo?.guildId ?? ""))) {
+  const guildId = String(serverInfo?.guildId ?? "");
+  const inviteCode = extractDiscordInviteCode(invite);
+  if (!config.botToken || !isDiscordGuildId(guildId) || !inviteCode) {
     return { status: "unknown", enabled: false };
   }
-  return checkCommunityMemberVerification(config, serverInfo.guildId, invite);
+
+  try {
+    // Re-read this exact invite: submitted metadata and resolution caches can
+    // predate a change to Bypass Join Applications, in either direction.
+    const headers = { Authorization: `Bot ${config.botToken}` };
+    const { response, payload } = await requestDiscord(
+      `invites/${encodeURIComponent(inviteCode)}`,
+      { headers }
+    );
+    if (!response.ok || String(payload?.guild?.id ?? "") !== guildId) {
+      return { status: "unknown", enabled: false };
+    }
+    const flags = Number.isSafeInteger(payload?.flags) && payload.flags >= 0 ? payload.flags : null;
+    if (flags !== null && (flags & DISCORD_INVITE_FLAG_APPLICATION_BYPASS) !== 0) {
+      return { status: "closed", enabled: false, bypassedByInvite: true };
+    }
+
+    let guild = payload.guild;
+    if (!Array.isArray(guild.features)) {
+      const result = await requestDiscord(`guilds/${encodeURIComponent(guildId)}`, { headers });
+      if (!result.response.ok || String(result.payload?.id ?? "") !== guildId || !Array.isArray(result.payload?.features)) {
+        return { status: "unknown", enabled: false };
+      }
+      guild = result.payload;
+    }
+
+    // Rules Screening after joining is not an Apply to Join requirement.
+    const enabled = hasCommunityApplyToJoin(guild);
+    // Discord's invite flags are optional. Missing flags cannot establish that
+    // an application-enabled server requires an application for this invite.
+    if (enabled && flags === null) return { status: "unknown", enabled: false };
+    return { status: enabled ? "open" : "closed", enabled };
+  } catch {
+    return { status: "unknown", enabled: false };
+  }
 }
 
 async function markCommunityFailedDeliveriesInactive(queryable, guildId) {

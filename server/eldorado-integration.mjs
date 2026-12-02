@@ -1,3 +1,4 @@
+import { blockedMemberStock, readBlockedStock } from "./eldorado-stock-failure.mjs";
 import { BOOST_SERVICES } from "../shared/boost-providers.mjs";
 import { getCommunitySpeedDescription } from "../shared/community-speed.mjs";
 import crypto from "node:crypto";
@@ -41,6 +42,8 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     let order = stored.rows[0]?.payload;
     if (order?.provider === "dcord") order = await recoverBoost(order);
     const base = { externalId: record.external_id, kind: record.kind, amount: record.amount, uniqid: record.uniqid, added: Number(order?.added) || 0, ...(Array.isArray(order?.categoryAllocations) ? { categoryAllocations: order.categoryAllocations.map(item => ({ categoryId: item.categoryId, amount: item.amount })) } : {}) };
+    const blocked = !order && readBlockedStock(record);
+    if (blocked) return { ...base, status: "INSUFFICIENT_STOCK", failureCode: blocked.code, orderCreated: false, retryable: true, stock: { required: blocked.required, ...(blocked.available !== undefined ? { available: blocked.available } : {}), scope: blocked.scope }, deliveryMessage: "" };
     if (!order) return { ...base, status: "REVIEW", message: record.error || "Order creation is unconfirmed. Review this request before retrying; it will not be submitted twice.", deliveryMessage: "" };
     const matches = Number(order.amount) === record.amount && (record.kind === "boosts" ? order.provider === "dcord" : order.provider === "community");
     if (!matches) return { ...base, status: "REVIEW", message: "Stored order does not match the integration request.", deliveryMessage: "" };
@@ -75,11 +78,16 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       const existing = await pool.query("SELECT * FROM eldorado_integration_orders WHERE external_id = $1", [externalId]);
       if (existing.rows.length) {
         if (existing.rows[0].request_hash !== hash) return res.status(409).json({ message: "This Eldorado order already has a different request. Review the existing order." });
-        return res.json(await serialize(existing.rows[0], publicBase));
+        const previous = await serialize(existing.rows[0], publicBase);
+        // Only a definite rejection before an order existed can be resumed.
+        // Unknown results and already-persisted orders remain read-only.
+        if (previous.status !== "INSUFFICIENT_STOCK" || !readBlockedStock(existing.rows[0])) return res.json(previous);
       }
       await validateInvite({ kind, invite });
-      const uniqid = crypto.randomUUID();
-      const inserted = await pool.query("INSERT INTO eldorado_integration_orders (external_id, uniqid, kind, amount, request_hash, state) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (external_id) DO NOTHING RETURNING *", [externalId, uniqid, kind, amount, hash, "creating"]);
+      const uniqid = existing.rows[0]?.uniqid || crypto.randomUUID();
+      const inserted = existing.rows.length
+        ? await pool.query("UPDATE eldorado_integration_orders SET state='creating', error='' WHERE external_id=$1 AND state='blocked_stock' AND request_hash=$2 RETURNING *", [externalId, hash])
+        : await pool.query("INSERT INTO eldorado_integration_orders (external_id, uniqid, kind, amount, request_hash, state) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (external_id) DO NOTHING RETURNING *", [externalId, uniqid, kind, amount, hash, "creating"]);
       if (!inserted.rows.length) {
         const concurrent = await pool.query("SELECT * FROM eldorado_integration_orders WHERE external_id=$1", [externalId]);
         if (concurrent.rows[0].request_hash !== hash) return res.status(409).json({ message: "Concurrent request differs from the existing order." });
@@ -100,11 +108,22 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       };
       let status = 200, responseBody, thrown;
       const response = { status(code) { status = code; return this; }, json(value) { responseBody = value; return this; } };
-      await (kind === "members" ? createMembers : createBoosts)(Object.assign(Object.create(req), { body, integrationOrderId: uniqid }), response, error => { thrown = error; });
+      try {
+        await (kind === "members" ? createMembers : createBoosts)(Object.assign(Object.create(req), { body, integrationOrderId: uniqid }), response, error => { thrown = error; });
+      } catch (error) { thrown = error; }
+      let saved = inserted.rows[0];
       if (thrown || status >= 400 || !responseBody?.uniqid) {
-        await pool.query("UPDATE eldorado_integration_orders SET state='review', error=$2 WHERE external_id=$1", [externalId, "Order creation needs review. Check stock and the saved order before resubmitting."]);
-      } else await pool.query("UPDATE eldorado_integration_orders SET state='created' WHERE external_id=$1", [externalId]);
-      res.json(await serialize(inserted.rows[0], publicBase));
+        const blocked = blockedMemberStock({ kind, amount, status, body: responseBody, error: thrown, multiCategory: Boolean(categoryAllocations?.length) });
+        const actual = blocked ? await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [uniqid]) : { rows: [] };
+        const state = blocked && !actual.rows.length ? "blocked_stock" : "review";
+        const error = state === "blocked_stock" ? JSON.stringify(blocked) : "Order creation needs review. Check stock and the saved order before resubmitting.";
+        await pool.query("UPDATE eldorado_integration_orders SET state=$2, error=$3 WHERE external_id=$1", [externalId, state, error]);
+        saved = { ...saved, state, error };
+      } else {
+        await pool.query("UPDATE eldorado_integration_orders SET state='created' WHERE external_id=$1", [externalId]);
+        saved = { ...saved, state: "created" };
+      }
+      res.json(await serialize(saved, publicBase));
     } catch (error) { if (error.code && error.statusCode) return res.status(error.statusCode).json({ code: error.code, message: error.message }); next(error); }
   });
 }
