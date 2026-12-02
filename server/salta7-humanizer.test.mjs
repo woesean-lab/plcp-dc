@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
 import { createSalta7Client } from "./salta7.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 
@@ -86,6 +89,35 @@ function humanizer(client) {
   });
   return { service, jobs, assets };
 }
+
+test("production Humanizer wiring strips the optional fourth 2FA field before extracting the account token", async () => {
+  const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const functions = ["extractDcordApiToken", "removeBoostTokenTwoFactor"].map(name =>
+    ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(ast));
+  const wiring = ast.statements.find(node => ts.isVariableStatement(node)
+    && node.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "salta7Humanizer")).getText(ast);
+  const transport = api({ changed: { name: true } });
+  const scope = { createSalta7Humanizer, salta7Client: transport.client, humanizerJobs: new Map(),
+    normalizeHumanizerEnabledFields: value => value,
+    getHumanizerJobSnapshot: job => structuredClone(job), forEachWithConcurrency: workers };
+  vm.runInNewContext([...functions, wiring, "this.service = salta7Humanizer;"].join("\n"), scope);
+  const tokens = ["actual-token", "mail@example.test:pass;word:actual-token", "mail@example.test:pass;word:actual-token:TWOFACTORSECRET"];
+  const savedPackage = { payload: { enabledFields: ["displayName"], displayNames: ["Example"] } };
+  for (const [index, token] of tokens.entries()) {
+    const result = await scope.service.run("order", [token], savedPackage, `job-${index}`);
+    assert.equal(result.succeeded, 1);
+    assert.equal(result.status, "completed");
+  }
+  const requests = transport.calls.filter(call => call.path === "/task/create").map(call => JSON.parse(call.body));
+  assert.equal(requests.length, tokens.length);
+  for (const request of requests) {
+    assert.deepEqual(request, { tool: "humanize", tokens: ["actual-token"], humanize: { name: "Example" } });
+  }
+  assert.ok(!JSON.stringify(transport.calls).includes("TWOFACTORSECRET"));
+  assert.ok(!JSON.stringify(transport.calls).includes("pass;word"));
+  assert.equal(tokens[2], "mail@example.test:pass;word:actual-token:TWOFACTORSECRET");
+});
 
 test("saved package values, avatars and HypeSquad map to Salta7; skipped Username is explicitly reported", async () => {
   const calls = [], progress = [];

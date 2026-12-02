@@ -5529,7 +5529,9 @@ async function loadSalta7ApiKey() {
 
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
 const salta7Humanizer = createSalta7Humanizer({
-  client: salta7Client, jobs: humanizerJobs, enabledFields: normalizeHumanizerEnabledFields, extractToken: extractDcordApiToken,
+  client: salta7Client, jobs: humanizerJobs, enabledFields: normalizeHumanizerEnabledFields,
+  // Stock may end in a fourth 2FA field; never submit that field as the account token.
+  extractToken: token => extractDcordApiToken(removeBoostTokenTwoFactor(token)),
   snapshot: getHumanizerJobSnapshot, concurrency: forEachWithConcurrency,
   loadAvatar: async id => {
     const result = await pool.query("SELECT mime_type, image_data FROM humanizer_avatar_assets WHERE id = $1 LIMIT 1", [id]);
