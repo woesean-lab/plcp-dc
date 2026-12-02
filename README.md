@@ -209,7 +209,7 @@ Failed or uncertain deliveries are kept separate as delivery issues until resolv
 they are not treated as successfully completed customer periods.
 Run lifecycle checks with `node --test server/rotating-boost-stock.test.mjs`.
 
-For a one-off test on an existing COMPLETED order, run these from the project
+For a one-off test on an existing order's delivered Rotating accounts, run these from the project
 directory with the application's database and admin-password environment loaded:
 
 Deploy the version containing this tool first. The Docker runtime copies the
@@ -226,7 +226,8 @@ statuses without saving. The second atomically changes that order and its curren
 In use assignments. End times use each account's original successful delivery time
 plus seven days. Elapsed assignments move into history and become Available when
 their remaining Nitro subscription permits it. The token subscription clock,
-unrelated orders and the default duration stay unchanged. Pending/uncertain tasks
+unrelated orders and the default duration stay unchanged. This maintenance command
+does not require the order's overall status to be COMPLETED. Pending/uncertain tasks
 and assignments no longer attached to the order are rejected. Run this tool on the
 server; it does not load `.env` automatically (use `node --env-file=.env tools/...`
 when the app's environment is stored there).

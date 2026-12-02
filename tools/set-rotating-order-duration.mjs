@@ -10,7 +10,6 @@ const usage = "node tools/set-rotating-order-duration.mjs --order ORDER_ID --day
 export function planDurationChange(order, accounts, days, now = Date.now()) {
   if (!isValidRotatingDurationDays(days)) throw new Error("Duration must be a whole number from 7 to 87 days.");
   if (!order?.uniqid || order.boostStockPool !== "rotating") throw new Error("Choose an existing Rotating order.");
-  if (order.status !== "COMPLETED") throw new Error("The order must be COMPLETED before changing its duration.");
   if (order.dcordResults?.some(result => result.taskPending || result.transportUncertain || ["queued", "joining", "processing", "verifying", "pending"].includes(String(result.status).toLowerCase()))) {
     throw new Error("The order still has unconfirmed delivery tasks.");
   }

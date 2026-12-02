@@ -35,9 +35,14 @@ test("recent deliveries retain their remaining seven-day period and subscription
   assert.equal(plan.rows[0].subscriptionStartedAt, undefined);
 });
 
-test("maintenance rejects regular, running, uncertain, unstarted and already-reassigned orders", () => {
+test("one-off maintenance accepts delivered assignments regardless of the order's overall status", () => {
+  for (const status of ["COMPLETED", "PARTIAL", "PROCESS", "PAUSED", "WAITING", "ERROR"]) {
+    assert.equal(planDurationChange({ ...order, status }, [row], 7, now).expiredDeliveries, 1);
+  }
+});
+
+test("maintenance rejects regular, unconfirmed, unstarted and already-reassigned deliveries", () => {
   assert.throws(() => planDurationChange({ ...order, boostStockPool: "regular" }, [row], 7, now), /Rotating order/);
-  assert.throws(() => planDurationChange({ ...order, status: "PROCESS" }, [row], 7, now), /COMPLETED/);
   assert.throws(() => planDurationChange({ ...order, dcordResults: [{ taskPending: true }] }, [row], 7, now), /unconfirmed/);
   assert.throws(() => planDurationChange(order, [{ ...row, status: "reserved" }], 7, now), /In use/);
   assert.throws(() => planDurationChange(order, [{ ...row, orderId: "new-order" }], 7, now), /no current/);
