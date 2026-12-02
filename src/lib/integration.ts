@@ -346,7 +346,7 @@ export interface AvailabilityResponse {
   breakdown?: CommunityAvailabilityBreakdown;
 }
 
-export async function checkAvailableAmount(service: string, id: string, duration = 1, categoryId?: string, joinMethod?: "create_invite" | "experimental_join" | "directly", resolvedGuildId?: string, boostStockPool = "regular"): Promise<AvailabilityResponse> {
+export async function checkAvailableAmount(service: string, id: string, duration = 1, categoryId?: string, joinMethod?: "create_invite" | "experimental_join" | "directly", resolvedGuildId?: string, boostStockPool = "regular", rotatingDurationDays?: number): Promise<AvailabilityResponse> {
   if (isCommunityService(service)) {
     return requestJson<AvailabilityResponse>(
       `/api/community/availability?invite=${encodeURIComponent(id)}&service=${encodeURIComponent(service)}${categoryId ? `&categoryId=${encodeURIComponent(categoryId)}` : ""}${joinMethod ? `&joinMethod=${encodeURIComponent(joinMethod)}` : ""}${resolvedGuildId ? `&guildId=${encodeURIComponent(resolvedGuildId)}` : ""}`
@@ -354,7 +354,7 @@ export async function checkAvailableAmount(service: string, id: string, duration
   }
   if (isBoostService(service)) {
     return requestJson<AvailabilityResponse>(
-      `/api/dcord/boost-stock?duration=${encodeURIComponent(duration)}&pool=${encodeURIComponent(boostStockPool)}`
+      `/api/dcord/boost-stock?duration=${encodeURIComponent(duration)}&pool=${encodeURIComponent(boostStockPool)}${boostStockPool === "rotating" && rotatingDurationDays !== undefined ? `&rotatingDurationDays=${encodeURIComponent(rotatingDurationDays)}` : ""}`
     );
   }
 

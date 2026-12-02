@@ -135,6 +135,7 @@ export interface CreateOrderPayload {
   delay?: number;
   duration?: BoostDuration;
   boostStockPool?: "regular" | "rotating";
+  rotatingDurationDays?: number;
   useProxy?: boolean;
   concurrency?: number;
   allowMembershipScreening?: boolean;
@@ -153,6 +154,7 @@ export interface CreateOrderPayload {
 }
 
 export interface CreateOrderResponse {
+  rotatingDurationDays?: number;
   concurrency?: number;
   automaticBot?: boolean;
   botApplicationId?: string;
@@ -212,6 +214,7 @@ export interface OrderStatusResponse {
   removeTwoFactor?: boolean;
   customerReactions?: CustomerOrderReactions;
   boostStockPool?: BoostStockPool;
+  rotatingDurationDays?: number;
   uniqid: string;
   status?: OrderStatus;
   details?: string;
@@ -310,6 +313,7 @@ export interface TrackedOrder {
   removeTwoFactor?: boolean;
   customerReactions?: OrderReactionOverview;
   boostStockPool?: BoostStockPool;
+  rotatingDurationDays?: number;
   uniqid: string;
   provider?: OrderProvider;
   service?: ServiceType;
@@ -431,7 +435,8 @@ export interface RotatingBoostAccount {
   serverId?: string | null;
   startedAt?: string | null;
   customerEndsAt?: string | null;
-  history: { orderId?: string; serverName?: string; startedAt?: string; customerEndsAt?: string; releasedAt: string }[];
+  rotatingDurationDays?: number | null;
+  history: { orderId?: string; serverName?: string; startedAt?: string; customerEndsAt?: string; rotatingDurationDays?: number; releasedAt: string }[];
 }
 
 export interface BoostTokenStockInput {
@@ -449,6 +454,7 @@ export interface BoostTokenStockSnapshot {
 
 export interface BoostUsedToken {
   boostStockPool?: "regular" | "rotating";
+  rotatingDurationDays?: number;
   id: string;
   token: string;
   redactedToken?: string;

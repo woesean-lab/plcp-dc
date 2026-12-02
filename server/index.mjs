@@ -31,6 +31,7 @@ import pg from "pg";
 import { SocksProxyAgent } from "socks-proxy-agent";
 import WebSocket from "ws";
 import { createRotatingBoostStock } from "./rotating-boost-stock.mjs";
+import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
 import { createRotatingBoostOnliner } from "./rotating-boost-onliner.mjs";
 import { planCommunityOnlinerDisconnect } from "./community-onliner-disconnect.mjs";
 import { canPublicLeaveAll, claimPublicLeaveAll, communityLeaveRunning, hideCommunityLeaveInformation, publicLeaveAllAllowedByCategories } from "./public-community-leave.mjs";
@@ -5470,6 +5471,7 @@ async function revealDcordOrderTokens(order) {
         redactedToken: redactToken(assignedTokens[index]),
         duration: order.duration,
         boostStockPool: order.boostStockPool === "rotating" ? "rotating" : "regular",
+        rotatingDurationDays: order.boostStockPool === "rotating" ? getRotatingDurationDays(order) : undefined,
         orderId: order.uniqid,
         serverId: order.serverId,
         serverName: order.serverName,
@@ -5593,6 +5595,7 @@ function normalizeUsedBoostTokenHistory(value) {
         token,
         redactedToken: String(item.redactedToken ?? redactToken(token)),
         boostStockPool: ["regular", "rotating"].includes(item.boostStockPool) ? item.boostStockPool : undefined,
+        rotatingDurationDays: item.boostStockPool === "rotating" ? getRotatingDurationDays(item) : undefined,
         duration,
         orderId: typeof item.orderId === "string" ? item.orderId : undefined,
         serverId: typeof item.serverId === "string" ? item.serverId : undefined,
@@ -5846,6 +5849,7 @@ async function mutateUsedBoostTokenHistory(mutator) {
 async function recordUsedBoostToken({ token, duration, order, replacementFor }) {
   const entry = {
     boostStockPool: order?.boostStockPool === "rotating" ? "rotating" : "regular",
+    rotatingDurationDays: order?.boostStockPool === "rotating" ? getRotatingDurationDays(order) : undefined,
     id: crypto.randomUUID(),
     token,
     redactedToken: redactToken(token),
@@ -8681,7 +8685,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
     const tokenStartedAt = Date.now();
     const existingTaskId = results[index]?.dcordTaskId;
     if (order.boostStockPool === "rotating" && !existingTaskId && !(await rotatingBoostStock.canSubmit(orderId, token))) {
-      results[index] = { ...results[index], status: "insufficient_duration", joinStatus: "not started", boostStatus: "not started", boostMessage: "This rotating account is no longer available for a full 30-day delivery. Review it in Rotating stock." };
+      results[index] = { ...results[index], status: "insufficient_duration", joinStatus: "not started", boostStatus: "not started", boostMessage: `This rotating account is no longer available for a full ${getRotatingDurationDays(order)}-day delivery. Review it in Rotating stock.` };
       await saveCurrentProgress();
       await runNextToken();
       return;
@@ -14880,10 +14884,14 @@ app.post("/api/dcord/rotating-stock/move", requireSession, async (req, res, next
 app.get("/api/dcord/boost-stock", requireSession, async (req, res, next) => {
   try {
     const duration = Number.parseInt(req.query.duration, 10);
+    const rotatingDurationDays = req.query.rotatingDurationDays === undefined ? ROTATING_DEFAULT_DAYS : Number(req.query.rotatingDurationDays);
+    if (req.query.pool === "rotating" && !isValidRotatingDurationDays(rotatingDurationDays)) {
+      return res.status(400).json({ message: `Choose a Rotating duration between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} whole days.` });
+    }
     const stock = await loadBoostTokenStock();
     const summary = summarizeBoostTokenStock(stock);
     const availableTokens = req.query.pool === "rotating"
-      ? (await rotatingBoostStock.list()).filter((row) => row.status === "available").length
+      ? (await rotatingBoostStock.list()).filter((row) => isRotatingAccountAvailable(row, rotatingDurationDays)).length
       : duration === 3 ? summary.threeMonth : summary.oneMonth;
     if (String(req.query.includeTokens ?? "") === "true") {
       return res.json({
@@ -15145,8 +15153,14 @@ async function createBoostOrder(req, res, next) {
     const amount = Number.parseInt(req.body?.amount, 10);
     const duration = Number.parseInt(req.body?.duration, 10);
     const boostStockPool = req.body?.boostStockPool === "rotating" ? "rotating" : "regular";
+    const rotatingDurationDays = boostStockPool === "rotating"
+      ? req.body?.rotatingDurationDays === undefined ? ROTATING_DEFAULT_DAYS : req.body.rotatingDurationDays
+      : undefined;
+    if (boostStockPool === "rotating" && !isValidRotatingDurationDays(rotatingDurationDays)) {
+      return res.status(400).json({ message: `Choose a Rotating duration between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} whole days.` });
+    }
     if (boostStockPool === "rotating" && duration !== 1) {
-      return res.status(400).json({ message: "Rotating stock is only available for 30-day orders." });
+      return res.status(400).json({ message: "Choose a duration in days for Rotating stock." });
     }
     const useProxy = boostProvider !== "salta7" && boostStockPool !== "rotating";
     const requestedConcurrency = (await readBoostConcurrencySettings()).boosts;
@@ -15190,7 +15204,7 @@ async function createBoostOrder(req, res, next) {
 
     const uniqid = req.integrationOrderId || createDcordOrderId();
     const rotatingReservation = boostStockPool === "rotating"
-      ? await rotatingBoostStock.reserveForDelivery(requiredTokens, { uniqid, serverName: serverInfo.guildName, serverId: serverInfo.guildId })
+      ? await rotatingBoostStock.reserveForDelivery(requiredTokens, { uniqid, serverName: serverInfo.guildName, serverId: serverInfo.guildId, rotatingDurationDays })
       : null;
     const selectedTokens = rotatingReservation
       ? rotatingReservation.tokens
@@ -15222,6 +15236,7 @@ async function createBoostOrder(req, res, next) {
       added: 0,
       duration,
       boostStockPool,
+      rotatingDurationDays,
       useProxy,
       concurrency,
       isEldoradoSale: req.body?.isEldoradoSale !== false,
@@ -15269,6 +15284,7 @@ async function createBoostOrder(req, res, next) {
       serverName: order.serverName,
       serverMemberCount: order.serverMemberCount,
       stock: summarizeBoostTokenStock(nextStock),
+      rotatingDurationDays,
       concurrency: order.concurrency
     });
   } catch (error) {

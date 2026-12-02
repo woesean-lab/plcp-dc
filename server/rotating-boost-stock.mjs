@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
+import { ROTATING_DAY_MS, ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, ROTATING_BUFFER_DAYS, ROTATING_SUBSCRIPTION_DAYS, getRotatingDurationDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
 
-export const BOOST_PERIOD_MS = 30 * 86400_000;
-export const BOOST_BUFFER_MS = 3 * 86400_000;
-export const BOOST_SUBSCRIPTION_MS = 90 * 86400_000;
+export const BOOST_PERIOD_MS = ROTATING_DEFAULT_DAYS * ROTATING_DAY_MS;
+export const BOOST_BUFFER_MS = ROTATING_BUFFER_DAYS * ROTATING_DAY_MS;
+export const BOOST_SUBSCRIPTION_MS = ROTATING_SUBSCRIPTION_DAYS * ROTATING_DAY_MS;
 export const tokenIdentity = (token) => {
   const parts = String(token).trim().split(":");
   return parts.length >= 3 ? parts[2] : parts[0];
@@ -13,12 +14,12 @@ const fail = (message) => { throw Object.assign(new Error(message), { statusCode
 function finishAssignment(row, now) {
   row.history = [...(row.history ?? []), {
     orderId: row.orderId, serverName: row.serverName, reservedAt: row.reservedAt, startedAt: row.startedAt,
-    customerEndsAt: row.customerEndsAt, releasedAt: new Date(now).toISOString()
+    customerEndsAt: row.customerEndsAt, rotatingDurationDays: getRotatingDurationDays(row), releasedAt: new Date(now).toISOString()
   }];
   Object.assign(row, {
-    status: Date.parse(row.expiresAt) >= now + BOOST_PERIOD_MS + BOOST_BUFFER_MS ? "available" : "expired",
+    status: Date.parse(row.expiresAt) >= now + ROTATING_MIN_DAYS * ROTATING_DAY_MS + BOOST_BUFFER_MS ? "available" : "expired",
     orderId: null, orderIndex: null, serverName: null, serverId: null,
-    reservedAt: null, startedAt: null, customerEndsAt: null
+    reservedAt: null, startedAt: null, customerEndsAt: null, rotatingDurationDays: null
   });
 }
 
@@ -47,8 +48,9 @@ export function refreshRotatingRows(rows, now = Date.now()) {
       finishAssignment(released, now);
       return released;
     }
-    if (row.status === "available" && row.expiresAt && Date.parse(row.expiresAt) < now + BOOST_PERIOD_MS + BOOST_BUFFER_MS) {
-      return { ...row, status: "expired" };
+    if (["available", "expired"].includes(row.status) && row.expiresAt) {
+      const status = Date.parse(row.expiresAt) >= now + ROTATING_MIN_DAYS * ROTATING_DAY_MS + BOOST_BUFFER_MS ? "available" : "expired";
+      if (status !== row.status) return { ...row, status };
     }
     return row;
   });
@@ -64,7 +66,8 @@ export function syncRotatingOrder(rows, order, now = Date.now()) {
         const deliveredAt = Date.parse(result.deliveredAt);
         const startedAt = Number.isFinite(deliveredAt) ? Math.min(deliveredAt, now) : now;
         row.startedAt = new Date(startedAt).toISOString();
-        row.customerEndsAt = new Date(startedAt + BOOST_PERIOD_MS).toISOString();
+        row.rotatingDurationDays = getRotatingDurationDays(row.rotatingDurationDays == null ? order : row);
+        row.customerEndsAt = new Date(startedAt + row.rotatingDurationDays * ROTATING_DAY_MS).toISOString();
       }
       row.status = "in_use";
       if (Date.parse(row.customerEndsAt) <= now) finishAssignment(row, now);
@@ -79,20 +82,22 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
   const key = "dcord_rotating_boost_stock";
   async function reserveRows(rows, count, order, offset) {
     if (!Number.isSafeInteger(count) || count < 1) fail("Choose a valid account count.");
+    const days = order.rotatingDurationDays === undefined ? ROTATING_DEFAULT_DAYS : order.rotatingDurationDays;
+    if (!isValidRotatingDurationDays(days)) throw Object.assign(new Error(`Choose a Rotating duration between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} whole days.`), { statusCode: 400 });
     if (rows.some((row) => row.orderId === order.uniqid && row.orderIndex >= offset && row.orderIndex < offset + count && ["reserved", "in_use"].includes(row.status))) {
       fail("These order slots already have reserved accounts.");
     }
-    const available = rows.filter((row) => row.status === "available")
-      .sort((a, b) => (a.expiresAt ? Date.parse(a.expiresAt) : Infinity) - (b.expiresAt ? Date.parse(b.expiresAt) : Infinity));
-    if (available.length < count) fail(`Only ${available.length * 2} rotating boosts are available for 30 days.`);
-    const selected = available.slice(0, count);
     const now = Date.now();
+    const available = rows.filter((row) => isRotatingAccountAvailable(row, days, now))
+      .sort((a, b) => (a.expiresAt ? Date.parse(a.expiresAt) : Infinity) - (b.expiresAt ? Date.parse(b.expiresAt) : Infinity));
+    if (available.length < count) fail(`Only ${available.length * 2} rotating boosts are available for ${days} days.`);
+    const selected = available.slice(0, count);
     selected.forEach((row, index) => Object.assign(row, {
       subscriptionStartedAt: row.subscriptionStartedAt ?? new Date(now).toISOString(),
       expiresAt: row.expiresAt ?? new Date(now + BOOST_SUBSCRIPTION_MS).toISOString(),
       status: "reserved", orderId: order.uniqid, orderIndex: offset + index,
       serverName: order.serverName, serverId: order.serverId, reservedAt: new Date(now).toISOString(),
-      startedAt: null, customerEndsAt: null
+      startedAt: null, customerEndsAt: null, rotatingDurationDays: days
     }));
     return { tokens: selected.map((row) => row.token), proxies: [] };
   }
@@ -198,14 +203,14 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
       const ids = tokens ? new Set(tokens.map(fingerprint)) : null;
       for (const row of rows) {
         if (row.orderId === orderId && row.status === "reserved" && (!ids || ids.has(row.fingerprint))) {
-          Object.assign(row, { status: "available", orderId: null, orderIndex: null, serverName: null, serverId: null, reservedAt: null });
+          Object.assign(row, { status: "available", orderId: null, orderIndex: null, serverName: null, serverId: null, reservedAt: null, rotatingDurationDays: null });
         }
       }
     }),
     canSubmit: (orderId, token) => mutate((rows) => {
       const row = rows.find((item) => item.orderId === orderId && item.fingerprint === fingerprint(token));
       if (!row || row.status !== "reserved") return false;
-      if (Date.parse(row.expiresAt) < Date.now() + BOOST_PERIOD_MS) {
+      if (!(Date.parse(row.expiresAt) >= Date.now() + getRotatingDurationDays(row) * ROTATING_DAY_MS)) {
         row.status = "review";
         return false;
       }

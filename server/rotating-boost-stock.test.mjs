@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { createRotatingBoostStock, refreshRotatingRows, syncRotatingOrder, tokenIdentity, BOOST_PERIOD_MS, BOOST_SUBSCRIPTION_MS } from "./rotating-boost-stock.mjs";
 
 import { createRotatingTokenChecker } from "./rotating-token-check.mjs";
+import { isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
 
 const day = 86400_000;
 const later = (days) => new Date(Date.now() + days * day).toISOString();
@@ -293,7 +294,7 @@ test("releasing an account with too little time retires it instead of reselling"
   await seed(["token"], later(40));
   await stock.reserve(1, { uniqid: "o" });
   await stock.sync({ uniqid: "o", dcordResults: [{ status: "success", boosted: true }] });
-  const rows = read(); rows[0].expiresAt = later(20); rows[0].customerEndsAt = later(-1); write(rows);
+  const rows = read(); rows[0].expiresAt = later(9); rows[0].customerEndsAt = later(-1); write(rows);
   const [released] = await stock.list();
   assert.equal(released.status, "expired");
   await assert.rejects(stock.reserve(1, { uniqid: "next" }), /Only 0/);
@@ -483,4 +484,87 @@ test("bulk polling can finish after selected accounts are removed without restor
   const client = { createTokenChecks: async () => "bulk", getTokenChecks: async () => { await f.stock.removeMany(rows.map(row => row.id)); return [{ status: "valid" }, { status: "valid" }]; } };
   const service = createRotatingTokenChecker({ stock: f.stock, client });
   await service.startMany(rows.map(row => row.id)); await service.refresh(); assert.deepEqual(await f.stock.list(), []);
+});
+
+test("chosen day periods survive reservation, delivery, restart and automatic reuse without resetting the subscription", async t => {
+  let clock = Date.now(); t.mock.method(Date, "now", () => clock);
+  for (const days of [7, 14, 30, 45, 87]) {
+    const f = fixture(); await f.seed(["token"], later(90));
+    const order = { uniqid: `order-${days}`, rotatingDurationDays: days, dcordResults: [{ boosted: true, deliveredAt: new Date(clock).toISOString() }] };
+    f.orders.set(order.uniqid, order);
+    await f.stock.reserveForDelivery(1, order);
+    assert.equal(f.read()[0].rotatingDurationDays, days);
+    const subscriptionEnd = f.read()[0].expiresAt;
+    await f.stock.sync(order);
+    const endsAt = clock + days * day;
+    assert.equal(Date.parse(f.read()[0].customerEndsAt), endsAt);
+    clock += day;
+    assert.equal(Date.parse((await f.reopen().list())[0].customerEndsAt), endsAt);
+    clock = endsAt;
+    const [released] = await f.reopen().list();
+    assert.equal(released.status, days === 87 ? "expired" : "available");
+    assert.equal(released.history[0].rotatingDurationDays, days);
+    assert.equal(released.expiresAt, subscriptionEnd);
+    assert.equal(released.orderId, null);
+  }
+});
+
+test("shorter orders reuse accounts below the old 33-day threshold while longer orders require their full buffered period", async t => {
+  const clock = Date.now(); t.mock.method(Date, "now", () => clock);
+  const f = fixture(); await f.seed(["token"], later(20));
+  const rows = f.read(); rows[0].status = "expired"; f.write(rows);
+  const [available] = await f.stock.list();
+  assert.equal(available.status, "available");
+  assert.equal(isRotatingAccountAvailable(available, 7), true);
+  assert.equal(isRotatingAccountAvailable(available, 14), true);
+  assert.equal(isRotatingAccountAvailable(available, 30), false);
+  await assert.rejects(f.stock.reserveForDelivery(1, { uniqid: "long", rotatingDurationDays: 30 }), /Only 0.*30 days/);
+  assert.equal(f.read()[0].orderId, undefined);
+  assert.deepEqual((await f.stock.reserveForDelivery(1, { uniqid: "short", rotatingDurationDays: 14 })).tokens, ["token"]);
+});
+
+test("availability enforces exact buffer boundaries and rejects invalid expiry data", () => {
+  const now = Date.now();
+  for (const days of [7, 14, 30, 87]) {
+    const row = { status: "available", expiresAt: new Date(now + (days + 3) * day).toISOString() };
+    assert.equal(isRotatingAccountAvailable(row, days, now), true);
+    assert.equal(isRotatingAccountAvailable(row, days, now + 1), false);
+    assert.equal(isRotatingAccountAvailable({ ...row, status: "reserved" }, days, now), false);
+  }
+  assert.equal(isRotatingAccountAvailable({ status: "available", expiresAt: "invalid" }, 7, now), false);
+});
+
+test("invalid custom periods fail atomically and missing legacy periods still reserve 30 days", async () => {
+  const f = fixture(); await f.seed(["token"], later(90));
+  const before = f.read();
+  for (const days of [0, 6, 88, 7.5, "14", null, NaN]) {
+    await assert.rejects(f.stock.reserveForDelivery(1, { uniqid: "invalid", rotatingDurationDays: days }), { statusCode: 400 });
+    assert.deepEqual(f.read(), before);
+  }
+  await f.stock.reserveForDelivery(1, { uniqid: "legacy" });
+  assert.equal(f.read()[0].rotatingDurationDays, 30);
+});
+
+test("dispatch and replacements use the reserved period and aborting clears only the unused assignment", async () => {
+  const f = fixture(); await f.seed(["token"], later(20));
+  await f.stock.reserveForDelivery(1, { uniqid: "custom", rotatingDurationDays: 14 }, 2);
+  assert.equal(await f.stock.canSubmit("custom", "token"), true);
+  assert.equal(f.read()[0].orderIndex, 2);
+  const rows = f.read(); rows[0].expiresAt = later(13); f.write(rows);
+  assert.equal(await f.stock.canSubmit("custom", "token"), false);
+  const fresh = fixture(); await fresh.seed(["new-token"], later(90));
+  await fresh.stock.reserveForDelivery(1, { uniqid: "unused", rotatingDurationDays: 7 });
+  await fresh.stock.abortUnsubmitted("unused");
+  assert.equal(fresh.read()[0].rotatingDurationDays, null);
+  await fresh.stock.reserveForDelivery(1, { uniqid: "next", rotatingDurationDays: 14 });
+  assert.equal(fresh.read()[0].rotatingDurationDays, 14);
+});
+
+test("existing started assignments retain their saved end time when a different duration appears in an order snapshot", () => {
+  const now = Date.now();
+  const startedAt = new Date(now).toISOString();
+  const customerEndsAt = new Date(now + 30 * day).toISOString();
+  const rows = [{ orderId: "legacy", orderIndex: 0, status: "in_use", startedAt, customerEndsAt, expiresAt: later(90) }];
+  syncRotatingOrder(rows, { uniqid: "legacy", rotatingDurationDays: 7, dcordResults: [{ boosted: true }] }, now + day);
+  assert.equal(rows[0].customerEndsAt, customerEndsAt);
 });

@@ -46,6 +46,8 @@ export async function saveTrackedOrders(orders: TrackedOrder[]) {
     delay: order.delay,
     statusDelay: order.statusDelay,
     duration: order.duration,
+    boostStockPool: order.boostStockPool,
+    rotatingDurationDays: order.rotatingDurationDays,
     useProxy: order.useProxy,
     boostProvider: order.boostProvider,
     concurrency: order.concurrency,

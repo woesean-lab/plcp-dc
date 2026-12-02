@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import * as rotatingDuration from "../shared/rotating-duration.mjs";
 
 const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -22,6 +23,7 @@ function fixture(replies = [invite()], { botToken = "test-bot", info = serverInf
   let stockReads = 0, stockWrites = 0;
   const stock = { oneMonth: ["stock-token"], threeMonth: [] };
   const scope = {
+    ...rotatingDuration,
     URL,
     getCommunityOAuthConfig: async () => ({ botToken }),
     requestDiscord: async (path, options) => {

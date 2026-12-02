@@ -1,4 +1,5 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { communityInviteRestrictionSummary } from "../../shared/community-invite-restriction.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedDescription } from "../../shared/community-speed.mjs";
 import { PaginatedList } from "../components/ListPagination";
@@ -556,7 +557,7 @@ export default function OrderPage() {
     .map((item) => item.index);
   const summary = isDcordProvider
     ? [
-        { label: "Duration", value: result?.boostStockPool === "rotating" ? "30 Days · Rotating stock" : result?.duration === 1 || result?.duration === 3 ? `${result.duration} Month` : "-" },
+        { label: "Duration", value: result?.boostStockPool === "rotating" ? `${getRotatingDurationDays(result)} Days · Rotating stock` : result?.duration === 1 || result?.duration === 3 ? `${result.duration} Month` : "-" },
         { label: "Token progress", value: `${dcordCompletedTokenCount}/${result?.tokenCount ?? "-"}` }
       ]
     : [

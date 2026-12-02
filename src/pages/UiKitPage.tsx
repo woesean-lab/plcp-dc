@@ -19,6 +19,7 @@ import { OrderReactionOption } from "../components/OrderReactionOption";
 import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDialog";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { BoostStockCounts } from "../components/BoostStockCounts";
+import { RotatingDurationField } from "../components/RotatingDurationField";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
 import { OrderReactionAccessCard } from "../components/OrderReactionAccessCard";
@@ -392,6 +393,16 @@ function BoostServiceExample() {
   return <div className="ui-ref-stack"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled boost services" /><BoostServiceField value={provider} onChange={setProvider} disabled={disabled} /></div>;
 }
 
+function RotatingDurationExample() {
+  const [days, setDays] = useState("30");
+  const [selected, setSelected] = useState(true);
+  const [disabled, setDisabled] = useState(false);
+  return <div className="ui-ref-stack">
+    <div className="ui-ref-row"><Switch checked={selected} onCheckedChange={setSelected} aria-label="Preview Rotating selected" /><span className="ui-ref-hint">Rotating selected</span><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled Rotating duration" /><span className="ui-ref-hint">Disabled</span></div>
+    {selected ? <RotatingDurationField value={days} onChange={setDays} disabled={disabled} /> : <p className="ui-ref-hint">Duration in days is shown only for Rotating stock.</p>}
+  </div>;
+}
+
 function BotSyncProgressExample() {
   const [state, setState] = useState("running");
   const [compact, setCompact] = useState(false);
@@ -561,6 +572,7 @@ export default function UiKitPage() {
         {visible("fields") ? <Section id="fields">
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
           <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} />'}><BoostServiceExample /></Example>
+          <Example title="Rotating duration" source="src/components/RotatingDurationField.tsx · shared/rotating-duration.mjs" code={'{pool === "rotating" ? <RotatingDurationField value={days} onChange={setDays} disabled={creating} /> : null}\n// Shared Input and compact presets; 7–87 whole days, default 30.\n// Shown below the stock source options. The saved order controls availability and reuse.'}><RotatingDurationExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>
             <BoostStockLoadingExample />
           </Example>

@@ -1,4 +1,6 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { RotatingDurationField } from "../components/RotatingDurationField";
+import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../../shared/rotating-duration.mjs";
 import { OAuthBotTargetField } from "../components/OAuthBotTargetField";
 import { BotSettingsDialog } from "../components/BotSettingsDialog";
 import { getCommunitySpeedRange, getCommunitySpeedLabel } from "../../shared/community-speed.mjs";
@@ -180,6 +182,7 @@ const EMPTY_FORM = {
   delay: 1,
   duration: 1 as 1 | 3,
   boostStockPool: "regular" as "regular" | "rotating",
+  rotatingDurationDays: String(ROTATING_DEFAULT_DAYS),
   boostProvider: "salta7" as BoostServiceChoice,
   useProxy: true,
   communityCategoryId: "offline",
@@ -820,7 +823,8 @@ export default function HomePage() {
     setForm((current) => ({ ...current, communityJoinMethod: selectedCommunityJoinMethods[0] }));
   }, [form.communityJoinMethod, selectedCommunityJoinMethods.join("|"), selectedIsCommunity]);
   const rotatingCapacity = rotatingAccounts.filter((row) => row.status === "available").length * 2;
-  const selectedBoostCapacity = form.boostStockPool === "rotating" ? rotatingCapacity : form.duration === 3 ? boostStock.threeMonth * 2 : boostStock.oneMonth * 2;
+  const rotatingOrderCapacity = rotatingAccounts.filter(row => isRotatingAccountAvailable(row, Number(form.rotatingDurationDays))).length * 2;
+  const selectedBoostCapacity = form.boostStockPool === "rotating" ? rotatingOrderCapacity : form.duration === 3 ? boostStock.threeMonth * 2 : boostStock.oneMonth * 2;
 
   const regularUsedBoostTokens = useMemo(() => usedBoostTokens.filter((item) => item.boostStockPool !== "rotating"), [usedBoostTokens]);
   const rotatingUsedBoostTokens = useMemo(() => usedBoostTokens.filter((item) => item.boostStockPool === "rotating"), [usedBoostTokens]);
@@ -1274,7 +1278,7 @@ export default function HomePage() {
 
     const requestId = ++availabilityRequestRef.current;
 
-    if (!form.serverId.trim()) {
+    if (!form.serverId.trim() || (selectedIsBoost && form.boostStockPool === "rotating" && !isValidRotatingDurationDays(Number(form.rotatingDurationDays)))) {
       setAvailability("");
       setAvailabilityMaximum(null);
       setCommunityAvailability({});
@@ -1291,7 +1295,7 @@ export default function HomePage() {
 
     return () => window.clearTimeout(handle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, form.service, form.serverId, form.duration, form.boostStockPool, form.boostProvider, form.communityCategoryId, form.communityMultiCategory, form.communityCategoryAmounts, effectiveCommunityJoinMethod]);
+  }, [activeTab, form.service, form.serverId, form.duration, form.boostStockPool, form.rotatingDurationDays, form.boostProvider, form.communityCategoryId, form.communityMultiCategory, form.communityCategoryAmounts, effectiveCommunityJoinMethod]);
 
   useEffect(() => {
     if (activeTab === "create" && selectedIsBoost) void refreshDcordProxies();
@@ -2539,7 +2543,8 @@ export default function HomePage() {
         undefined,
         undefined,
         undefined,
-        form.boostStockPool
+        form.boostStockPool,
+        form.boostStockPool === "rotating" ? Number(form.rotatingDurationDays) : undefined
       );
       if (requestId !== availabilityRequestRef.current) return;
       setAvailability(`Available ${data.available} / max ${data.maximum}`);
@@ -2871,6 +2876,7 @@ export default function HomePage() {
       serverName: typeof status.serverName === "string" ? status.serverName : order.serverName,
       duration: status.duration === 1 || status.duration === 3 ? status.duration : order.duration,
       boostStockPool: status.boostStockPool ?? order.boostStockPool,
+      rotatingDurationDays: status.rotatingDurationDays ?? order.rotatingDurationDays,
       expiredAt: typeof (status.expiredAt ?? status.expired_at) === "string" ? String(status.expiredAt ?? status.expired_at) : order.expiredAt,
       membersLeftAt: typeof status.membersLeftAt === "string" ? status.membersLeftAt : order.membersLeftAt,
       autoLeaveJob: status.autoLeaveJob && typeof status.autoLeaveJob === "object" && !Array.isArray(status.autoLeaveJob)
@@ -2903,6 +2909,7 @@ export default function HomePage() {
       a.provider === b.provider &&
       a.duration === b.duration &&
       a.boostStockPool === b.boostStockPool &&
+      a.rotatingDurationDays === b.rotatingDurationDays &&
       a.expiredAt === b.expiredAt &&
       JSON.stringify(a.autoLeaveJob ?? null) === JSON.stringify(b.autoLeaveJob ?? null) &&
       JSON.stringify(a.customerReactions ?? null) === JSON.stringify(b.customerReactions ?? null)
@@ -3048,6 +3055,7 @@ export default function HomePage() {
       isEldoradoSale: payload.isEldoradoSale,
       duration: payloadIsBoost ? payload.duration : undefined,
       boostStockPool: payloadIsBoost ? payload.boostStockPool : undefined,
+      rotatingDurationDays: payloadIsBoost && payload.boostStockPool === "rotating" ? created.rotatingDurationDays ?? payload.rotatingDurationDays : undefined,
       useProxy: payloadIsBoost ? payload.boostProvider !== "salta7" && payload.boostStockPool !== "rotating" : undefined,
       concurrency: payloadIsBoost ? created.concurrency : undefined,
       cost: created.cost,
@@ -3075,6 +3083,10 @@ export default function HomePage() {
 
   function handleCreateOrder(event: FormEvent) {
     event.preventDefault();
+    if (selectedIsBoost && form.boostStockPool === "rotating" && !isValidRotatingDurationDays(Number(form.rotatingDurationDays))) {
+      notifyError(`Choose a Rotating duration between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} whole days.`);
+      return;
+    }
     if (selectedIsCommunity && (checkingAvailability || availabilityMaximum === null)) {
       notifyError("Wait for the available member count to load.");
       return;
@@ -3095,6 +3107,7 @@ export default function HomePage() {
       delay: selectedIsBoost ? undefined : form.delay,
       duration: selectedIsBoost ? form.duration : undefined,
       boostStockPool: selectedIsBoost ? form.boostStockPool : undefined,
+      rotatingDurationDays: selectedIsBoost && form.boostStockPool === "rotating" ? Number(form.rotatingDurationDays) : undefined,
       boostProvider: selectedIsBoost ? form.boostProvider : undefined,
       useProxy: selectedIsBoost ? form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" : undefined,
       categoryId: selectedIsCommunity ? form.communityCategoryId : undefined,
@@ -3739,7 +3752,7 @@ export default function HomePage() {
                       <div className="service-grid boost-duration-grid">
                         {([{ duration: 1, pool: "regular" }, { duration: 3, pool: "regular" }, { duration: 1, pool: "rotating" }] as const).map(({ duration, pool }, index) => {
                           const selected = form.duration === duration && form.boostStockPool === pool;
-                          const tokenStock = pool === "rotating" ? rotatingCapacity / 2 : duration === 3 ? boostStock.threeMonth : boostStock.oneMonth;
+                          const tokenStock = pool === "rotating" ? rotatingOrderCapacity / 2 : duration === 3 ? boostStock.threeMonth : boostStock.oneMonth;
                           const boostCapacity = tokenStock * 2;
                           const requiredTokens = Math.max(1, Math.ceil((Number(form.amount) || 0) / 2));
 
@@ -3770,7 +3783,7 @@ export default function HomePage() {
                               />
                               <span className="service-option-head" aria-hidden="true">
                                 <span className="service-option-icon">
-                                  <span className="text-sm font-semibold">{pool === "rotating" ? "30D" : `${duration}M`}</span>
+                                  <span className="text-sm font-semibold">{pool === "rotating" ? "RD" : `${duration}M`}</span>
                                 </span>
                                 <span className="service-option-state">
                                   {selected ? (
@@ -3783,12 +3796,18 @@ export default function HomePage() {
                                   )}
                                 </span>
                               </span>
-                              <span className="service-option-title">{pool === "rotating" ? "Rotating · 30 Days" : `${duration} Month`}</span>
+                              <span className="service-option-title">{pool === "rotating" ? "Rotating" : `${duration} Month`}</span>
                               <BoostStockCounts tokens={tokenStock} boosts={boostCapacity} requiredTokens={requiredTokens} />
                             </label>
                           );
                         })}
                       </div>
+                      {form.boostStockPool === "rotating" ? <RotatingDurationField value={form.rotatingDurationDays} disabled={creating} onChange={rotatingDurationDays => {
+                        availabilityRequestRef.current += 1;
+                        setAvailability("");
+                        setAvailabilityMaximum(null);
+                        setForm(current => ({ ...current, rotatingDurationDays }));
+                      }} /> : null}
                     </fieldset>
                   ) : null}
 
@@ -4123,7 +4142,7 @@ export default function HomePage() {
                 {[
                   { id: "one", title: "1 month", count: boostStock.oneMonth, ready: boostStock.oneMonth * 2, icon: Zap, description: "Single delivery · 30 days", active: stockView === "active" && boostPool === 1, select: () => { setStockView("active"); setBoostPool(1); } },
                   { id: "three", title: "3 month", count: boostStock.threeMonth, ready: boostStock.threeMonth * 2, icon: Gem, description: "Single delivery · 90 days", active: stockView === "active" && boostPool === 3, select: () => { setStockView("active"); setBoostPool(3); } },
-                  { id: "rotating", title: "Rotating", count: rotatingAccounts.length, ready: rotatingCapacity, icon: RefreshCw, description: "Reusable accounts · 30-day deliveries", active: stockView === "rotating", select: () => setStockView("rotating") }
+                  { id: "rotating", title: "Rotating", count: rotatingAccounts.length, ready: rotatingCapacity, icon: RefreshCw, description: "Reusable accounts · custom delivery periods", active: stockView === "rotating", select: () => setStockView("rotating") }
                 ].map((pool) => <button key={pool.id} type="button" role="tab" aria-selected={pool.active} className={`boost-pool-card ${pool.active ? "is-active" : ""}`} onClick={pool.select} title={`${pool.description} · ${pool.ready} boosts ready`}>
                   <pool.icon className="h-3.5 w-3.5" /><span>{pool.title}</span><span className="boost-pool-count">{pool.count} {pool.id === "rotating" ? "accounts" : "tokens"} · {pool.ready} boosts</span>
                 </button>)}
@@ -4132,7 +4151,7 @@ export default function HomePage() {
               </div>
               <div className="boost-workspace-toolbar">
                 <label className="boost-stock-search"><Search className="h-4 w-4" /><Input aria-label="Search boost inventory" placeholder="Search tokens, servers or orders…" value={boostSearch} onChange={(event) => setBoostSearch(event.target.value)} /></label>
-                <span className="boost-toolbar-context">{stockView === "rotating" ? "30-day delivery · automatic reuse" : stockView === "rotating_used" ? "Rotating delivery history · automatic reuse" : stockView === "used" ? "Delivery & token history" : `${boostPool * 30}-day delivery · 2 boosts per token`}</span>
+                <span className="boost-toolbar-context">{stockView === "rotating" ? "Custom delivery periods · automatic reuse" : stockView === "rotating_used" ? "Rotating delivery history · automatic reuse" : stockView === "used" ? "Delivery & token history" : `${boostPool * 30}-day delivery · 2 boosts per token`}</span>
               </div>
               {stockView === "rotating" ? <RotatingBoostStockPanel search={boostSearch} accounts={rotatingAccounts} availableThreeMonth={boostStock.threeMonth} loading={rotatingLoading} error={rotatingError} onRefresh={() => { void refreshRotatingStock(); void refreshBoostStockTokens(); }} onChange={(accounts, stock) => { setRotatingAccounts(accounts); setBoostStock(stock); void refreshRotatingStock(); void refreshBoostStockTokens(); }} /> : null}
               {stockView === "active" ? (
@@ -4279,7 +4298,7 @@ export default function HomePage() {
                               <code title={item.token}>{item.token}</code>
                               <span>{item.orderId ? <Link className="boost-order-link" to={boostStockOrderLink(item.orderId)}>Order {item.orderId}<ExternalLink className="h-3 w-3" /></Link> : "Manually marked as used"}{item.boostMessage ? ` · ${item.boostMessage}` : ""}</span>
                             </div>
-                            <span className="boost-duration-label">{item.duration} month</span>
+                            <span className="boost-duration-label">{item.boostStockPool === "rotating" ? `${getRotatingDurationDays(item)} days` : `${item.duration} month`}</span>
                             <span className="stock-used-date">{formatTrackedDate(item.resultAt ?? item.usedAt)}</span>
                             <BoostStockStatus tone={item.boosted ? "success" : isBoostUsedTokenIssue(item) ? "danger" : "neutral"}>{item.boosted ? "Boosted" : (item.status || "Pending").replace(/_/g, " ")}</BoostStockStatus>
                             {stockView !== "rotating_used" ? <Button type="button" size="icon-sm" variant="ghost" className="stock-row-action stock-row-action-return" title="Return to stock" aria-label={`Return used token ${usedTokenPagination.start + index + 1} to stock`} disabled={returningUsedTokenId !== null || deletingUsedTokens} onClick={() => void handleReturnUsedBoostToken(item)}>
@@ -5126,7 +5145,7 @@ export default function HomePage() {
                     : (SERVICE_OPTIONS.find((option) => option.value === orderConfirmationPayload.service)?.title ?? orderConfirmationPayload.service)} amount={orderConfirmationPayload.amount} invite={orderConfirmationPayload.id} busy={creating} onClose={() => setOrderConfirmationPayload(null)} onConfirm={() => void confirmCreateOrder()}>
               {(orderConfirmationPayload.duration || orderConfirmationPayload.delay) ? (
                 <div className="order-confirm-meta">
-                  {orderConfirmationPayload.duration ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.boostStockPool === "rotating" ? "Rotating stock · 30 days" : `${orderConfirmationPayload.duration} month`}</span> : null}
+                  {orderConfirmationPayload.duration ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.boostStockPool === "rotating" ? `Rotating stock · ${getRotatingDurationDays(orderConfirmationPayload)} days` : `${orderConfirmationPayload.duration} month`}</span> : null}
                   {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{orderConfirmationPayload.boostProvider === "salta7" ? "Salta7" : "Dcord"}</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && orderConfirmationPayload.joinMethod !== "directly" ? <span><Bot className="h-3.5 w-3.5" />Automatic bot assignment</span> : null}
                   {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider !== "salta7" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}

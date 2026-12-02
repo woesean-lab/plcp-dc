@@ -129,7 +129,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
   }
   return <section className="rotating-stock-panel" aria-label="Rotating inventory">
     <div className="boost-rotating-controls">
-      <details className="boost-rotation-help"><summary><ShieldCheck className="h-3.5 w-3.5" />Pool rules</summary><p>2 boosts per account for 30 days, plus a 3-day buffer. The 90-day period starts on first use.</p></details>
+      <details className="boost-rotation-help"><summary><ShieldCheck className="h-3.5 w-3.5" />Pool rules</summary><p>2 boosts per account for the selected duration, plus a 3-day buffer. The 90-day period starts on first use.</p></details>
       <div className="boost-pool-actions">
         <span>{availableThreeMonth} accounts available to transfer</span>
         <Button size="xs" variant="secondary" disabled={!availableThreeMonth || loading} onClick={() => { setAdding(true); setCount(1); setActionError(""); }}><ArrowRightLeft className="h-3.5 w-3.5" />Transfer from 3 month</Button>
@@ -155,7 +155,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
     {error ? <div role="alert" className="rotating-transfer-error m-4">{error}<Button size="xs" variant="ghost" disabled={loading} onClick={onRefresh}><RefreshCw className="h-3.5 w-3.5" />Retry</Button></div> : null}
     <div className="boost-rotating-columns" aria-hidden="true"><span>Account / token</span><span>Current order</span><span>Status</span><span>Subscription</span><span>Actions</span></div>
     <div className="boost-rotating-list" aria-busy={loading}>
-      {!visible.length ? <div className="stock-empty-state"><ShieldCheck className="h-5 w-5" /><strong>{loading ? "Loading rotating stock…" : accounts.length ? "No matching accounts" : "Your rotating pool is empty"}</strong><span>{accounts.length ? "Try another status or search." : "Transfer 3 month accounts to start delivering 30-day boosts."}</span></div> : visible.map((row) => <article key={row.id} className={`boost-rotating-row ${selected.includes(row.id) ? "is-selected" : ""}`}>
+      {!visible.length ? <div className="stock-empty-state"><ShieldCheck className="h-5 w-5" /><strong>{loading ? "Loading rotating stock…" : accounts.length ? "No matching accounts" : "Your rotating pool is empty"}</strong><span>{accounts.length ? "Try another status or search." : "Transfer 3 month accounts to start delivering Rotating boosts."}</span></div> : visible.map((row) => <article key={row.id} className={`boost-rotating-row ${selected.includes(row.id) ? "is-selected" : ""}`}>
         <div className="boost-rotating-line">
           <label className="boost-rotating-account">
             <input type="checkbox" aria-label={"Select account " + row.redactedToken} checked={selected.includes(row.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, row.id] : selected.filter((id) => id !== row.id))} />
@@ -202,7 +202,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
         <span className="confirm-modal-icon is-success" aria-hidden="true"><ArrowRightLeft className="h-5 w-5" /></span>
         <p className="app-kicker text-[var(--app-accent)]">Stock</p>
         <h2 id="rotating-dialog-title">Move from 3 month stock</h2>
-        <p id="rotating-dialog-description">Moves accounts to reusable 30-day stock. The 90-day period starts on first use.</p>
+        <p id="rotating-dialog-description">Moves accounts to reusable stock with custom delivery periods. The 90-day period starts on first use.</p>
         <form className="mt-5 grid gap-5" onSubmit={(event) => { event.preventDefault(); void move(); }}>
           <div className="onliner-bulk-help rotating-transfer-summary">
             <span><strong>3 month stock</strong><code>{availableThreeMonth} accounts</code></span>

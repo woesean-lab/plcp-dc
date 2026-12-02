@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowDownWideNarrow, ArrowUpRight, Check, ChevronRight, Clock3, Copy, ExternalLink, Gem, Layers3, LoaderCircle, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, Sparkles, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import { Button } from "./ui/button";
@@ -67,7 +68,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
   const service = boost ? "Server boosts" : order.service === "COMMUNITY-ONLINE" ? "Online members" : "Offline members";
   const joinMethod = order.joinMethod === "directly" ? "Direct join" : order.joinMethod === "experimental_join" ? "Experimental join" : "Create invite";
   const delayLabel = orderDeliveryTiming(order);
-  const duration = boost ? order.boostStockPool === "rotating" ? "30-day rotating" : order.duration ? `${order.duration}-month boosts` : "Boost delivery" : order.durationMonths ? `${order.durationMonths}-month support` : "Members";
+  const duration = boost ? order.boostStockPool === "rotating" ? `${getRotatingDurationDays(order)}-day rotating` : order.duration ? `${order.duration}-month boosts` : "Boost delivery" : order.durationMonths ? `${order.durationMonths}-month support` : "Members";
   const reactions = order.customerReactions;
 
   function openOrder(event: MouseEvent<HTMLTableRowElement>) {

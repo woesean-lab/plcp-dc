@@ -1,4 +1,5 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedPresetDelay } from "../../shared/community-speed.mjs";
 import { PaginatedList } from "../components/ListPagination";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -573,7 +574,7 @@ export default function PublicOrderPage() {
   const communityReplacementStatusAllowed = ["PARTIAL", "COMPLETED", "ERROR"].includes(normalizedStatus);
   const canManageDcordTokens = status?.canManageDcordTokens === true;
   const canManageCommunityMembers = status?.canManageCommunityMembers === true && !supportExpired;
-  const boostDuration = status?.boostStockPool === "rotating" ? "30 Days" : status?.duration === 1 || status?.duration === 3
+  const boostDuration = status?.boostStockPool === "rotating" ? `${getRotatingDurationDays(status)} Days` : status?.duration === 1 || status?.duration === 3
     ? `${status.duration} ${status.duration === 1 ? "Month" : "Months"}`
     : "-";
   useEffect(() => {

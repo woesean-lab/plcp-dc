@@ -181,8 +181,9 @@ baglamasini engeller. Ayarlar, runtime durumu ve loglar ortak PostgreSQL uzerind
 
 Boost Stock includes a separate **Rotating stock** inventory. Existing 1-month and
 3-month inventories keep their usual order flow. Use **Move from 3 month stock** and
-choose how many accounts to transfer, then select **Rotating · 30 Days** when creating
-an order. Transferred accounts are removed from 3-month inventory in the same database
+choose how many accounts to transfer, then select **Rotating** when creating
+an order. A duration field opens below the stock options, with 7 / 14 / 30 day presets
+and custom whole days from 7 to 87 (default 30). Transferred accounts are removed from 3-month inventory in the same database
 transaction. Each account's 90-day clock starts on its first order assignment;
 time spent unassigned in stock does not consume it. Later assignments do not reset
 the clock. No expiry date or token entry is required.
@@ -190,17 +191,22 @@ Each account supplies two boosts to one order at a time. Reservations are protec
 by a PostgreSQL transaction lock; the inventory and assignment history are encrypted
 in `app_settings`, so no additional migration is required.
 
-Accounts need at least 33 days remaining (30 days of service plus a 3-day buffer).
+Accounts need the selected service period plus a 3-day buffer remaining.
 The customer period starts when delivery succeeds. Accounts move through Available,
-Reserved, In use, and Insufficient time / expired. When the 30-day customer period
+Reserved, In use, and Insufficient time / expired. When the saved customer period
 ends, the previous assignment is archived and the account automatically returns to
-Available if at least 33 subscription days remain; otherwise it is retired. No
+Available if at least 10 subscription days remain (the 7-day minimum plus buffer);
+otherwise it is retired. Availability and reservation still check the full chosen
+period, so an account eligible for 7 days may be unavailable for 30 days. Accounts
+previously retired only by the old 33-day threshold are reconsidered for shorter
+orders. Legacy orders without a saved day period keep 30 days; existing assignment
+end times and the original 90-day subscription clock remain unchanged. No
 manual approval is required. This updates inventory availability only; it does not
 remove or transfer boosts in Discord.
 
 The panel refreshes every 30 seconds; reservations also reconcile elapsed periods.
 Failed or uncertain deliveries are kept separate as delivery issues until resolved;
-they are not treated as successfully completed 30-day periods.
+they are not treated as successfully completed customer periods.
 Run lifecycle checks with `node --test server/rotating-boost-stock.test.mjs`.
 
 Rotating inventory has its own **Fixed proxies** panel. Add proxies there, one per

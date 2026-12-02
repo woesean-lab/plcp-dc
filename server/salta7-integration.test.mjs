@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { BOOST_CONCURRENCY_DEFAULT, BOOST_CONCURRENCY_MAX } from "./boost-concurrency-settings.mjs";
+import * as rotatingDuration from "../shared/rotating-duration.mjs";
 
 const source=fs.readFileSync(new URL("./index.mjs",import.meta.url),"utf8");
 const ast=ts.createSourceFile("index.mjs",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
@@ -12,9 +13,9 @@ const route=path=>ast.statements.find(node=>ts.isExpressionStatement(node)&&ts.i
 const response=()=>({statusCode:200,status(code){this.statusCode=code;return this},json(body){this.body=body;return this},set(){return this}});
 
 function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts = 4) {
-  const saved=[],proxyReservations=[],processing=[],assigned=[];let handler;let remaining;
+  const saved=[],proxyReservations=[],processing=[],assigned=[],rotatingReservations=[];let handler;let remaining;
   const stock=stockOverride??{oneMonth:["token1","token2","token3"],threeMonth:["3m-token"]};
-  const scope={app:{post:(_path,_auth,fn)=>{handler=fn}},requireSession(){},loadSalta7ApiKey:async()=>"key",extractDiscordInviteCode:value=>value,normalizeDcordBoostConcurrency:()=>1,
+  const scope={...rotatingDuration,app:{post:(_path,_auth,fn)=>{handler=fn}},requireSession(){},loadSalta7ApiKey:async()=>"key",extractDiscordInviteCode:value=>value,normalizeDcordBoostConcurrency:()=>1,
     readBoostConcurrencySettings: async () => ({ boosts }),
     BOOST_CONCURRENCY_MAX,
     getCommunityOAuthConfig:async()=>({}),normalizeSubmittedDiscordResolution:()=>({guildId:"guild",guildName:"Sample server"}),normalizeDiscordGuildName:value=>value,
@@ -22,10 +23,10 @@ function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts 
     createDcordOrderId:()=>"boost-test",reserveDcordProxies:async count=>{proxyReservations.push(count);return ["proxy1","proxy2"]},
     saveDcordOrderTokens:async(_id,tokens)=>assigned.push(Array.from(tokens)),saveDcordOrderProxies:async()=>{},saveTrackedOrderPayload:async order=>saved.push(structuredClone(order)),
     processDcordBoostOrder:async (...args)=>processing.push(args),summarizeBoostTokenStock:value=>value,redactToken:value=>value,console,
-    rotatingBoostStock:{reserveForDelivery:async()=>({tokens:rotatingTokens,proxies:[]})}
+    rotatingBoostStock:{reserveForDelivery:async(...args)=>{rotatingReservations.push(args);return {tokens:rotatingTokens,proxies:[]}}}
   };
   vm.runInNewContext(fn("createQueuedDcordResult")+"\n"+fn("createBoostOrder")+"\n"+route("/api/dcord/boost-orders"),scope);
-  return {run:async(body)=>{const res=response();await handler({body:{id:"invite",amount:4,duration:1,...body}},res,error=>{throw error});return res},saved,processing,proxyReservations,assigned,get remaining(){return remaining}};
+  return {run:async(body)=>{const res=response();await handler({body:{id:"invite",amount:4,duration:1,...body}},res,error=>{throw error});return res},saved,processing,proxyReservations,assigned,rotatingReservations,get remaining(){return remaining}};
 }
 
 test("Salta7 creation reserves our tokens without consuming delivery proxies; Dcord keeps them",async()=>{
@@ -93,8 +94,9 @@ test("boost status exposes current Settings enablement without overwriting the s
 
 function worker(result) {
   const saved=[],submissions=[],scheduled=[],returned=[];
-  const scope={dcordOrderProcessingJobs:new Set(),dcordOrderPausedJobs:new Set(),dcordRetryBaseMs:1,dcordTaskPollIntervalMs:5,dcordMaxRetryAttempts:12,
+  const scope={...rotatingDuration,dcordOrderProcessingJobs:new Set(),dcordOrderPausedJobs:new Set(),dcordRetryBaseMs:1,dcordTaskPollIntervalMs:5,dcordMaxRetryAttempts:12,
     saveTrackedOrderPayload:async value=>saved.push(structuredClone(value)),loadDcordOrderProxies:async()=>assert.fail("Salta7 must not load delivery proxies"),
+    rotatingBoostStock:{canSubmit:async()=>false},
     runDcordBoostToken:async(token,invite,options)=>{submissions.push({token,invite,options});if(!options.existingTaskId)await options.onTaskCreated("saved-job",{});return typeof result === "function" ? result() : result},
     recordUsedBoostToken:async()=>({id:"usage"}),updateUsedBoostTokenResult:async()=>{},mutateUsedBoostTokenHistory:async()=>{},getDcordRetryDelay:()=>1,returnDcordTokenToStock:async(_order,token)=>{returned.push(token);return true},
     scheduleDcordOrderRetry:(...args)=>scheduled.push(args),markDcordProviderFailure:()=>assert.fail("Salta7 must not mutate Dcord circuit"),markDcordProviderHealthy:()=>assert.fail("Salta7 must not mutate Dcord circuit"),
@@ -188,6 +190,61 @@ test("Rotating creation reserves no delivery proxies with either boost provider"
 });
 
 
+test("new Rotating orders persist custom days for reservation, processing and response with either provider", async () => {
+  for (const boostProvider of ["salta7", "dcord"]) for (const days of [undefined, 7, 14, 45, 87]) {
+    const api = createRoute();
+    const res = await api.run({ boostProvider, boostStockPool: "rotating", rotatingDurationDays: days });
+    assert.equal(res.statusCode, 200);
+    const expected = days ?? 30;
+    assert.equal(api.rotatingReservations[0][1].rotatingDurationDays, expected);
+    assert.equal(api.saved[0].rotatingDurationDays, expected);
+    assert.equal(api.processing[0][0].rotatingDurationDays, expected);
+    assert.equal(res.body.rotatingDurationDays, expected);
+    assert.equal(api.remaining, undefined);
+  }
+});
+
+test("invalid custom days cannot reserve accounts or write an order; regular orders keep monthly durations", async () => {
+  for (const days of [6, 88, 14.5, "14", null, 0]) {
+    const api = createRoute();
+    assert.equal((await api.run({ boostStockPool: "rotating", rotatingDurationDays: days })).statusCode, 400);
+    assert.equal(api.rotatingReservations.length, 0);
+    assert.equal(api.saved.length, 0);
+    assert.equal(api.assigned.length, 0);
+    assert.equal(api.proxyReservations.length, 0);
+  }
+  const regular = createRoute();
+  assert.equal((await regular.run({ rotatingDurationDays: 7 })).statusCode, 200);
+  assert.equal(regular.saved[0].rotatingDurationDays, undefined);
+  assert.equal(regular.saved[0].duration, 1);
+});
+
+test("Boost availability counts only accounts covering the requested days plus buffer, with legacy 30-day default", async () => {
+  const routeNode = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(ast) === "app.get" && node.expression.arguments[0]?.text === "/api/dcord/boost-stock");
+  const now = Date.now();
+  const rows = [20, 40, 90].map(days => ({ status: "available", expiresAt: new Date(now + days * 86400_000).toISOString() }));
+  rows.push({ status: "reserved", expiresAt: new Date(now + 90 * 86400_000).toISOString() });
+  let handler, reads = 0;
+  const scope = { ...rotatingDuration, app: { get: (_path, _auth, fn) => { handler = fn; } }, requireSession() {},
+    loadBoostTokenStock: async () => { reads++; return {}; }, summarizeBoostTokenStock: () => ({ oneMonth: 10, threeMonth: 5 }),
+    rotatingBoostStock: { list: async () => rows }
+  };
+  vm.runInNewContext(routeNode.getText(ast), scope);
+  for (const [days, maximum] of [[7, 6], [14, 6], [30, 4], [45, 2], [undefined, 4]]) {
+    const res = response();
+    await handler({ query: { pool: "rotating", duration: "1", ...(days === undefined ? {} : { rotatingDurationDays: String(days) }) } }, res, error => { throw error; });
+    assert.equal(res.body.maximum, maximum);
+  }
+  const previousReads = reads;
+  for (const days of ["", "0", "6", "88", "14.5", "bad"]) {
+    const res = response();
+    await handler({ query: { pool: "rotating", rotatingDurationDays: days } }, res, error => { throw error; });
+    assert.equal(res.statusCode, 400);
+  }
+  assert.equal(reads, previousReads);
+});
+
 test("order token-format choice preserves all original stock and assignment fields", async () => {
   const token = "email:password:account-token:2fa-secret";
   const waiting = "other:password:waiting-token:waiting-2fa";
@@ -200,6 +257,49 @@ test("order token-format choice preserves all original stock and assignment fiel
     assert.deepEqual(stock.oneMonth, [token, waiting]);
     if (boostStockPool === "regular") assert.deepEqual(Array.from(api.remaining.oneMonth), [waiting]);
   }
+});
+
+test("Rotating replacement reservations inherit the saved day period with either provider", async () => {
+  for (const boostProvider of ["salta7", "dcord"]) {
+    const order = { ...base, boostProvider, boostStockPool: "rotating", rotatingDurationDays: 14, duration: 1,
+      status: "PARTIAL", serverInvite: "invite", dcordResults: [{ status: "error", boostCount: 0 }] };
+    const reservations = [], saved = [];
+    const scope = { ...rotatingDuration, pool: { query: async () => ({ rows: [{ payload: order }] }) }, dcordOrderProcessingJobs: new Set(),
+      extractDiscordInviteCode: value => value, loadBoostTokenStock: async () => ({ oneMonth: [], threeMonth: [] }),
+      rotatingBoostStock: { reserveForDelivery: async (...args) => { reservations.push(args); return { tokens: ["replacement"], proxies: [] }; } },
+      loadDcordOrderTokens: async () => ["previous"], saveDcordOrderTokens: async () => {},
+      saveTrackedOrderPayload: async value => saved.push(value), redactToken: () => "masked", isDcordUpstreamVerificationMessage: () => false
+    };
+    vm.runInNewContext(["isDcordTaskPendingResult", "isDcordUnconfirmedRunningResult", "isDcordCloudflareBlockedResult", "isRunnableDcordResult", "isUncertainDcordTransportResult", "getDcordResultBoostCount", "createQueuedDcordResult", "replaceDcordBoostTokenHandler"].map(fn).join("\n") + ";this.run=replaceDcordBoostTokenHandler", scope);
+    const res = response();
+    await scope.run({ params: { uniqid: "boost" }, body: { resultIndex: 0 } }, res, error => { throw error; }, { automatic: true, deferDelivery: true });
+    assert.equal(res.statusCode, 200);
+    assert.equal(reservations[0][1].rotatingDurationDays, 14);
+    assert.equal(reservations[0][2], 0);
+    assert.equal(saved[0].rotatingDurationDays, 14);
+    assert.equal(res.body.order.rotatingDurationDays, 14);
+  }
+});
+
+test("used-token history keeps custom Rotating days across normalization and defaults legacy rows to 30", async () => {
+  let history = [];
+  const scope = { ...rotatingDuration, crypto: { randomUUID: () => "usage-id" }, redactToken: () => "masked",
+    mutateUsedBoostTokenHistory: async mutate => { history = mutate(history); }
+  };
+  vm.runInNewContext(fn("recordUsedBoostToken") + "\n" + fn("normalizeUsedBoostTokenHistory"), scope);
+  await scope.recordUsedBoostToken({ token: "token", duration: 1, order: { uniqid: "order", boostStockPool: "rotating", rotatingDurationDays: 14 } });
+  assert.equal(history[0].rotatingDurationDays, 14);
+  assert.equal(scope.normalizeUsedBoostTokenHistory(history)[0].rotatingDurationDays, 14);
+  delete history[0].rotatingDurationDays;
+  assert.equal(scope.normalizeUsedBoostTokenHistory(history)[0].rotatingDurationDays, 30);
+});
+
+test("an aged custom reservation is not dispatched and reports the saved period", async () => {
+  const api = worker({ status: "success", boostCount: 2 });
+  await api.run({ ...base, boostStockPool: "rotating", rotatingDurationDays: 14 }, ["token"], "invite");
+  assert.equal(api.submissions.length, 0);
+  assert.equal(api.saved.at(-1).dcordResults[0].status, "insufficient_duration");
+  assert.match(api.saved.at(-1).dcordResults[0].boostMessage, /14-day delivery/);
 });
 
 test("invalid token-format flags reject the order before any reservation", async () => {
