@@ -3,10 +3,10 @@ import { Bot } from "lucide-react";
 import { Badge } from "./ui/badge";
 import { Skeleton } from "./ui/skeleton";
 import { PaginatedList } from "./ListPagination";
-import type { PoolBot } from "../lib/community";
+import { formatBotServerCount, type PoolBot } from "../lib/community";
 import "./BotDirectory.css";
 
-export type DirectoryBot = PoolBot & { isDefault?: boolean; serverCount?: string };
+export type DirectoryBot = PoolBot & { isDefault?: boolean };
 const count = (value = 0) => value.toLocaleString("en-US");
 
 export function BotDirectory({ bots, loading = false, actions, accountActions, status }: {
@@ -25,7 +25,7 @@ export function BotDirectory({ bots, loading = false, actions, accountActions, s
         <td><div className="bot-directory-identity"><BotAvatar url={bot.avatarUrl} /><div className="bot-directory-copy">
           <div className="bot-directory-name"><strong>{bot.name}</strong>{bot.isDefault ? <Badge variant="secondary">Default</Badge> : null}<Badge variant={bot.enabled ? "success" : "secondary"}>{bot.isDefault ? bot.enabled ? "Configured" : "Not configured" : bot.enabled ? "Enabled" : "Disabled"}</Badge></div>
           <span className="bot-directory-id">{bot.clientId === "default" ? "Set up the default bot" : bot.clientId}</span>
-          {bot.serverCount ? <span className="bot-directory-detail">{bot.serverCount} servers</span> : null}
+          <span className="bot-directory-detail">{formatBotServerCount(bot)}</span>
           {status ? <div className="flex flex-wrap gap-2">{status(bot)}</div> : null}
         </div></div></td>
         <td><span className="bot-directory-mobile-label">Accounts</span><strong className="bot-directory-number">{count(bot.authorizedAccounts)}</strong><span className="bot-directory-detail">{count(bot.activeAccounts)} unexpired</span>{accountAction ? <div className="bot-directory-account-actions">{accountAction}</div> : null}</td>

@@ -74,8 +74,23 @@ LEFT JOIN LATERAL (
   FROM community_bot_pool_reservations r WHERE r.client_id = b.client_id AND r.expires_at > NOW()
 ) leases ON TRUE`;
 
-export function createCommunityBotPool({ pool, encrypt, decrypt, verify, getSharedConfig, getBotIdentity }) {
+export function createCommunityBotPool({ pool, encrypt, decrypt, verify, getSharedConfig, getBotIdentity, getBotGuildCount }) {
   const identities = new Map();
+  const guildCounts = new Map();
+  async function guildCount(row) {
+    const unavailable = { count: null, exact: false };
+    if (!getBotGuildCount) return unavailable;
+    const cached = guildCounts.get(row.client_id);
+    if (cached?.encrypted === row.encrypted_value && cached.expiresAt > Date.now()) return cached.value;
+    const value = Promise.resolve().then(() => {
+      const config = JSON.parse(decrypt(row.encrypted_value));
+      if (config.clientId !== row.client_id) return unavailable;
+      return getBotGuildCount(config);
+    }).catch(() => unavailable);
+    if (guildCounts.size >= 200) guildCounts.delete(guildCounts.keys().next().value);
+    guildCounts.set(row.client_id, { encrypted: row.encrypted_value, expiresAt: Date.now() + 30_000, value });
+    return value;
+  }
   async function identity(row) {
     if (!getBotIdentity) return null;
     const cached = identities.get(row.client_id);
@@ -109,8 +124,10 @@ export function createCommunityBotPool({ pool, encrypt, decrypt, verify, getShar
       counts.set(grant.client_id, count);
     }
     return Promise.all(result.rows.map(async row => {
-      const bot = await identity(row);
+      const [bot, servers] = await Promise.all([identity(row), guildCount(row)]);
       return { ...safe(row), avatarUrl: bot?.avatarUrl || null,
+        activeGuildCount: servers.count, activeGuildCountExact: servers.exact,
+        serverLimit: bot ? bot.verified === true ? null : 100 : null,
         ...(counts.get(row.client_id) || { authorizedAccounts: 0, activeAccounts: 0, expiredAccounts: 0 }) };
     }));
   }

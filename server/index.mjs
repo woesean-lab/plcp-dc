@@ -573,7 +573,8 @@ const orderBotService = createOrderBotService({ pool, request: requestDiscord, e
 });
 
 const communityBotPool = createCommunityBotPool({ pool, encrypt: encryptCredential, decrypt: decryptCredential,
-  verify: orderBotService.prepare, getSharedConfig: getCommunityOAuthConfig, getBotIdentity: loadCommunityBotSafe });
+  verify: orderBotService.prepare, getSharedConfig: getCommunityOAuthConfig, getBotIdentity: loadCommunityBotSafe,
+  getBotGuildCount: loadCommunityBotGuildCountSafe });
 const botOrderSettings = createBotOrderSettings({ load: loadEncryptedSetting, save: saveEncryptedSetting, getConfig: getCommunityOAuthConfig, bots: communityBotPool });
 const botAuthorizations = createBotAuthorizations({ pool, getConfig: getCommunityOAuthConfig,
   loadBot: communityBotPool.load, token: orderBotService.token, encrypt: encryptCredential, decrypt: decryptCredential,

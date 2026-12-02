@@ -12,7 +12,7 @@ import HumanizerPage from "./pages/HumanizerPage";
 import ReactionsPage from "./pages/ReactionsPage";
 import { normalizeAdminTab } from "./lib/navigation";
 import { getAdminProfile, refreshSession, signOut } from "./lib/session-auth";
-import { getCommunityConfig } from "./lib/community";
+import { formatBotServerCount, getCommunityBotPool, getCommunityConfig } from "./lib/community";
 import { checkDcordConnection, getAdminConfig } from "./lib/integration";
 import { Button } from "./components/ui/button";
 import { ProfileAvatarButton, ProfileDialog } from "./components/ProfileDialog";
@@ -76,15 +76,24 @@ function ProtectedShell({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   async function handleHeaderMembersBotCheck() {
+    if (checkingMembersBot) return;
     try {
       setCheckingMembersBot(true);
-      const config = await getCommunityConfig();
-      if (!config.configured) throw new Error("Members bot is not configured.");
-      if (config.activeGuildCount === null) throw new Error("Members bot server count could not be loaded.");
-      const count = `${config.activeGuildCountExact ? "" : "At least "}${config.activeGuildCount}${config.serverLimit ? ` / ${config.serverLimit}` : ""}`;
-      toast.success(`Members bot is active in ${count} servers.`);
+      const [defaultResult, poolResult] = await Promise.allSettled([getCommunityConfig(), getCommunityBotPool()]);
+      if (defaultResult.status === "rejected" && poolResult.status === "rejected") throw new Error("Members bot check failed. Try again.");
+      const config = defaultResult.status === "fulfilled" ? defaultResult.value : null;
+      const bots = [
+        ...(config ? [{ clientId: config.clientId || "default", name: config.botName || "Default bot", details: config.configured ? formatBotServerCount(config) : "Not configured" }] : []),
+        ...(poolResult.status === "fulfilled" ? poolResult.value.bots.filter(bot => bot.clientId !== config?.clientId).map(bot => ({ clientId: bot.clientId, name: bot.name, details: formatBotServerCount(bot) })) : [])
+      ];
+      toast(<div className="flex min-w-0 flex-col gap-2">
+        <strong>Members bots</strong>
+        {bots.map(bot => <div key={bot.clientId}><strong>{bot.name}</strong><span className="block text-xs text-[var(--app-muted)]">{bot.details}</span></div>)}
+        {defaultResult.status === "rejected" ? <span>Default bot information unavailable.</span> : null}
+        {poolResult.status === "rejected" ? <span>Pool bot information unavailable.</span> : null}
+      </div>, { id: "members-bot-check", duration: 8000, icon: <Bot className="h-5 w-5 shrink-0 text-[var(--app-muted)]" /> });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Members bot check failed.");
+      toast.error(error instanceof Error ? error.message : "Members bot check failed.", { id: "members-bot-check" });
     } finally {
       setCheckingMembersBot(false);
     }

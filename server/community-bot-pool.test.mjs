@@ -23,6 +23,53 @@ async function syncStock(db, botIds) {
 }
 const autoArgs = (orderId, amount = 1) => ({ orderId, amount, base: { configured: true, clientId: sharedId, guildId: guild, botToken: "default-secret", clientSecret: "shared-secret" }, stockAllocations: [{ categoryId: "offline", amount }], redirectUri: "https://example.com/callback" });
 
+test("pool directory loads each bot's server count, preserves failures and caches requests per credential", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const ids = [a, b, "666666666666666666"];
+  const credentials = ids.map(clientId => encrypt(JSON.stringify({ clientId, botToken: `token-${clientId}`, clientSecret: "private-secret" })));
+  const calls = [];
+  const service = createCommunityBotPool({ encrypt, decrypt,
+    pool: { query: async sql => ({ rows: sql.includes("FROM community_bot_pool_credentials") ? [] : ids.map((clientId, index) => ({
+      client_id: clientId, name: `Bot ${index}`, enabled: index !== 1, encrypted_value: credentials[index]
+    })) }) },
+    getBotIdentity: async config => ({ verified: config.clientId === b }),
+    getBotGuildCount: async config => {
+      calls.push(config.botToken);
+      if (config.clientId === ids[2]) throw new Error("Discord unavailable: private-secret");
+      return { count: config.clientId === a ? 0 : 5000, exact: config.clientId === a, botToken: config.botToken };
+    }
+  });
+  const [first, concurrent] = await Promise.all([service.list(), service.list()]);
+  assert.deepEqual(first, concurrent);
+  assert.equal(calls.length, 3, "concurrent directory reads share requests for all bots, including disabled bots");
+  assert.deepEqual(first.map(bot => [bot.activeGuildCount, bot.activeGuildCountExact, bot.serverLimit]), [[0, true, 100], [5000, false, null], [null, false, 100]]);
+  assert.ok(!JSON.stringify(first).includes("token-"));
+  assert.ok(!JSON.stringify(first).includes("private-secret"));
+  await service.list();
+  assert.equal(calls.length, 3, "successful and failed counts are briefly cached");
+  credentials[0] = encrypt(JSON.stringify({ clientId: a, botToken: "replacement-token" }));
+  await service.list();
+  assert.equal(calls.length, 4, "credential replacement invalidates only that bot's count");
+  now += 30_001;
+  await service.list();
+  assert.equal(calls.length, 7, "expired counts are fetched again");
+});
+
+test("pool server count never uses credentials belonging to a different bot", async () => {
+  let called = false;
+  const service = createCommunityBotPool({ encrypt, decrypt,
+    pool: { query: async sql => ({ rows: sql.includes("FROM community_bot_pool_credentials") ? [] : [
+      { client_id: a, name: "Mismatched bot", encrypted_value: encrypt(JSON.stringify({ clientId: b, botToken: "other-token" })) }
+    ] }) },
+    getBotGuildCount: async () => { called = true; return { count: 100, exact: true }; }
+  });
+  const [bot] = await service.list();
+  assert.equal(bot.activeGuildCount, null);
+  assert.equal(bot.activeGuildCountExact, false);
+  assert.equal(called, false);
+});
+
 test("existing pool bots load cached Discord avatars without changing credentials or exposing them", async () => {
   let calls = 0;
   let credential = encrypt(JSON.stringify({ clientId: a, botToken: "token-one", clientSecret: "private-secret" }));
