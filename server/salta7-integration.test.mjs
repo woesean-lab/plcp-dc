@@ -45,9 +45,10 @@ test("invalid provider cannot reserve or submit stock",async()=>{
   assert.equal(api.saved.length,0);assert.equal(api.processing.length,0);assert.equal(api.proxyReservations.length,0);
 });
 
-test("new Boost orders use the Settings concurrency limit for either provider and stock pool", async () => {
+test("new Boost orders use the Settings concurrency limit for every supported provider and stock pool", async () => {
   const tokens = Array.from({ length: 30 }, (_, index) => `token-${index}`);
   for (const boostProvider of ["salta7", "dcord"]) for (const boostStockPool of ["regular", "rotating"]) {
+    if (boostStockPool === "rotating" && boostProvider === "dcord") continue;
     for (const boosts of [1, 2, 4, 5, 15]) for (const concurrency of [undefined, 0, 1, 99]) {
       const api = createRoute({ oneMonth: tokens, threeMonth: [] }, tokens, boosts);
       const res = await api.run({ boostProvider, boostStockPool, amount: 60, concurrency });
@@ -181,17 +182,27 @@ test("Salta7 Re-join persists accepted job IDs and resumes them without submitti
 });
 
 
-test("Rotating creation reserves no delivery proxies with either boost provider", async () => {
-  for (const boostProvider of ["salta7", "dcord"]) {
+test("Rotating creation uses Salta7 by default and reserves no delivery proxies", async () => {
+  for (const boostProvider of ["salta7", undefined]) {
     const api = createRoute(); await api.run({ boostProvider, boostStockPool: "rotating", amount: 2 });
     assert.equal(api.saved[0].useProxy, false); assert.equal(api.proxyReservations.length, 0);
+    assert.equal(api.saved[0].boostProvider, "salta7");
     assert.deepEqual(Array.from(api.processing[0][1]), ["rotating-token"]);
   }
 });
 
 
-test("new Rotating orders persist custom days for reservation, processing and response with either provider", async () => {
-  for (const boostProvider of ["salta7", "dcord"]) for (const days of [undefined, 7, 14, 45, 87]) {
+test("Rotating rejects Dcord before reserving accounts, consuming stock or creating tasks", async () => {
+  const api = createRoute();
+  const res = await api.run({ boostProvider: "dcord", boostStockPool: "rotating", amount: 2 });
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.message, /Salta7 only/);
+  for (const writes of [api.saved, api.processing, api.rotatingReservations, api.proxyReservations, api.assigned]) assert.equal(writes.length, 0);
+  assert.equal(api.remaining, undefined);
+});
+
+test("new Rotating orders persist custom days for reservation, processing and response with Salta7", async () => {
+  for (const boostProvider of ["salta7", undefined]) for (const days of [undefined, 7, 14, 45, 87]) {
     const api = createRoute();
     const res = await api.run({ boostProvider, boostStockPool: "rotating", rotatingDurationDays: days });
     assert.equal(res.statusCode, 200);

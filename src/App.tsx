@@ -83,15 +83,16 @@ function ProtectedShell({ onSignedOut }: { onSignedOut: () => void }) {
       if (defaultResult.status === "rejected" && poolResult.status === "rejected") throw new Error("Members bot check failed. Try again.");
       const config = defaultResult.status === "fulfilled" ? defaultResult.value : null;
       const bots = [
-        ...(config ? [{ clientId: config.clientId || "default", name: config.botName || "Default bot", details: config.configured ? formatBotServerCount(config) : "Not configured" }] : []),
-        ...(poolResult.status === "fulfilled" ? poolResult.value.bots.filter(bot => bot.clientId !== config?.clientId).map(bot => ({ clientId: bot.clientId, name: bot.name, details: formatBotServerCount(bot) })) : [])
+        ...(config ? [{ clientId: config.clientId || "default", name: config.botName || "Default bot", details: config.configured ? formatBotServerCount(config) : "Not configured", available: config.configured && config.activeGuildCount != null }] : []),
+        ...(poolResult.status === "fulfilled" ? poolResult.value.bots.filter(bot => bot.clientId !== config?.clientId).map(bot => ({ clientId: bot.clientId, name: bot.name, details: formatBotServerCount(bot), available: bot.activeGuildCount != null })) : [])
       ];
-      toast(<div className="flex min-w-0 flex-col gap-2">
-        <strong>Members bots</strong>
-        {bots.map(bot => <div key={bot.clientId}><strong>{bot.name}</strong><span className="block text-xs text-[var(--app-muted)]">{bot.details}</span></div>)}
-        {defaultResult.status === "rejected" ? <span>Default bot information unavailable.</span> : null}
-        {poolResult.status === "rejected" ? <span>Pool bot information unavailable.</span> : null}
-      </div>, { id: "members-bot-check", duration: 8000, icon: <Bot className="h-5 w-5 shrink-0 text-[var(--app-muted)]" /> });
+      for (const bot of bots) {
+        const options = { id: `members-bot-check-${bot.clientId}` };
+        if (bot.available) toast.success(`${bot.name} is active in ${bot.details}.`, options);
+        else toast.error(`${bot.name}: ${bot.details}.`, options);
+      }
+      if (defaultResult.status === "rejected") toast.error("Default bot information unavailable.", { id: "members-bot-check-default" });
+      if (poolResult.status === "rejected") toast.error("Pool bot information unavailable.", { id: "members-bot-check-pool" });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Members bot check failed.", { id: "members-bot-check" });
     } finally {

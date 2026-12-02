@@ -182,8 +182,11 @@ baglamasini engeller. Ayarlar, runtime durumu ve loglar ortak PostgreSQL uzerind
 Boost Stock includes a separate **Rotating stock** inventory. Existing 1-month and
 3-month inventories keep their usual order flow. Use **Move from 3 month stock** and
 choose how many accounts to transfer, then select **Rotating** when creating
-an order. Selecting Rotating opens an attached section at the bottom of its card,
-with four adjacent choices: 7 / 14 / 30 / Custom (default 30). Type whole days from 7 to 87 directly into the fourth Custom box; it does not open another field. Transferred accounts are removed from 3-month inventory in the same database
+an order. Selecting Rotating automatically selects Salta7 and disables Dcord.
+New Rotating orders support
+Salta7 only; regular-stock provider choices and existing saved orders are unchanged.
+An attached section opens at the bottom of the card with four adjacent choices:
+7 / 14 / 30 / Custom (default 30). Type whole days from 7 to 87 directly into the fourth Custom box; it does not open another field. Transferred accounts are removed from 3-month inventory in the same database
 transaction. Each account's 90-day clock starts on its first order assignment;
 time spent unassigned in stock does not consume it. Later assignments do not reset
 the clock. No expiry date or token entry is required.

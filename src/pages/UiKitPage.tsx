@@ -390,7 +390,8 @@ function ConsoleLoginExample() {
 function BoostServiceExample() {
   const [provider, setProvider] = useState<BoostServiceChoice>("salta7");
   const [disabled, setDisabled] = useState(false);
-  return <div className="ui-ref-stack"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled boost services" /><BoostServiceField value={provider} onChange={setProvider} disabled={disabled} /></div>;
+  const [rotating, setRotating] = useState(false);
+  return <div className="ui-ref-stack"><div className="ui-ref-row"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled boost services" /><label className="ui-ref-row"><Switch checked={rotating} onCheckedChange={checked => { setRotating(checked); if (checked) setProvider("salta7"); }} aria-label="Preview Rotating boost services" /><span>Rotating stock</span></label></div><BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} useProxy={!rotating} /></div>;
 }
 
 function RotatingDurationExample() {
@@ -581,7 +582,7 @@ export default function UiKitPage() {
 
         {visible("fields") ? <Section id="fields">
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
-          <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} />'}><BoostServiceExample /></Example>
+          <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} />'}><BoostServiceExample /></Example>
           <Example title="Rotating duration" source="src/components/RotatingDurationField.tsx · shared/rotating-duration.mjs" code={'{pool === "rotating" ? <RotatingDurationField value={days} onChange={setDays} disabled={creating} /> : null}\n// Render inside community-category-choice is-expanded, directly after the Rotating service-option.\n// Reuses the Members category amount drawer and stock-duration-filter.\n// Four adjacent boxes: 7 / 14 / 30 / Custom. The fourth box is the numeric Input itself. Default 30.'}><RotatingDurationExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>
             <BoostStockLoadingExample />

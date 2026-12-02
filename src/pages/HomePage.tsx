@@ -3776,6 +3776,7 @@ export default function HomePage() {
                                       ...current,
                                       duration: duration as 1 | 3,
                                       boostStockPool: pool,
+                                      boostProvider: pool === "rotating" ? "salta7" : current.boostProvider,
                                       amount: nextAmount,
                                     };
                                   })
@@ -3821,7 +3822,7 @@ export default function HomePage() {
                         </div>
                       </div>
                       <div className="boost-order-panel">
-                        <BoostServiceField useProxy={form.boostStockPool !== "rotating"} value={form.boostProvider} disabled={creating} onChange={boostProvider => setForm(current => ({ ...current, boostProvider, amount: current.amount % 2 ? current.amount + 1 : current.amount }))} />
+                        <BoostServiceField rotating={form.boostStockPool === "rotating"} useProxy={form.boostStockPool !== "rotating"} value={form.boostProvider} disabled={creating} onChange={boostProvider => setForm(current => ({ ...current, boostProvider: current.boostStockPool === "rotating" ? "salta7" : boostProvider, amount: current.amount % 2 ? current.amount + 1 : current.amount }))} />
                         <div className="boost-order-grid">
                           <div className="boost-order-field">
                             <span className="boost-order-label">Number of Boosts</span>

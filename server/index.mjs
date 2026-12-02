@@ -15149,11 +15149,14 @@ async function createBoostOrder(req, res, next) {
     if (req.body?.removeTwoFactor !== undefined && typeof req.body.removeTwoFactor !== "boolean") return res.status(400).json({ message: "Remove 2FA field must be enabled or disabled." });
     const removeTwoFactor = req.body?.removeTwoFactor !== false;
     const boostProvider = req.body?.boostProvider === "dcord" ? "dcord" : "salta7";
+    const boostStockPool = req.body?.boostStockPool === "rotating" ? "rotating" : "regular";
+    if (boostStockPool === "rotating" && boostProvider !== "salta7") {
+      return res.status(400).json({ message: "Rotating stock supports Salta7 only." });
+    }
     if (boostProvider === "salta7") await loadSalta7ApiKey();
     const invite = extractDiscordInviteCode(req.body?.id);
     const amount = Number.parseInt(req.body?.amount, 10);
     const duration = Number.parseInt(req.body?.duration, 10);
-    const boostStockPool = req.body?.boostStockPool === "rotating" ? "rotating" : "regular";
     const rotatingDurationDays = boostStockPool === "rotating"
       ? req.body?.rotatingDurationDays === undefined ? ROTATING_DEFAULT_DAYS : req.body.rotatingDurationDays
       : undefined;
