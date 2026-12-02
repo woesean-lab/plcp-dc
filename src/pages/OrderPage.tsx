@@ -638,7 +638,10 @@ export default function OrderPage() {
         if (!active || ["queued", "running"].includes(job.status)) return;
         finished = true;
         setHumanizingAll(false);
-        toast.success(`Humanizer finished: ${job.succeeded}/${job.total} tokens updated.`);
+        const partial = job.results.filter(result => result.state === "partial").length;
+        toast.success(updated.boostProvider === "salta7" && partial
+          ? `Humanizer finished: ${job.succeeded} complete, ${partial} partial, ${job.failed - partial} failed.`
+          : `Humanizer finished: ${job.succeeded}/${job.total} tokens updated.`);
       } catch {
         // Keep the order page usable while the job endpoint is temporarily unavailable.
       } finally {
@@ -1576,7 +1579,7 @@ export default function OrderPage() {
                         <span className="public-token-result-title">
                           <strong>{item.token}</strong>
                           {humanizerState ? (
-                            <StatusField label="Humanizer" state={humanizerState} value={humanizerState === "success" ? "Humanized" : humanizerState === "partial" ? "Partial" : humanizerState === "running" ? "Humanizing" : humanizerState === "failed" ? "Failed" : "Waiting"} icon={<Sparkles className={humanizerState === "running" ? "animate-pulse" : ""} aria-hidden="true" />} />
+                            <StatusField label="Humanizer" state={humanizerState} value={humanizerState === "success" ? "Humanized" : humanizerState === "partial" ? "Partial" : humanizerState === "running" ? "Humanizing" : humanizerState === "failed" ? "Failed" : "Waiting"} details={humanizerResult?.error || humanizerResult?.changed.join(", ")} icon={<Sparkles className={humanizerState === "running" ? "animate-pulse" : ""} aria-hidden="true" />} />
                           ) : null}
                           {rejoinResult ? (
                             <StatusField label="Re-join" state={rejoinResult.state} value={rejoinResult.state === "success" ? "Re-joined" : rejoinResult.state === "failed" ? "Failed" : rejoinResult.state === "running" ? "Re-joining" : "Waiting"} details={rejoinResult.message} icon={<LogIn className={rejoinResult.state === "running" ? "animate-pulse" : ""} aria-hidden="true" />} />
@@ -1584,6 +1587,7 @@ export default function OrderPage() {
                         </span>
                         <small>{item.boostMessage || item.status}{item.proxy ? ` · Proxy: ${item.proxy}` : ""}{rejoinResult?.message ? ` · Re-join: ${rejoinResult.message}` : ""}</small>
                         {item.timing ? <small className="public-token-result-timing">{item.timing}</small> : null}
+                        {result?.boostProvider === "salta7" && humanizerResult?.error ? <small title={humanizerResult.error}>Humanizer: {humanizerResult.error}</small> : null}
                       </span>
                       <span className="public-token-result-flow boost-status-flow">
                         <span className="public-token-result-action">

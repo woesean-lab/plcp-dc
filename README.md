@@ -148,6 +148,14 @@ baglamasini engeller. Ayarlar, runtime durumu ve loglar ortak PostgreSQL uzerind
 
 ## Salta7 Boosts
 
+Salta7 boost siparislerinde **Humanize all** ve siparis olustururken secilen
+Humanizer paketi Salta7 Humanize aracini kullanir; siparis proxylerini okumaz veya
+gondermez. Paketlerdeki avatar, display name, bio, pronouns ve HypeSquad degerleri
+uygulanir. Username desteklenmedigi icin atlanir ve hesap sonucunda acikca belirtilir;
+yalniz Username iceren paketler gorev baslatilmadan reddedilir. Kabul edilen gorev
+kimlikleri kaydedilir, kesintiden sonra ayni gorevler sorgulanir ve otomatik yeniden
+gonderim yapilmaz. Dcord ve bagimsiz Humanizer mevcut yollarini kullanmaya devam eder.
+
 - Settings > Connections altinda Salta7 API key dogrulanip sifreli saklanir. Check yalnizca `/balance` okur.
 - Create > Boosts > Boost service seciminden Dcord veya Salta7 secilir. Yeni siparislerde varsayilan Salta7'dir; Dcord elle secilebilir.
 - Salta7 mevcut Boost Stock tokenlarini `/task/create` ile kullanir; saglayici stogundan satin alma yapmaz, proxy gondermez ve Dcord'un tek kullanimlik proxylerini tuketmez.
@@ -210,6 +218,11 @@ remove or transfer boosts in Discord.
 The panel refreshes every 30 seconds; reservations also reconcile elapsed periods.
 Failed or uncertain deliveries are kept separate as delivery issues until resolved;
 they are not treated as successfully completed customer periods.
+Checking such an account releases it back to Available when the fresh result is
+Valid and its saved delivery definitively completed with zero boosts. This also
+recovers stale Reserved labels. Pending/uncertain tasks and current customer
+deliveries keep their assignments; Nitro expiry and order history stay intact.
+Accounts with insufficient subscription time retain the expired/low-time status.
 Run lifecycle checks with `node --test server/rotating-boost-stock.test.mjs`.
 
 For a one-off test on an existing order's delivered Rotating accounts, run these from the project

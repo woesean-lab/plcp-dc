@@ -409,6 +409,153 @@ test("check claims prevent simultaneous submissions and persist results without 
   assert.ok(!("jobId" in publicResult)); assert.ok(!("requestId" in publicResult)); assert.ok(!("polledAt" in publicResult));
 });
 
+test("a fresh Valid check frees failed review and stale Reserved assignments without resetting Nitro", async () => {
+  for (const status of ["review", "reserved"]) {
+    const f = fixture(); const [account] = await f.seed(["token"], later(81));
+    const order = { uniqid: "failed", status: "ERROR", rotatingDurationDays: 14, dcordResults: [{ status: "error", boostCount: 0, boost: false, boosted: false, dcordTaskStatus: "failed" }] };
+    f.orders.set(order.uniqid, order);
+    await f.stock.reserveForDelivery(1, order);
+    if (status === "review") await f.stock.sync(order);
+    const before = f.read()[0];
+    const client = { createTokenCheck: async () => "check", getTokenCheck: async () => ({ status: "valid", nitroDays: 81 }) };
+    const checker = createRotatingTokenChecker({ stock: f.stock, client });
+    await checker.start(account.id); await checker.refresh();
+    const row = f.read()[0];
+    assert.equal(row.status, "available");
+    assert.equal(row.tokenCheck.status, "valid");
+    for (const key of ["orderId", "orderIndex", "reservedAt", "serverId", "startedAt", "customerEndsAt", "rotatingDurationDays"]) assert.equal(row[key], null);
+    for (const key of ["id", "token", "subscriptionStartedAt", "expiresAt"]) assert.equal(row[key], before[key]);
+    assert.deepEqual(row.history, before.history, "failed checks do not become successful customer deliveries");
+    assert.equal(order.dcordResults[0].status, "error");
+    assert.equal((await f.stock.list())[0].status, "available");
+  }
+});
+
+test("Valid cannot free pending, uncertain, processing or partially delivered assignments", async () => {
+  for (const patch of [{ status: "queued" }, { status: "verifying" }, { taskPending: true }, { transportUncertain: true }, { dcordTaskStatus: "running" }, { boostCount: 1 }, { slots: 1 }, { boost: true }, { boosted: true }, { orderStatus: "PROCESS" }]) {
+    const f = fixture(); const [account] = await f.seed(["token"], later(81));
+    const order = { uniqid: "active", status: patch.orderStatus || "ERROR", dcordResults: [{ status: "error", boostCount: 0, ...patch }] };
+    f.orders.set(order.uniqid, order);
+    await f.stock.reserveForDelivery(1, order);
+    const rows = f.read(); rows[0].status = "review"; f.write(rows);
+    const checker = createRotatingTokenChecker({ stock: f.stock, client: { createTokenCheck: async () => "check", getTokenCheck: async () => ({ status: "valid" }) } });
+    await checker.start(account.id); await checker.refresh();
+    assert.equal(f.read()[0].status, "review");
+    assert.equal(f.read()[0].orderId, order.uniqid);
+  }
+});
+
+test("Valid keeps an ongoing customer's successful delivery In use", async () => {
+  const f = fixture(); const [account] = await f.seed(["token"], later(81));
+  const order = { uniqid: "delivered", status: "COMPLETED", rotatingDurationDays: 14, dcordResults: [{ status: "joined + boosted", boosted: true, boostCount: 2 }] };
+  f.orders.set(order.uniqid, order);
+  await f.stock.reserveForDelivery(1, order); await f.stock.sync(order);
+  const before = f.read()[0];
+  const checker = createRotatingTokenChecker({ stock: f.stock, client: { createTokenCheck: async () => "check", getTokenCheck: async () => ({ status: "valid" }) } });
+  await checker.start(account.id); await checker.refresh();
+  const { tokenCheck, ...after } = f.read()[0];
+  assert.equal(tokenCheck.status, "valid"); assert.deepEqual(after, before);
+});
+
+test("non-Valid checks leave failed accounts in review", async () => {
+  for (const status of ["invalid", "locked", "error", "running"]) {
+    const f = fixture(); const [account] = await f.seed(["token"], later(81));
+    const order = { uniqid: "failed", status: "ERROR", dcordResults: [{ status: "error", boostCount: 0 }] };
+    f.orders.set(order.uniqid, order);
+    await f.stock.reserveForDelivery(1, order); await f.stock.sync(order);
+    const checker = createRotatingTokenChecker({ stock: f.stock, client: { createTokenCheck: async () => "check", getTokenCheck: async () => ({ status }) } });
+    await checker.start(account.id); await checker.refresh();
+    assert.equal(f.read()[0].status, "review");
+  }
+});
+
+test("bulk Valid checks release only failed accounts and keep active reservations", async () => {
+  const f = fixture(); const accounts = await f.seed(["one", "two", "active"], later(81));
+  for (let index = 0; index < accounts.length; index++) {
+    const order = { uniqid: `order-${index}`, status: index === 2 ? "PROCESS" : "ERROR", dcordResults: [{ status: index === 2 ? "queued" : "error", boostCount: 0 }] };
+    f.orders.set(order.uniqid, order);
+    await f.stock.reserveForDelivery(1, order); await f.stock.sync(order);
+  }
+  const checker = createRotatingTokenChecker({ stock: f.stock, client: { createTokenChecks: async () => "batch", getTokenChecks: async () => [{ status: "valid" }, { status: "invalid" }, { status: "valid" }] } });
+  await checker.startMany(accounts.map(row => row.id)); await checker.refresh();
+  assert.deepEqual(f.read().map(row => row.status), ["available", "review", "reserved"]);
+});
+
+test("a retry started during token checking keeps its reservation when Valid arrives", async () => {
+  const f = fixture(); const [account] = await f.seed(["token"], later(81));
+  const order = { uniqid: "failed", status: "ERROR", dcordResults: [{ status: "error", boostCount: 0 }] };
+  f.orders.set(order.uniqid, order);
+  await f.stock.reserveForDelivery(1, order); await f.stock.sync(order);
+  const checker = createRotatingTokenChecker({ stock: f.stock, client: { createTokenCheck: async () => "check", getTokenCheck: async () => {
+    await f.stock.retryFailed(order, "token", 0);
+    f.orders.set(order.uniqid, { ...order, status: "PROCESS", dcordResults: [{ status: "queued" }] });
+    return { status: "valid" };
+  } } });
+  await checker.start(account.id); await checker.refresh();
+  assert.equal(f.read()[0].status, "reserved");
+  assert.equal(f.read()[0].tokenCheck.status, "valid");
+});
+
+test("Valid frees an account already replaced without releasing its successful replacement", async () => {
+  const f = fixture(); const accounts = await f.seed(["failed", "replacement"], later(81));
+  const order = { uniqid: "order", status: "ERROR", dcordResults: [{ status: "error", boostCount: 0 }] };
+  f.orders.set(order.uniqid, order);
+  await f.stock.reserveForDelivery(1, order); await f.stock.sync(order);
+  await f.stock.reserveForDelivery(1, order);
+  const delivered = { ...order, status: "COMPLETED", dcordResults: [{ status: "joined + boosted", boosted: true, boostCount: 2 }] };
+  f.orders.set(order.uniqid, delivered); await f.stock.sync(delivered);
+  const replacement = f.read()[1];
+  const checker = createRotatingTokenChecker({ stock: f.stock, client: { createTokenCheck: async () => "check", getTokenCheck: async () => ({ status: "valid" }) } });
+  await checker.start(accounts[0].id); await checker.refresh();
+  assert.equal(f.read()[0].status, "available");
+  assert.deepEqual(f.read()[1], replacement);
+});
+
+test("Valid respects remaining subscription time and safely releases cancelled zero-boost assignments", async () => {
+  for (const days of [5, 81]) {
+    const f = fixture(); const [account] = await f.seed(["token"], later(81));
+    const order = { uniqid: "cancelled", status: "CANCELLED", dcordResults: [{ status: "returned", boostCount: 0, returnedToStock: true }] };
+    f.orders.set(order.uniqid, order);
+    await f.stock.reserveForDelivery(1, order); await f.stock.release(order.uniqid, ["token"]);
+    const rows = f.read(); rows[0].expiresAt = later(days); f.write(rows);
+    const checker = createRotatingTokenChecker({ stock: f.stock, client: { createTokenCheck: async () => "check", getTokenCheck: async () => ({ status: "valid" }) } });
+    await checker.start(account.id); await checker.refresh();
+    assert.equal(f.read()[0].status, days === 5 ? "expired" : "available");
+  }
+});
+
+test("a stale Valid response cannot release an account claimed by a newer check", async () => {
+  const f = fixture(); const [account] = await f.seed(["token"], later(81));
+  const order = { uniqid: "failed", status: "ERROR", dcordResults: [{ status: "error", boostCount: 0 }] };
+  f.orders.set(order.uniqid, order);
+  await f.stock.reserveForDelivery(1, order); await f.stock.sync(order);
+  const checker = createRotatingTokenChecker({ stock: f.stock, client: { createTokenCheck: async () => "old-check", getTokenCheck: async () => {
+    await f.stock.withAccount(account.id, row => { row.tokenCheck = { status: "running", requestId: "new-claim", jobId: "new-check" }; });
+    return { status: "valid" };
+  } } });
+  await checker.start(account.id); await checker.refresh();
+  assert.equal(f.read()[0].status, "review");
+  assert.equal(f.read()[0].tokenCheck.jobId, "new-check");
+});
+
+test("a failed inventory save rolls back Valid recovery and the saved check can safely retry", async () => {
+  const f = fixture(); const [account] = await f.seed(["token"], later(81));
+  const order = { uniqid: "failed", status: "ERROR", dcordResults: [{ status: "error", boostCount: 0 }] };
+  f.orders.set(order.uniqid, order);
+  await f.stock.reserveForDelivery(1, order); await f.stock.sync(order);
+  let clock = Date.now(), fail = true;
+  const checker = createRotatingTokenChecker({ stock: f.stock, now: () => clock, client: { createTokenCheck: async () => "check", getTokenCheck: async () => {
+    if (fail) { f.failNextInventoryWrite(); fail = false; }
+    return { status: "valid" };
+  } } });
+  await checker.start(account.id); await checker.refresh();
+  assert.equal(f.read()[0].status, "review");
+  assert.equal(f.read()[0].orderId, order.uniqid);
+  clock += 5000; await checker.refresh();
+  assert.equal(f.read()[0].status, "available");
+  assert.equal(f.read()[0].tokenCheck.jobId, "check");
+});
+
 test("poll failures keep the saved job and can recover without resubmission", async () => {
   const f = fixture(); const [row] = await f.seed(["token"], later(90)); let clock = Date.now(); let calls = 0; let fail = true;
   const client = { createTokenCheck: async () => { calls++; return "job"; }, getTokenCheck: async id => { assert.equal(id, "job"); if (fail) throw new Error("offline"); return { status: "invalid" }; } };

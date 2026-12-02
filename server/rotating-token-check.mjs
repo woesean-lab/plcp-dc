@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { isSettledZeroBoostResult } from "../shared/boost-token-retry.mjs";
+import { ROTATING_DAY_MS, ROTATING_MIN_DAYS, ROTATING_BUFFER_DAYS } from "../shared/rotating-duration.mjs";
 
 const active = check => ["submitting", "running"].includes(check?.status);
 const conflict = message => { throw Object.assign(new Error(message), { statusCode: 409 }); };
@@ -7,10 +9,26 @@ const conflict = message => { throw Object.assign(new Error(message), { statusCo
 export function createRotatingTokenChecker({ stock, client, now = Date.now }) {
   async function update(claims, value) {
     const byId = new Map(claims.map((claim, index) => [claim.id, { claim, index }]));
-    return stock.withAccounts(rows => {
+    return stock.withAccounts(async (rows, connection) => {
+      const validated = [];
       for (const row of rows) {
         const match = byId.get(row.id);
-        if (match && row.tokenCheck?.requestId === match.claim.requestId) Object.assign(row.tokenCheck, typeof value === "function" ? value(match.index) : value);
+        if (!match || row.tokenCheck?.requestId !== match.claim.requestId) continue;
+        const result = typeof value === "function" ? value(match.index) : value;
+        Object.assign(row.tokenCheck, result);
+        if (result.status === "valid" && ["review", "reserved"].includes(row.status) && !row.startedAt && !row.customerEndsAt) validated.push(row);
+      }
+      if (!validated.length) return;
+      const ids = [...new Set(validated.map(row => row.orderId).filter(Boolean))];
+      const tracked = ids.length ? await connection.query("SELECT payload FROM tracked_orders WHERE uniqid = ANY($1::text[])", [ids]) : { rows: [] };
+      const orders = new Map(tracked.rows.map(({ payload }) => [payload.uniqid, payload]));
+      for (const row of validated) {
+        const order = orders.get(row.orderId);
+        const replaced = row.status === "review" && rows.some(other => other.id !== row.id && other.orderId === row.orderId && other.orderIndex === row.orderIndex && ["reserved", "in_use"].includes(other.status));
+        const unassigned = row.status === "review" && !row.orderId;
+        if (!replaced && !unassigned && (!order || ["NEW", "PROCESS", "WAITING", "RECOVERING"].includes(String(order.status).toUpperCase()) || !isSettledZeroBoostResult(order.dcordResults?.[row.orderIndex]))) continue;
+        const available = !row.expiresAt || Date.parse(row.expiresAt) >= now() + (ROTATING_MIN_DAYS + ROTATING_BUFFER_DAYS) * ROTATING_DAY_MS;
+        Object.assign(row, { status: available ? "available" : "expired", orderId: null, orderIndex: null, serverName: null, serverId: null, reservedAt: null, startedAt: null, customerEndsAt: null, rotatingDurationDays: null });
       }
     });
   }

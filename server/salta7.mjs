@@ -99,6 +99,46 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
       return { token: masked, success: false, status: error?.providerBlocked ? "queued" : "error", joinStatus: error?.providerBlocked ? "not submitted" : "failed", boostStatus: "not submitted", slots: 0, boostCount: 0, boost: false, boosted: false, boostMessage: error.message, providerBlocked: error?.providerBlocked === true, transportUncertain: false, httpStatus: error?.statusCode };
     }
   }
+  async function humanize(token, fields, options = {}) {
+    const allowed = ["avatar", "banner", "name", "bio", "pronouns", "hypesquad"];
+    const humanizeFields = Object.fromEntries(allowed.filter(key => fields?.[key] !== undefined).map(key => [key, fields[key]]));
+    if (!Object.keys(humanizeFields).length) throw Object.assign(new Error("Choose at least one supported Salta7 Humanizer field."), { statusCode: 400 });
+    const accountToken = checkIdentity(token);
+    let jobId = String(options.existingTaskId ?? "").trim();
+    const pending = message => ({ state: "pending", changed: [], error: message, taskPending: true, transportUncertain: !jobId, ...(jobId ? { providerTaskId: jobId } : {}) });
+    try {
+      if (!jobId) {
+        const created = await request("/task/create", { tool: "humanize", tokens: [accountToken], humanize: humanizeFields });
+        jobId = String(created.job_id ?? "").trim();
+        if (!jobId) return pending("Salta7 did not confirm the Humanizer submission. Verify it before running this account again.");
+        await options.onTaskCreated?.(jobId);
+      }
+      const deadline = now() + maxWaitMs;
+      while (now() < deadline) {
+        await options.onPoll?.();
+        try {
+          const job = await request(`/task/status?job_id=${encodeURIComponent(jobId)}`);
+          if (String(job.job_id ?? "") !== jobId) return pending("Salta7 returned a different Humanizer job ID.");
+          if (["completed", "partial", "failed", "cancelled"].includes(String(job.status).toLowerCase())) {
+            const response = await request(`/task/items?job_id=${encodeURIComponent(jobId)}`);
+            if (String(response.job_id ?? "") !== jobId || !Array.isArray(response.items)) return pending("Salta7 Humanizer results could not be verified.");
+            const item = response.items.find(item => checkIdentity(item.line) === accountToken)
+              || (response.items.length === 1 && Number(job.total) === 1 ? response.items[0] : null);
+            if (!item || ["pending", "running"].includes(String(item.status).toLowerCase())) return pending("Salta7 has not returned this account's Humanizer result yet.");
+            const changed = Object.keys(humanizeFields).filter(key => item.humanize?.[key] === true);
+            const complete = item.status === "humanized" && changed.length === Object.keys(humanizeFields).length;
+            return { state: complete ? "success" : changed.length ? "partial" : "failed", changed, providerTaskId: jobId,
+              taskPending: false, transportUncertain: false, error: complete ? null : item.status === "locked" ? "Salta7: account needs verification." : item.status === "invalid" ? "Salta7: account token is invalid." : "Salta7 could not confirm every requested profile field." };
+          }
+        } catch { /* Poll the accepted job again; never recreate it. */ }
+        await sleep(pollMs);
+      }
+      return pending("Salta7 is still processing the saved Humanizer job.");
+    } catch (error) {
+      if (jobId || error?.uncertain) return pending(jobId ? "Salta7 accepted the Humanizer task. Its saved job will be checked again." : "Salta7 Humanizer submission was not confirmed. Verify it before running again.");
+      return { state: "failed", changed: [], error: error.message, taskPending: false };
+    }
+  }
   const checkIdentity = value => { const parts = String(value ?? "").trim().split(":"); return parts.length >= 3 ? parts[2] : parts[0]; };
   async function createTokenChecks(tokens) {
     const result = await request("/task/create", { tool: "check", tokens: tokens.map(checkIdentity) });
@@ -129,6 +169,6 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
   }
   const createTokenCheck = token => createTokenChecks([token]);
   const getTokenCheck = async (jobId, token) => (await getTokenChecks(jobId, [token]))[0];
-  return { check, run, createTokenCheck, getTokenCheck, createTokenChecks, getTokenChecks };
+  return { check, run, humanize, createTokenCheck, getTokenCheck, createTokenChecks, getTokenChecks };
 
 }

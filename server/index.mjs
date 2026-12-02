@@ -13,6 +13,7 @@ import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceR
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client } from "./salta7.mjs";
+import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { canRetrySalta7BoostResult } from "../shared/boost-token-retry.mjs";
 import { createRocketJoiner, createRocketService, registerRocketRoutes } from "./rocket.mjs";
 import { createRotatingTokenChecker } from "./rotating-token-check.mjs";
@@ -1293,7 +1294,8 @@ async function runHumanizerJob(job, accounts, options) {
   }
 }
 
-async function runDcordOrderHumanizer(orderId, tokens, proxies, packageRow, jobId = crypto.randomUUID(), onProgress = null) {
+async function runDcordOrderHumanizer(orderId, tokens, proxies, packageRow, jobId = crypto.randomUUID(), onProgress = null, boostProvider = "dcord") {
+  if (boostProvider === "salta7") return runSalta7BoostHumanizer(orderId, tokens, packageRow, jobId);
   const payload = packageRow?.payload && typeof packageRow.payload === "object" ? packageRow.payload : {};
   const enabledFields = new Set(normalizeHumanizerEnabledFields(payload.enabledFields, payload));
   const accounts = tokens.map((stockToken, index) => {
@@ -5526,6 +5528,57 @@ async function loadSalta7ApiKey() {
 }
 
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
+const salta7Humanizer = createSalta7Humanizer({
+  client: salta7Client, jobs: humanizerJobs, enabledFields: normalizeHumanizerEnabledFields, extractToken: extractDcordApiToken,
+  snapshot: getHumanizerJobSnapshot, concurrency: forEachWithConcurrency,
+  loadAvatar: async id => {
+    const result = await pool.query("SELECT mime_type, image_data FROM humanizer_avatar_assets WHERE id = $1 LIMIT 1", [id]);
+    const asset = result.rows[0];
+    return asset ? `data:${asset.mime_type};base64,${Buffer.from(asset.image_data).toString("base64")}` : null;
+  }
+});
+
+async function runSalta7BoostHumanizer(orderId, tokens, packageRow, jobId, previous = null, prepared = null, resumeDelivery = false) {
+  const progress = async snapshot => {
+    const saved = await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW()
+      WHERE uniqid = $1 AND payload->>'humanizerJobId' = $3`,
+    [orderId, JSON.stringify({ humanizerJob: snapshot, humanizerStatus: "running" }), jobId]);
+    if (saved.rowCount === 0) throw new Error("This Humanizer run no longer owns the order.");
+  };
+  const job = await salta7Humanizer.run(orderId, tokens, packageRow, jobId, progress, previous, prepared);
+  const finished = job.status === "completed";
+  const updated = await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW()
+    WHERE uniqid = $1 AND payload->>'humanizerJobId' = $3 RETURNING payload`,
+  [orderId, JSON.stringify({ humanizerJob: job, humanizerStatus: finished ? job.failed ? "partial" : "completed" : "running", humanizerCompletedAt: finished ? new Date().toISOString() : null }), jobId]);
+  const order = updated.rows[0]?.payload;
+  if (resumeDelivery && finished && order?.status === "HUMANIZING") {
+    const claimed = await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW()
+      WHERE uniqid = $1 AND payload->>'status' = 'HUMANIZING' AND payload->>'humanizerJobId' = $3 RETURNING payload`,
+    [orderId, JSON.stringify({ status: "PROCESS", details: "Humanizer finished. Starting boost delivery." }), jobId]);
+    if (claimed.rows[0]?.payload) void processDcordBoostOrder(claimed.rows[0].payload, tokens, extractDiscordInviteCode(order.serverInvite)).catch(error => console.error("Salta7 delivery after Humanizer failed:", error.message));
+  }
+  return job;
+}
+
+async function recoverSalta7BoostHumanizers() {
+  const pending = await pool.query(`SELECT payload FROM tracked_orders WHERE payload->>'boostProvider' = 'salta7'
+    AND payload->>'humanizerStatus' IN ('running', 'queued') ORDER BY updated_at LIMIT 20`);
+  for (const { payload: order } of pending.rows) {
+    const jobId = order.humanizerJobId;
+    if (!jobId || salta7Humanizer.isRunning(jobId)) continue;
+    const heartbeat = Date.parse(order.humanizerJob?.updatedAt ?? order.humanizerStartedAt ?? order.createdAt);
+    if (Number.isFinite(heartbeat) && Date.now() - heartbeat < 90_000) continue;
+    const previous = order.humanizerJob;
+    // Recovery only reads accepted task IDs; interrupted unsubmitted rows never create new tasks.
+    if (!previous?.results?.length) continue;
+    try {
+      const packages = await pool.query("SELECT id, name, payload FROM humanizer_packages WHERE id = $1 LIMIT 1", [order.humanizerPackageId]);
+      const tokens = await loadDcordOrderTokens(order.uniqid);
+      if (!tokens.length || tokens.length !== previous.results.length) continue;
+      void runSalta7BoostHumanizer(order.uniqid, tokens, packages.rows[0] ?? { payload: {} }, jobId, previous, null, true).catch(error => console.error("Salta7 Humanizer recovery failed:", error.message));
+    } catch (error) { console.error("Salta7 Humanizer recovery failed:", error.message); }
+  }
+}
 const rocketService = createRocketService({
   load: loadEncryptedSetting, save: saveEncryptedSetting,
   claim: async (key, value) => (await pool.query("INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (setting_key) DO NOTHING", [key, encryptCredential(value)])).rowCount > 0,
@@ -15205,6 +15258,7 @@ async function createBoostOrder(req, res, next) {
       );
       humanizerPackage = packageResult.rows[0] ?? null;
       if (!humanizerPackage) return res.status(400).json({ message: "The selected Humanizer package could not be found." });
+      if (boostProvider === "salta7") salta7Humanizer.recipe(humanizerPackage);
     }
 
     const uniqid = req.integrationOrderId || createDcordOrderId();
@@ -15247,6 +15301,8 @@ async function createBoostOrder(req, res, next) {
       isEldoradoSale: req.body?.isEldoradoSale !== false,
       humanizerPackageId: humanizerPackage?.id ?? null,
       humanizerPackageName: humanizerPackage?.name ?? null,
+      humanizerJobId: humanizerPackage ? crypto.randomUUID() : null,
+      humanizerStartedAt: humanizerPackage ? new Date().toISOString() : null,
       humanizerStatus: humanizerPackage ? "queued" : null,
       tokenCount: requiredTokens,
       createdAt: new Date().toISOString(),
@@ -15262,12 +15318,17 @@ async function createBoostOrder(req, res, next) {
       let processingOrder = order;
       if (humanizerPackage) {
         try {
-          const humanizerJob = await runDcordOrderHumanizer(uniqid, selectedTokens, assignedProxies, humanizerPackage);
+          const humanizerJob = await runDcordOrderHumanizer(uniqid, selectedTokens, assignedProxies, humanizerPackage, order.humanizerJobId, null, boostProvider);
+          if (humanizerJob.status === "running") {
+            await saveTrackedOrderPayload({ ...order, humanizerStatus: "running", humanizerJob });
+            return;
+          }
           processingOrder = {
             ...order,
             status: "PROCESS",
             details: `Humanizer finished: ${humanizerJob.succeeded}/${humanizerJob.total} tokens updated. Starting boost delivery.`,
             humanizerStatus: humanizerJob.failed > 0 ? "partial" : "completed",
+            humanizerCompletedAt: new Date().toISOString(),
             humanizerJob
           };
         } catch (error) {
@@ -15358,6 +15419,12 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     if (order.humanizerStatus === "running" || order.humanizerStatus === "queued") {
       return res.status(409).json({ message: "Humanizer is already running for this order." });
     }
+    if (order.boostProvider === "salta7" && order.status === "HUMANIZING") {
+      return res.status(409).json({ message: "Wait for the current Humanizer step to finish before starting another run." });
+    }
+    if (order.boostProvider === "salta7" && order.humanizerJob?.results?.some(result => result.taskPending || result.transportUncertain)) {
+      return res.status(409).json({ message: "Verify the existing Salta7 Humanizer task before submitting these accounts again." });
+    }
 
     const packageResult = await pool.query(
       "SELECT id, name, payload, created_at, updated_at FROM humanizer_packages WHERE id = $1 LIMIT 1",
@@ -15367,16 +15434,22 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     if (!humanizerPackage) return res.status(404).json({ message: "The selected Humanizer package could not be found." });
 
     const tokens = await loadDcordOrderTokens(uniqid);
-    const proxies = await loadDcordOrderProxies(uniqid);
+    const useSalta7 = order.boostProvider === "salta7";
+    const proxies = useSalta7 ? [] : await loadDcordOrderProxies(uniqid);
     if (!tokens.length) return res.status(409).json({ message: "This order has no assigned boost tokens." });
-    if (proxies.length < tokens.length) {
+    if (!useSalta7 && proxies.length < tokens.length) {
       return res.status(409).json({ message: "One or more assigned order proxies are missing." });
     }
     const invalidAssignmentIndex = tokens.findIndex((token, index) =>
-      !extractDcordApiToken(token) || !normalizeDiscordOnlinerProxyUrl(proxies[index])
+      !extractDcordApiToken(token) || (!useSalta7 && !normalizeDiscordOnlinerProxyUrl(proxies[index]))
     );
     if (invalidAssignmentIndex >= 0) {
       return res.status(409).json({ message: `Token ${invalidAssignmentIndex + 1} has an invalid token or assigned proxy.` });
+    }
+    let salta7Prepared = null;
+    if (useSalta7) {
+      await loadSalta7ApiKey();
+      salta7Prepared = await salta7Humanizer.prepare(humanizerPackage, tokens);
     }
 
     const jobId = crypto.randomUUID();
@@ -15389,9 +15462,24 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
       humanizerJobId: jobId,
       humanizerStartedAt: startedAt,
       humanizerCompletedAt: null,
-      humanizerError: null
+      humanizerError: null,
+      ...(useSalta7 ? { humanizerJob: null } : {})
     };
-    await saveTrackedOrderPayload(runningOrder);
+    if (useSalta7) {
+      const claimed = await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW()
+        WHERE uniqid = $1 AND COALESCE(payload->>'humanizerStatus', '') NOT IN ('running', 'queued') RETURNING payload`,
+      [uniqid, JSON.stringify({ humanizerPackageId: humanizerPackage.id, humanizerPackageName: humanizerPackage.name, humanizerStatus: "running", humanizerJobId: jobId, humanizerStartedAt: startedAt, humanizerCompletedAt: null, humanizerError: null, humanizerJob: null })]);
+      if (!claimed.rows.length) return res.status(409).json({ message: "Humanizer is already running for this order." });
+    } else await saveTrackedOrderPayload(runningOrder);
+
+    if (useSalta7) {
+      void runSalta7BoostHumanizer(uniqid, tokens, humanizerPackage, jobId, null, salta7Prepared).catch(async error => {
+        await pool.query(`UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW() WHERE uniqid = $1 AND payload->>'humanizerJobId' = $3`,
+        [uniqid, JSON.stringify({ humanizerStatus: "failed", humanizerError: "Salta7 Humanizer could not finish. Check the saved task before running again." }), jobId]).catch(() => {});
+        console.error("Salta7 Humanizer failed:", error.message);
+      });
+      return res.status(202).set("Cache-Control", "no-store").json({ order: await revealDcordOrderTokens(runningOrder), job: getHumanizerJobSnapshot(humanizerJobs.get(jobId)) });
+    }
 
     const persistHumanizerProgress = async (snapshot) => {
       await pool.query(
@@ -16039,6 +16127,10 @@ if (serviceRunsWeb) {
     void processOrderAutoReplacements().catch(error => console.error("Auto-replace scan failed:", error));
   }, 10_000);
   autoReplaceTimer.unref();
+  const salta7HumanizerRecoveryTimer = setInterval(() => {
+    void recoverSalta7BoostHumanizers().catch(error => console.error("Salta7 Humanizer recovery scan failed:", error.message));
+  }, 30_000);
+  salta7HumanizerRecoveryTimer.unref();
   const communityRecoveryTimer = setInterval(() => {
     void recoverInterruptedCommunityOrders().catch((error) => {
       console.error("Members recovery scan failed:", error instanceof Error ? error.message : error);

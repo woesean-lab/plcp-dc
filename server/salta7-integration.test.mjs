@@ -12,8 +12,8 @@ const fn=name=>ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.na
 const route=path=>ast.statements.find(node=>ts.isExpressionStatement(node)&&ts.isCallExpression(node.expression)&&node.expression.expression.getText(ast)==="app.post"&&node.expression.arguments[0]?.text===path).getText(ast);
 const response=()=>({statusCode:200,status(code){this.statusCode=code;return this},json(body){this.body=body;return this},set(){return this}});
 
-function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts = 4) {
-  const saved=[],proxyReservations=[],processing=[],assigned=[],rotatingReservations=[];let handler;let remaining;
+function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts = 4, humanizer = null) {
+  const saved=[],proxyReservations=[],processing=[],assigned=[],rotatingReservations=[],humanized=[];let handler;let remaining;
   const stock=stockOverride??{oneMonth:["token1","token2","token3"],threeMonth:["3m-token"]};
   const scope={...rotatingDuration,app:{post:(_path,_auth,fn)=>{handler=fn}},requireSession(){},loadSalta7ApiKey:async()=>"key",extractDiscordInviteCode:value=>value,normalizeDcordBoostConcurrency:()=>1,
     readBoostConcurrencySettings: async () => ({ boosts }),
@@ -23,11 +23,38 @@ function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts 
     createDcordOrderId:()=>"boost-test",reserveDcordProxies:async count=>{proxyReservations.push(count);return ["proxy1","proxy2"]},
     saveDcordOrderTokens:async(_id,tokens)=>assigned.push(Array.from(tokens)),saveDcordOrderProxies:async()=>{},saveTrackedOrderPayload:async order=>saved.push(structuredClone(order)),
     processDcordBoostOrder:async (...args)=>processing.push(args),summarizeBoostTokenStock:value=>value,redactToken:value=>value,console,
-    rotatingBoostStock:{reserveForDelivery:async(...args)=>{rotatingReservations.push(args);return {tokens:rotatingTokens,proxies:[]}}}
+    rotatingBoostStock:{reserveForDelivery:async(...args)=>{rotatingReservations.push(args);return {tokens:rotatingTokens,proxies:[]}}},
+    crypto: { randomUUID: () => "humanizer-job" },
+    pool: { query: async () => ({ rows: humanizer ? [{ id: "package", name: "Saved package", payload: {} }] : [] }) },
+    salta7Humanizer: { recipe: () => { if (humanizer?.invalid) throw Object.assign(new Error("Unsupported package"), { statusCode: 400 }); } },
+    runDcordOrderHumanizer: async (...args) => { humanized.push(args); return { id: "humanizer-job", status: humanizer?.pending ? "running" : "completed", total: 2, succeeded: 2, failed: 0, results: [] }; }
   };
   vm.runInNewContext(fn("createQueuedDcordResult")+"\n"+fn("createBoostOrder")+"\n"+route("/api/dcord/boost-orders"),scope);
-  return {run:async(body)=>{const res=response();await handler({body:{id:"invite",amount:4,duration:1,...body}},res,error=>{throw error});return res},saved,processing,proxyReservations,assigned,rotatingReservations,get remaining(){return remaining}};
+  return {run:async(body)=>{const res=response();await handler({body:{id:"invite",amount:4,duration:1,...body}},res,error=>{throw error});return res},saved,processing,proxyReservations,assigned,rotatingReservations,humanized,get remaining(){return remaining}};
 }
+
+test("creation-time Humanizer uses the saved provider and waits for Salta7 before boosting", async () => {
+  for (const boostProvider of ["salta7", "dcord"]) {
+    const api = createRoute(undefined, undefined, 4, {});
+    assert.equal((await api.run({ boostProvider, humanizerPackageId: "package" })).statusCode, 200);
+    await new Promise(setImmediate);
+    assert.equal(api.humanized.length, 1);
+    assert.equal(api.humanized[0][6], boostProvider);
+    assert.equal(api.humanized[0][4], "humanizer-job");
+    assert.equal(api.humanized[0][2].length, boostProvider === "salta7" ? 0 : 2);
+    assert.equal(api.processing.length, 1);
+  }
+  const pending = createRoute(undefined, undefined, 4, { pending: true });
+  await pending.run({ boostProvider: "salta7", humanizerPackageId: "package" });
+  await new Promise(setImmediate);
+  assert.equal(pending.processing.length, 0);
+  assert.equal(pending.saved.at(-1).status, "HUMANIZING");
+  assert.equal(pending.saved.at(-1).humanizerStatus, "running");
+  const invalid = createRoute(undefined, undefined, 4, { invalid: true });
+  await assert.rejects(invalid.run({ boostProvider: "salta7", humanizerPackageId: "package" }), /Unsupported package/);
+  assert.equal(invalid.assigned.length, 0);
+  assert.equal(invalid.saved.length, 0);
+});
 
 test("Salta7 creation reserves our tokens without consuming delivery proxies; Dcord keeps them",async()=>{
   for(const boostProvider of ["salta7","dcord",undefined]){
