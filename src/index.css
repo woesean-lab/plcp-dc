@@ -2057,7 +2057,7 @@
     font-size: 9px;
   }
 
-  .community-category-drawer input {
+  .community-category-drawer input:not(.stock-duration-custom) {
     width: 76px;
     flex: 0 0 auto;
     border: 1px solid #252635;
@@ -2075,7 +2075,7 @@
     transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
   }
 
-  .community-category-drawer input:focus {
+  .community-category-drawer input:not(.stock-duration-custom):focus {
     border-color: var(--app-accent);
     background: #070810 !important;
     box-shadow: 0 0 0 4px var(--app-accent-soft);
@@ -10639,7 +10639,8 @@
   background: var(--app-nav-bg);
 }
 
-.stock-duration-filter button {
+.stock-duration-filter button,
+.stock-duration-filter .stock-duration-custom {
   display: inline-flex;
   min-height: 32px;
   align-items: center;
@@ -10652,15 +10653,41 @@
   font-weight: 700;
 }
 
-.stock-duration-filter button:hover {
+.stock-duration-filter button:hover,
+.stock-duration-filter .stock-duration-custom:hover {
   color: var(--app-text-secondary);
   background: var(--app-hover);
 }
 
-.stock-duration-filter button.is-active {
+.stock-duration-filter button.is-active,
+.stock-duration-filter .stock-duration-custom.is-active {
   border-color: var(--app-accent-border);
   background: var(--app-accent-soft);
   color: var(--app-text);
+}
+
+.stock-duration-filter .stock-duration-custom {
+  width: 0;
+  min-width: 0;
+  height: 32px;
+  flex: 1.5 1 0%;
+  padding: 0 6px;
+  background: transparent;
+  text-align: center;
+}
+
+.stock-duration-filter .stock-duration-custom::placeholder {
+  color: var(--app-muted);
+  opacity: 1;
+}
+
+.stock-duration-filter .stock-duration-custom:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+
+.stock-duration-filter .stock-duration-custom[aria-invalid="true"] {
+  border-color: var(--app-danger);
 }
 
 .stock-status-filter button.is-issue-filter.is-active {
