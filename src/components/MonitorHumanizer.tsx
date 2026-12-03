@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, LoaderCircle, LogIn, Rocket, RotateCcw, ShieldCheck, Sparkles, Upload, WandSparkles, X } from "lucide-react";
+import { Check, CircleUserRound, LoaderCircle, LogIn, Rocket, RotateCcw, ShieldCheck, Sparkles, WandSparkles, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { Badge } from "./ui/badge";
+import { HumanizerAvatarUpload } from "./HumanizerAvatarUpload";
 import { FilterDropdown } from "./ui/filter-dropdown";
 import { Skeleton } from "./ui/skeleton";
 import { StatusField } from "./ui/status-field";
@@ -31,30 +33,16 @@ export function MonitorHumanizerPanel({ state, packages, tokenIndex, loading = f
   const [draft, setDraft] = useState<CustomHumanizerProfile>({ displayName: "", bio: "", pronouns: "", hypesquad: "none" });
   const selected = packages.find(item => item.id === packageId) ?? packages[0];
   const busy = pending || state.running;
-  const [avatarError, setAvatarError] = useState("");
   const [readingAvatar, setReadingAvatar] = useState(false);
-  const [avatarName, setAvatarName] = useState("");
-  const avatarInput = useRef<HTMLInputElement>(null);
-  const avatarReader = useRef<FileReader | null>(null);
-  useEffect(() => () => avatarReader.current?.abort(), []);
   const customValid = Boolean(draft.displayName.trim() || draft.bio.trim() || draft.pronouns.trim() || draft.hypesquad !== "none" || draft.avatar);
   const job = (state.job?.tokenIndex ?? undefined) === tokenIndex ? state.job : null;
   const progress = job?.total ? Math.min(100, Math.round(job.completed / job.total * 100)) : 0;
   const update = (field: keyof CustomHumanizerProfile, value: string) => setDraft(current => ({ ...current, [field]: value }));
-  function chooseAvatar(file?: File) {
-    if (!file) return;
-    setAvatarError("");
-    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type) || file.size > 1024 * 1024 || !file.size) { setAvatarError("Choose a PNG, JPG, WEBP or GIF image up to 1 MB."); return; }
-    avatarReader.current?.abort();
-    const reader = new FileReader(); avatarReader.current = reader; setReadingAvatar(true);
-    reader.onload = () => { update("avatar", String(reader.result)); setAvatarName(file.name); setReadingAvatar(false); };
-    reader.onerror = () => { setAvatarError("This image could not be read. Choose another file."); setReadingAvatar(false); };
-    reader.readAsDataURL(file);
-  }
   return <BotSettingsDialog title={tokenIndex === undefined ? "Humanize all" : `Custom humanize · Token ${String(tokenIndex + 1).padStart(2, "0")}`} busy={pending} onClose={onClose}>
     <div className="settings-card-body monitor-humanizer">
     <p className="settings-field-note monitor-humanizer-intro">{mode === "package" ? "Apply one ready-made look to every profile in your order." : mode === "custom-all" ? "Create one custom profile for every token in your order." : "Make this profile your own. Your other profiles stay as they are."}</p>
-    {tokenIndex === undefined ? <div className="stock-duration-filter monitor-humanizer-modes" role="group" aria-label="Humanize all mode"><button type="button" className={mode === "package" ? "is-active" : ""} aria-pressed={mode === "package"} disabled={busy} onClick={() => setAllMode("package")}>Choose pack</button><button type="button" className={mode === "custom-all" ? "is-active" : ""} aria-pressed={mode === "custom-all"} disabled={busy} onClick={() => setAllMode("custom-all")}>Custom all</button></div> : null}
+    {tokenIndex === undefined ? <div className="stock-duration-filter monitor-humanizer-modes" role="group" aria-label="Humanize all mode"><button type="button" className={mode === "package" ? "is-active" : ""} aria-pressed={mode === "package"} disabled={busy || readingAvatar} onClick={() => setAllMode("package")}>Choose pack</button><button type="button" className={mode === "custom-all" ? "is-active" : ""} aria-pressed={mode === "custom-all"} disabled={busy || readingAvatar} onClick={() => setAllMode("custom-all")}>Custom all</button></div> : null}
+    <div className={`monitor-humanizer-layout${mode === "package" ? " is-package" : ""}`}>
     <div className="monitor-humanizer-editor">
         {mode === "package" ? <div className="monitor-humanizer-package-area">
           {loading ? <div className="boost-humanizer-package-grid" role="status" aria-label="Loading profile packages">{[0, 1, 2, 3].map(index => <Skeleton key={index} className="h-20 rounded-xl" />)}</div>
@@ -68,17 +56,22 @@ export function MonitorHumanizerPanel({ state, packages, tokenIndex, loading = f
           <label className="settings-field"><span className="field-label">Pronouns <small>{draft.pronouns.length}/40</small></span><Input aria-label="Pronouns" value={draft.pronouns} maxLength={40} placeholder="e.g. they/them" disabled={busy} onChange={event => update("pronouns", event.target.value)} /></label>
           <label className="settings-field monitor-humanizer-bio"><span className="field-label">Bio <small>{draft.bio.length}/190</small></span><textarea aria-label="Bio" className="onliner-game-textarea" value={draft.bio} maxLength={190} rows={3} placeholder="A little personality goes a long way." disabled={busy} onChange={event => update("bio", event.target.value)} /></label>
           <div className="settings-field monitor-humanizer-bio"><FilterDropdown label="HypeSquad" value={draft.hypesquad} options={houses} portal disabled={busy} onChange={value => update("hypesquad", value)} /></div>
-          <div className="settings-field monitor-humanizer-upload monitor-humanizer-bio">
-            <span className="field-label">Profile avatar</span>
-            <input ref={avatarInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label={tokenIndex === undefined ? "Avatar for all tokens" : `Avatar for token ${tokenIndex + 1}`} hidden onChange={event => { chooseAvatar(event.target.files?.[0]); event.target.value = ""; }} />
-            <div className="monitor-humanizer-upload-controls">{draft.avatar ? <span className="settings-bot-avatar"><img src={draft.avatar} alt="Selected avatar preview" /></span> : null}<Button type="button" variant="secondary" size="sm" disabled={busy || readingAvatar} onClick={() => avatarInput.current?.click()}>{readingAvatar ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}{draft.avatar ? "Change avatar" : "Upload avatar"}</Button>
-              {draft.avatar ? <Button type="button" variant="ghost" size="sm" disabled={busy || readingAvatar} onClick={() => { update("avatar", ""); setAvatarName(""); setAvatarError(""); }}>Remove</Button> : null}
-              <small>{avatarName || "PNG, JPG, WEBP or GIF · Up to 1 MB"}</small></div>
-            {avatarError ? <p className="monitor-humanizer-error" role="alert">{avatarError}</p> : null}
-          </div>
+          <HumanizerAvatarUpload value={draft.avatar} disabled={busy} inputLabel={tokenIndex === undefined ? "Avatar for all tokens" : `Avatar for token ${tokenIndex + 1}`} onChange={value => update("avatar", value)} onReading={setReadingAvatar} />
           <p className="monitor-humanizer-hint monitor-humanizer-bio">Leave a field blank to keep it unchanged.</p>
         </div>}
       </div>
+    {mode !== "package" ? <aside className="monitor-humanizer-preview" aria-label="Profile preview">
+      <div className="monitor-humanizer-preview-banner"><span>Live preview</span><Sparkles className="h-5 w-5" aria-hidden="true" /></div>
+      <div className="monitor-humanizer-preview-content">
+        <span className="monitor-humanizer-avatar">{draft.avatar ? <img src={draft.avatar} alt="Profile avatar preview" /> : <CircleUserRound className="h-8 w-8" aria-hidden="true" />}</span>
+        <strong>{draft.displayName.trim() || "Your community"}</strong>
+        <small>{draft.pronouns.trim() || "Your profile, your style"}</small>
+        <div className="monitor-humanizer-preview-divider" />
+        <span className="app-kicker">About me</span><p>{draft.bio.trim() || "Your story starts here."}</p>
+        {draft.hypesquad !== "none" ? <Badge>{houses.find(house => house.value === draft.hypesquad)?.label}</Badge> : null}
+      </div>
+    </aside> : null}
+    </div>
     {job ? <div className="monitor-humanizer-progress" role="status" aria-live="polite">
       <div className="monitor-humanizer-progress-heading"><strong>{busy ? "Bringing your profiles to life" : "Your latest update"}</strong><span>{job.completed}/{job.total} profiles</span></div>
       <div className="monitor-live-progress-track" role="progressbar" aria-label="Profile update progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${progress}%` }} /></div>

@@ -5,7 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { createPublicBoostHumanizer, customHumanizerPackage, publicHumanizerState, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
-import { validateHumanizerAvatar } from "./humanizer-avatar.mjs";
+import { sanitizeHumanizerAvatar, validateHumanizerAvatar } from "./humanizer-avatar.mjs";
 
 const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const snapshotSource = ts.createSourceFile("index.mjs", fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -90,7 +90,8 @@ test("one token's custom avatar is sent only to that account and scope survives 
   const result = await api.request("start", { mode: "custom", tokenIndex: 1, custom: { avatar }, jobId: "" });
   assert.equal(result.statusCode, 202); await api.finish();
   assert.deepEqual(api.calls.map(call => call.token), ["second"]);
-  assert.equal(api.calls[0].fields.avatar, avatar);
+  assert.equal(api.calls[0].fields.avatar, await sanitizeHumanizerAvatar(avatar));
+  assert.equal(api.read().humanizerPackageSnapshot.payload.avatars[0].dataUrl, await sanitizeHumanizerAvatar(avatar));
   const publicOrder = sanitizePublicBoostOrder(api.read());
   assert.equal(publicOrder.humanizer.job.tokenIndex, 1); assert.equal(publicOrder.humanizer.job.total, 1);
   assert.equal(publicOrder.humanizer.job.canRetry, true);
@@ -100,6 +101,16 @@ test("one token's custom avatar is sent only to that account and scope survives 
   assert.equal((await api.request("start", { retryFailed: true, jobId: api.read().humanizerJobId })).statusCode, 202);
   await api.finish(); assert.deepEqual(api.calls.map(call => call.token), ["second"]);
   assert.deepEqual(api.read().humanizerJob.results[0], before);
+});
+
+test("a truncated upload cannot claim a public job or reach the provider despite a valid PNG header", async () => {
+  const truncated = "data:image/png;base64," + Buffer.from(avatar.split(",")[1], "base64").subarray(0, 24).toString("base64");
+  validateHumanizerAvatar(truncated);
+  for (const input of [{ mode: "custom", tokenIndex: 1 }, { mode: "custom-all" }]) {
+    const api = fixture();
+    assert.equal((await api.request("start", { ...input, custom: { avatar: truncated }, jobId: "" })).statusCode, 400);
+    assert.equal(api.calls.length, 0); assert.equal(api.read().humanizerJobId, undefined);
+  }
 });
 
 test("custom targeting is mandatory and packages can only be applied through Humanize all", async () => {
@@ -157,7 +168,8 @@ test("Custom all applies validated fields to every owned account and retries onl
   assert.equal((await api.request("start", input)).statusCode, 202); await api.finish();
   assert.deepEqual(checked[0], ["first", "second"]);
   assert.deepEqual(api.calls.map(call => call.token), ["first", "second"]);
-  for (const call of api.calls) { assert.equal(call.fields.name, "Everyone"); assert.equal(call.fields.avatar, avatar); }
+  const cleanAvatar = await sanitizeHumanizerAvatar(avatar);
+  for (const call of api.calls) { assert.equal(call.fields.name, "Everyone"); assert.equal(call.fields.avatar, cleanAvatar); }
   assert.equal(api.read().humanizerPackageSnapshot.name, "Custom all");
   const original = structuredClone(api.read().humanizerJob.results[0]);
   const publicOrder = sanitizePublicBoostOrder(api.read());

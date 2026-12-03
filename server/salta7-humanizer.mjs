@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { validateHumanizerAvatar } from "./humanizer-avatar.mjs";
+import { sanitizeHumanizerAvatar } from "./humanizer-avatar.mjs";
 
 const names = { name: "Display name", bio: "Bio", pronouns: "Pronouns", avatar: "Avatar", hypesquad: "HypeSquad" };
 const complete = result => ["success", "partial", "failed"].includes(result.state) && !result.taskPending && !result.transportUncertain;
@@ -41,7 +41,10 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
       for (const [key, values] of Object.entries(options.values)) {
         const value = values[index % values.length];
         if (key === "avatar") {
-          if (value?.dataUrl) { fields.avatar = validateHumanizerAvatar(value.dataUrl); continue; }
+          if (value?.dataUrl) {
+            if (!avatars.has(value.dataUrl)) avatars.set(value.dataUrl, await sanitizeHumanizerAvatar(value.dataUrl));
+            fields.avatar = avatars.get(value.dataUrl); continue;
+          }
           const id = String(value?.id ?? "");
           if (!avatars.has(id)) avatars.set(id, await loadAvatar(id));
           if (!avatars.get(id)) invalid("A selected Humanizer avatar is no longer available.");

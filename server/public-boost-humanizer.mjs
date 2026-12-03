@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { validateHumanizerAvatar } from "./humanizer-avatar.mjs";
+import { sanitizeHumanizerAvatar, validateHumanizerAvatar } from "./humanizer-avatar.mjs";
 
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode, expose: true }); };
 const settled = row => ["success", "partial", "failed"].includes(row?.state) && !row.taskPending && !row.transportUncertain;
@@ -134,12 +134,17 @@ export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey,
       const targetIndices = retry ? (order.humanizerJob.targetIndices ?? tokens.map((_, index) => index)).filter(index => order.humanizerJob.results[index]?.state === "failed")
         : body.mode === "custom" ? [body.tokenIndex] : tokens.map((_, index) => index);
       await verifyAssignments(order, targetIndices.map(index => tokens[index]));
+      if (packageRow.payload?.avatars?.some(item => item?.dataUrl)) {
+        const avatars = [];
+        for (const item of packageRow.payload.avatars) avatars.push(item?.dataUrl ? { dataUrl: await sanitizeHumanizerAvatar(item.dataUrl) } : item);
+        packageRow = { ...packageRow, payload: { ...packageRow.payload, avatars } };
+      }
       await loadKey();
       let prepared;
       try { prepared = retry ? await service.prepareRetry(packageRow, tokens, order.humanizerJob)
         : body.mode === "custom" ? await service.prepareTarget(packageRow, tokens, order.humanizerJob, body.tokenIndex, order.uniqid)
           : await service.prepare(packageRow, tokens); }
-      catch (error) { fail(error.statusCode === 409 ? "Profile results changed. Refresh the monitor before retrying." : "This profile package cannot be applied. Please choose another package.", error.statusCode === 409 ? 409 : 400); }
+      catch (error) { if (error.statusCode === 503) throw error; fail(error.statusCode === 409 ? "Profile results changed. Refresh the monitor before retrying." : "This profile package cannot be applied. Please choose another package.", error.statusCode === 409 ? 409 : 400); }
       const jobId = crypto.randomUUID();
       const patch = { humanizerPackageId: packageRow.id, humanizerPackageName: packageRow.name, humanizerPackageSnapshot: packageRow,
         humanizerStatus: "running", humanizerJobId: jobId, humanizerJob: null, humanizerStartedAt: new Date().toISOString(), humanizerCompletedAt: null, humanizerError: null };

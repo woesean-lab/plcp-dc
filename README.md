@@ -166,7 +166,10 @@ paket icerikleri public API ile paylasilmaz. **Custom all** girilen alanlari ve
 avatari siparisin tum hesaplarina uygular. Her
 tokenin **Custom humanize** modali yalniz o hesabin display name, bio, pronouns,
 HypeSquad ve avatarini degistirir. Avatar PNG/JPG/WEBP/GIF dosyasi olarak en fazla
-1 MB yuklenir; onizleme ve kaldirma vardir, uzak avatar URL/asset girisi kabul edilmez.
+1 MB yuklenir; surukle-birak, tiklama/klavye secimi, canli profil onizlemesi ve kaldirma vardir.
+Gorsel en fazla 4096x4096 piksel ve 100 karedir; toplam cozumlenmis piksel sayisi 32 MP ile sinirlidir.
+Sunucu Sharp ile gercek dosyayi cozer, en fazla 512x512 boyutunda metadata temizlenmis bir raster olarak yeniden kodlar; GIF animasyonu korunur.
+Islem suresi 5 saniye ve ayni anda cozumlenen gorsel sayisi 2 ile sinirlidir. SVG, bozuk dosya ve uzak avatar URL/asset girisi kabul edilmez.
 Diger hesaplara gorev gonderilmez; Retry failed ve kesinti sonrasi devam ayni
 hesap kapsaminda kalir. Public API gercek hesap bilgilerini, saglayici adini,
 yuklenen resim verisini ve ham servis hatalarini dondurmez.
