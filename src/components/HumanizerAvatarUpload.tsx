@@ -14,6 +14,7 @@ export function HumanizerAvatarUpload({ value, disabled, inputLabel, onChange, o
   const inFlight = useRef(false);
   const generation = useRef(0);
   const reader = useRef<FileReader | null>(null);
+  const input = useRef<HTMLInputElement | null>(null);
   useEffect(() => () => { generation.current++; reader.current?.abort(); }, []);
   const blocked = disabled || reading;
 
@@ -55,14 +56,16 @@ export function HumanizerAvatarUpload({ value, disabled, inputLabel, onChange, o
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
     onDrop={event => { event.preventDefault(); setDragging(false); if (!blocked) void chooseFiles(event.dataTransfer.files); }}>
     <span className="field-label">Profile avatar</span>
+    <div className={`monitor-avatar-upload-surface${value ? " has-avatar" : ""}`}>
     <label className={`community-stock-import-dropzone monitor-avatar-dropzone${dragging && !blocked ? " is-dragging" : ""}${blocked ? " is-disabled" : ""}`} aria-busy={reading}>
-      <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp,image/gif" aria-label={inputLabel} aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`} aria-invalid={Boolean(error)} disabled={blocked}
+      <input ref={input} type="file" className="sr-only" accept="image/png,image/jpeg,image/webp,image/gif" aria-label={inputLabel} aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`} aria-invalid={Boolean(error)} disabled={blocked}
         onChange={event => { void chooseFiles(event.target.files); event.target.value = ""; }} />
       {reading ? <LoaderCircle className="h-6 w-6 animate-spin" aria-hidden="true" /> : value ? <span className="settings-bot-avatar"><img src={value} alt="Selected avatar" /></span> : <ImagePlus className="h-6 w-6" aria-hidden="true" />}
       <span><strong>{reading ? "Checking image…" : dragging ? "Drop your avatar here" : value ? filename || "Avatar selected" : "Drag an image here, or click to browse"}</strong>
         <small id={`${id}-help`}>{value ? "Drop another image or click to change · " : ""}PNG, JPG, WEBP or GIF · Up to 1 MB · 4096 × 4096 max</small></span>
     </label>
-    {value ? <div className="monitor-humanizer-upload-controls"><Button type="button" variant="ghost" size="sm" disabled={blocked} onClick={() => { onChange(""); setFilename(""); setError(""); }}><Trash2 className="h-3.5 w-3.5" aria-hidden="true" />Remove avatar</Button></div> : null}
+    {value ? <div className="community-member-row-actions monitor-avatar-remove-action"><Button type="button" variant="dangerGhost" size="icon-sm" aria-label="Remove avatar" title="Remove avatar" disabled={blocked} onClick={() => { onChange(""); setFilename(""); setError(""); input.current?.focus(); }}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button></div> : null}
+    </div>
     {error ? <p id={`${id}-error`} className="monitor-humanizer-error" role="alert">{error}</p> : null}
   </div>;
 }
