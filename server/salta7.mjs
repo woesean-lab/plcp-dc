@@ -1,3 +1,12 @@
+export function extractSalta7AccountToken(value) {
+  const line = String(value ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "");
+  const parts = line.split(":");
+  // Exported accounts may use email;password:token[:2FA], while stock also
+  // accepts email:password:token[:2FA]. The final field can be a 2FA secret.
+  if (parts.length >= 2 && /^[^:;\s]+@[^:;\s]+;/.test(parts[0])) return parts[1].trim();
+  return (parts.length >= 3 ? parts[2] : parts.at(-1) ?? "").trim();
+}
+
 function salta7ErrorDetail(payload, secrets) {
   const detail = payload?.detail;
   const text = typeof detail === "string" ? detail
@@ -78,7 +87,7 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
           if (["completed", "partial", "failed", "cancelled"].includes(state)) {
             const response = await request(`/task/items?job_id=${encodeURIComponent(jobId)}`);
             if (String(response.job_id ?? "") !== jobId || !Array.isArray(response.items)) return pending("Salta7 results could not be verified.");
-            const extract = line => String(line ?? "").trim().split(":").at(-1);
+            const extract = extractSalta7AccountToken;
             const item = response.items.find(item => extract(item.line) === extract(token));
             // Recovery can change a token; a single-account job still has exactly one result.
             const result = item || (response.items.length === 1 && Number(job.total) === 1 ? response.items[0] : null);
@@ -143,7 +152,7 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
       return { state: "failed", changed: [], error: error.message, taskPending: false };
     }
   }
-  const checkIdentity = value => { const parts = String(value ?? "").trim().split(":"); return parts.length >= 3 ? parts[2] : parts[0]; };
+  const checkIdentity = extractSalta7AccountToken;
   async function createTokenChecks(tokens) {
     const result = await request("/task/create", { tool: "check", tokens: tokens.map(checkIdentity) });
     const jobId = typeof result.job_id === "string" ? result.job_id.trim() : "";

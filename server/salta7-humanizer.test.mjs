@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { createSalta7Client } from "./salta7.mjs";
+import { createSalta7Client, extractSalta7AccountToken } from "./salta7.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 
 function api(options = {}) {
@@ -32,6 +32,16 @@ test("Salta7 Humanizer sends only the selected profile fields and actual token, 
   assert.ok(!JSON.stringify(service.calls).includes("password"));
   assert.ok(!JSON.stringify(result).includes("private provider"));
   assert.ok(!JSON.stringify(result).includes("actual-token"));
+});
+
+test("semicolon credential exports select the Discord token rather than their optional 2FA field", async () => {
+  for (const line of ["mail@example.test;private-password:actual-token", "mail@example.test;private-password:actual-token:PRIVATE2FA", "recovered|mail@example.test;private-password:actual-token:PRIVATE2FA"]) {
+    assert.equal(extractSalta7AccountToken(line), "actual-token");
+    const service = api({ changed: { name: true } });
+    assert.equal((await service.client.humanize(line, { name: "Example" })).state, "success");
+    assert.deepEqual(JSON.parse(service.calls[0].body).tokens, ["actual-token"]);
+    assert.doesNotMatch(JSON.stringify(service.calls), /private-password|PRIVATE2FA|recovered\|/);
+  }
 });
 
 test("Humanizer partial/missing confirmations and locked/invalid accounts are reported honestly", async () => {
@@ -98,11 +108,12 @@ test("production Humanizer wiring strips the optional fourth 2FA field before ex
   const wiring = ast.statements.find(node => ts.isVariableStatement(node)
     && node.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "salta7Humanizer")).getText(ast);
   const transport = api({ changed: { name: true } });
-  const scope = { createSalta7Humanizer, salta7Client: transport.client, humanizerJobs: new Map(),
+  const scope = { createSalta7Humanizer, extractSalta7AccountToken, salta7Client: transport.client, humanizerJobs: new Map(),
     normalizeHumanizerEnabledFields: value => value,
     getHumanizerJobSnapshot: job => structuredClone(job), forEachWithConcurrency: workers };
   vm.runInNewContext([...functions, wiring, "this.service = salta7Humanizer;"].join("\n"), scope);
-  const tokens = ["actual-token", "mail@example.test:pass;word:actual-token", "mail@example.test:pass;word:actual-token:TWOFACTORSECRET"];
+  const tokens = ["actual-token", "mail@example.test:pass;word:actual-token", "mail@example.test:pass;word:actual-token:TWOFACTORSECRET",
+    "mail@example.test;pass;word:actual-token", "mail@example.test;pass;word:actual-token:TWOFACTORSECRET", "recovered|mail@example.test;pass:actual-token:TWOFACTORSECRET"];
   const savedPackage = { payload: { enabledFields: ["displayName"], displayNames: ["Example"] } };
   for (const [index, token] of tokens.entries()) {
     const result = await scope.service.run("order", [token], savedPackage, `job-${index}`);
@@ -117,6 +128,38 @@ test("production Humanizer wiring strips the optional fourth 2FA field before ex
   assert.ok(!JSON.stringify(transport.calls).includes("TWOFACTORSECRET"));
   assert.ok(!JSON.stringify(transport.calls).includes("pass;word"));
   assert.equal(tokens[2], "mail@example.test:pass;word:actual-token:TWOFACTORSECRET");
+});
+
+test("Retry failed repairs legacy parser rejections without replaying accepted or uncertain jobs", async () => {
+  const line = "mail@example.test;password:actual-token:TWOFACTORSECRET";
+  const legacyExtractToken = value => {
+    const parts = value.split(":");
+    return (parts.length === 4 ? parts.slice(0, -1) : parts).at(-1);
+  };
+  const savedPackage = { payload: { enabledFields: ["bio"], bios: ["Hello"] } };
+  const options = { jobs: new Map(), enabledFields: value => value, loadAvatar: async () => null, snapshot: value => structuredClone(value), concurrency: workers };
+  const old = createSalta7Humanizer({ ...options, extractToken: legacyExtractToken,
+    client: { humanize: async token => {
+      assert.equal(token, "TWOFACTORSECRET");
+      return { state: "failed", changed: [], error: "Salta7 rejected this task. (HTTP 400) No valid tokens found. Paste your tokens, one per line.", taskPending: false };
+    } } });
+  const previous = await old.run("order", [line], savedPackage, "old-job");
+  const calls = [];
+  const fixed = createSalta7Humanizer({ ...options, extractToken: extractSalta7AccountToken, legacyExtractToken,
+    client: { humanize: async (token, _fields, control) => {
+      calls.push(token); await control.onTaskCreated("new-job");
+      return { state: "success", changed: ["bio"], taskPending: false };
+    } } });
+  const prepared = await fixed.prepareRetry(savedPackage, [line], previous);
+  const retried = await fixed.run("order", [line], savedPackage, "retry-job", null, null, prepared);
+  assert.equal(retried.succeeded, 1);
+  assert.deepEqual(calls, ["actual-token"]);
+  assert.equal(previous.results[0].state, "failed");
+  for (const patch of [{ providerTaskId: "already-accepted" }, { taskPending: true }, { transportUncertain: true }, { error: "A different failure" }]) {
+    const unsafe = structuredClone(previous); Object.assign(unsafe.results[0], patch);
+    await assert.rejects(fixed.prepareRetry(savedPackage, [line], unsafe), error => error.statusCode === 409);
+  }
+  await assert.rejects(fixed.prepareRetry(savedPackage, [line.replace("TWOFACTORSECRET", "changed-secret")], previous), error => error.statusCode === 409);
 });
 
 test("saved package values, avatars and HypeSquad map to Salta7; skipped Username is explicitly reported", async () => {

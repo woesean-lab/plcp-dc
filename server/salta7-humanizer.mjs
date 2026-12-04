@@ -8,7 +8,7 @@ const fingerprint = token => crypto.createHash("sha256").update(token).digest("h
 const invalid = message => { throw Object.assign(new Error(message), { statusCode: 400, expose: true }); };
 const conflict = message => { throw Object.assign(new Error(message), { statusCode: 409, expose: true }); };
 
-export function createSalta7Humanizer({ client, jobs, enabledFields, extractToken, loadAvatar, snapshot, concurrency, now = Date.now }) {
+export function createSalta7Humanizer({ client, jobs, enabledFields, extractToken, legacyExtractToken, loadAvatar, snapshot, concurrency, now = Date.now }) {
   const active = new Set();
   function recipe(packageRow) {
     const payload = packageRow?.payload ?? {};
@@ -75,7 +75,13 @@ export function createSalta7Humanizer({ client, jobs, enabledFields, extractToke
     const targets = new Set(previous.targetIndices ?? tokens.map((_, index) => index));
     if (!previous.results.some((result, index) => targets.has(index) && result.state === "failed")) conflict("There are no failed Humanizer accounts to retry.");
     const retained = previous.results.map((result, index) => {
-      if (result.accountFingerprint !== fingerprint(extractToken(tokens[index]))) {
+      // The old parser selected the 2FA field in semicolon exports. Permit a
+      // retry only for that legacy fingerprint after a confirmed HTTP 400
+      // rejection with no accepted provider task; uncertain work stays fenced.
+      const legacyRejected = result.state === "failed" && !result.providerTaskId && !result.taskPending && !result.transportUncertain
+        && /HTTP 400\).*No valid tokens found/i.test(String(result.error ?? ""))
+        && legacyExtractToken && result.accountFingerprint === fingerprint(legacyExtractToken(tokens[index]));
+      if (result.accountFingerprint !== fingerprint(extractToken(tokens[index])) && !legacyRejected) {
         conflict(`The assigned account for token ${index + 1} changed. Start a new Humanizer run for the current accounts.`);
       }
       return targets.has(index) && result.state === "failed" ? null : structuredClone(result);

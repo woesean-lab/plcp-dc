@@ -13,7 +13,7 @@ import { normalizeCommunitySpeedProfile, getCommunitySpeedDelay, getCommunitySpe
 import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceRunner, invokeReplacement, withOrderReplacementLock } from "./order-auto-replace.mjs";
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
-import { createSalta7Client } from "./salta7.mjs";
+import { createSalta7Client, extractSalta7AccountToken } from "./salta7.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { createPublicBoostHumanizer, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
@@ -5625,8 +5625,9 @@ async function loadSalta7ApiKey() {
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
 const salta7Humanizer = createSalta7Humanizer({
   client: salta7Client, jobs: humanizerJobs, enabledFields: normalizeHumanizerEnabledFields,
-  // Stock may end in a fourth 2FA field; never submit that field as the account token.
-  extractToken: token => extractDcordApiToken(removeBoostTokenTwoFactor(token)),
+  // Recognize both email:password and email;password exports before optional 2FA.
+  extractToken: extractSalta7AccountToken,
+  legacyExtractToken: token => extractDcordApiToken(removeBoostTokenTwoFactor(token)),
   snapshot: getHumanizerJobSnapshot, concurrency: forEachWithConcurrency,
   loadAvatar: async id => {
     const result = await pool.query("SELECT mime_type, image_data FROM humanizer_avatar_assets WHERE id = $1 LIMIT 1", [id]);
