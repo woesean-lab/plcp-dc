@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, Bot, CheckCircle2, CircleHelp, Copy, ExternalLink, FileJson, Gem, Layers3, LoaderCircle, Plus, Power, RadioTower, RefreshCw, Search, Server, ShieldCheck, Sparkles, Star, Timer, Trash2, TriangleAlert, Users } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Bot, CheckCircle2, CircleHelp, Copy, ExternalLink, FileJson, Gem, Layers3, LoaderCircle, Pause, Play, Plus, Power, RadioTower, RefreshCw, Search, Server, ShieldCheck, Sparkles, Star, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { Button, type ButtonProps } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
@@ -677,6 +677,12 @@ export default function UiKitPage() {
         </Section> : null}
 
         {visible("panels") ? <Section id="panels">
+          <Example title="Boost delivery controls" source="OrderPage.tsx" code={'// Pause/Resume keeps delivery resumable.\n// Cancel delivery confirms a terminal Error; automatic delivery/replacement stays stopped.'}>
+            <div className="ui-ref-stack">{["Running", "Paused", "Cancelling..."].map(state => <section className="lookup-delay-control" key={state}>
+              <div className="lookup-delay-heading"><p className="app-kicker">Boost delivery</p><strong>{state}</strong></div>
+              <div className="lookup-delay-actions"><Button type="button" variant="secondary" size="sm" disabled={state === "Cancelling..."} onClick={previewClick}>{state === "Paused" ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}{state === "Paused" ? "Resume" : "Pause"}</Button><Button type="button" variant="destructive" size="sm" disabled={state === "Cancelling..."} onClick={previewClick}><X className="h-4 w-4" />{state === "Cancelling..." ? state : "Cancel delivery"}</Button></div>
+            </section>)}</div>
+          </Example>
           <Example title="Order transfer history" source="src/components/OrderTransferHistory.tsx · OrderPage.tsx" code={'<OrderTransferHistory order={order} formatTime={formatTime} />\n// Visible below the admin order header, independent of delivery status.\n// Source/destination links, original transfer count, server, date and request channel.\n// Legacy request channels remain Not recorded.'}><OrderTransferHistoryExample /></Example>
           <Example title="Console sign-in" source="src/components/ConsoleLoginCard.tsx · pages/LoginPage.tsx" code={'<ConsoleLoginCard username={username} password={password}\n  loading={loading} error={error}\n  onUsernameChange={setUsername} onPasswordChange={setPassword}\n  onSubmit={handleSubmit} />\n// /console uses this card in a centered page.\n// Shared Input, SecretField and Button retain their states.\n// Inline errors; pending requests are deduplicated. Preview never calls authentication APIs.'}><ConsoleLoginExample /></Example>
           <Example title="OAuth import/export target" source="src/components/OAuthBotTargetField.tsx" code={'<OAuthBotTargetField value={botId} onChange={setBotId} />\n// Bot selection lives inside import/export dialogs. Account sync lives in Settings → Bots.'}><OAuthBotTargetField value={stockAuthorizationBot} onChange={setStockAuthorizationBot} defaultName="Members bot" preview /></Example>

@@ -57,6 +57,9 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
     const pending = message => ({ token: masked, success: false, status: "verifying", joinStatus: "verifying", boostStatus: "verifying", slots: null, boost: false, boosted: false, boostMessage: message, transportUncertain: true, taskPending: Boolean(jobId), ...(jobId ? { dcordTaskId: jobId, dcordTaskStatus: "running" } : {}) });
     try {
       const tool = options.boost === false ? "join" : "boost";
+      if (await options.shouldCancel?.()) return jobId
+        ? pending("Delivery cancelled. The accepted job requires verification.")
+        : { token: masked, status: "queued", joinStatus: "not submitted", boostStatus: "not submitted", boostCount: 0, boosted: false };
       if (!jobId) {
         const started = now();
         const created = await request("/task/create", { tool, invite, tokens: [token] });
@@ -67,6 +70,7 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
       }
       const deadline = now() + maxWaitMs;
       while (now() < deadline) {
+        if (await options.shouldCancel?.()) return pending("Delivery cancelled. The accepted job requires verification.");
         try {
           const job = await request(`/task/status?job_id=${encodeURIComponent(jobId)}`);
           if (String(job.job_id ?? "") !== jobId) return pending("Salta7 returned a different job ID. Waiting for confirmation.");

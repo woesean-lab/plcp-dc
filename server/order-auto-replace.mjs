@@ -88,7 +88,7 @@ export async function withOrderReplacementLock(pool, orderId, work) {
 }
 
 export function getAutoReplaceIndices(order, { memberEligible, boostCount, boostPending }) {
-  if (!order || (order.autoReplaceStopped && order.autoReplaceStopped !== "limit_reached") || !["PARTIAL", "ERROR"].includes(String(order.status).toUpperCase()) || order.deliveryPaused === true) return [];
+  if (!order || order.deliveryCancelled || (order.autoReplaceStopped && order.autoReplaceStopped !== "limit_reached") || !["PARTIAL", "ERROR"].includes(String(order.status).toUpperCase()) || order.deliveryPaused === true) return [];
   if (order.provider === "community") {
     const results = order.communityResults ?? [];
     if (results.some(item => ["queued", "joining", "replacing", "pending_join", "pending", "running", "processing"].includes(String(item?.state).toLowerCase()))) return [];

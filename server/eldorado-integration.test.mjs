@@ -6,7 +6,7 @@ import { registerEldoradoIntegration, integrationRequestHash, buildEldoradoDeliv
 const externalId = "eldorado-test-1";
 const key = "a".repeat(40);
 const payload = { externalId, kind: "boosts", amount: 14, invite: "https://discord.gg/customer", settings: { duration: 1 } };
-function fixture({ screening } = {}) {
+function fixture({ screening = "closed", validationError } = {}) {
   const routes = new Map(), records = new Map(), orders = new Map();
   let creates = 0, creationRequest, rejectInvite = false, failCreate = false, shortage = null;
   const app = { get: (path, ...handlers) => routes.set(`GET ${path}`, handlers), post: (path, ...handlers) => routes.set(`POST ${path}`, handlers) };
@@ -38,7 +38,7 @@ function fixture({ screening } = {}) {
     const order = { uniqid: req.integrationOrderId, provider: req.body.service ? "community" : "dcord", amount: req.body.amount, categoryAllocations: req.body.categoryAllocations, duration: req.body.duration, boostStockPool: req.body.boostStockPool, rotatingDurationDays: req.body.rotatingDurationDays, added: 0, status: "PROCESS", secretToken: "never-expose", dcordResults: [{ token: "never-expose" }], serverId: "guild" };
     orders.set(order.uniqid, order); res.json({ uniqid: order.uniqid });
   };
-  registerEldoradoIntegration(app, { pool, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async () => { if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); return { screening }; } });
+  registerEldoradoIntegration(app, { pool, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async () => { if (validationError) throw validationError; if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); return { screening }; } });
   const call = async (method, path, body = payload, authorization = `Bearer ${key}`) => {
     const req = Object.assign(Object.create({ protocol: "https", get() { return "dc.example.test"; } }), { headers: { authorization }, body, params: { externalId } });
     const res = { statusCode: 200, set() { return this; }, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } };
@@ -193,9 +193,17 @@ test("legacy provider records stay reviewable without falling back or submitting
 });
 
 
-test("unknown screening is reported honestly and the original Boost order is created once", async () => {
- const f=fixture({screening:"unknown"});const checked=await f.call("POST","/validate");assert.equal(checked.body.ok,true);assert.equal(checked.body.screening,"unknown");
- await f.call("POST","/orders");await f.call("POST","/orders");assert.equal(f.creates,1);assert.equal((await f.call("GET","/orders/:externalId")).body.status,"PROCESS");
+test("unavailable screening validation returns a retryable error without claiming or creating an order", async () => {
+  const f = fixture({ validationError: Object.assign(new Error("Could not verify join application settings"), { statusCode: 503, code: "screening_unavailable" }) });
+  for (const path of ["/validate", "/orders", "/orders"]) {
+    const result = await f.call("POST", path);
+    assert.equal(result.statusCode, 503);
+    assert.equal(result.body.code, "screening_unavailable");
+    assert.equal(result.body.ok, undefined);
+  }
+  assert.equal(f.records.size, 0);
+  assert.equal(f.orders.size, 0);
+  assert.equal(f.creates, 0);
 });
 
 

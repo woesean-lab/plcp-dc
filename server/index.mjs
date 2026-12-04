@@ -14,6 +14,7 @@ import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceR
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client } from "./salta7.mjs";
+import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { createPublicBoostHumanizer, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
 import { canRetrySalta7BoostResult } from "../shared/boost-token-retry.mjs";
@@ -102,6 +103,7 @@ const communityOrderLeaveAllActive = new Set();
 const communityOrderCategoryTransfers = new Set();
 const dcordOrderProcessingJobs = new Set();
 const dcordOrderPausedJobs = new Set();
+const dcordOrderCancelledJobs = new Set();
 const dcordOrderRetryTimers = new Map();
 const humanizerJobs = new Map();
 const humanizerDiscordIdentityCache = new Map();
@@ -4677,14 +4679,14 @@ async function checkDcordBoostMembershipScreening(invite, serverInfo) {
   const config = await getCommunityOAuthConfig();
   const guildId = String(serverInfo?.guildId ?? "");
   const inviteCode = extractDiscordInviteCode(invite);
-  if (!config.botToken || !isDiscordGuildId(guildId) || !inviteCode) {
+  if (!isDiscordGuildId(guildId) || !inviteCode) {
     return { status: "unknown", enabled: false };
   }
 
   try {
     // Re-read this exact invite: submitted metadata and resolution caches can
     // predate a change to Bypass Join Applications, in either direction.
-    const headers = { Authorization: `Bot ${config.botToken}` };
+    const headers = config.botToken ? { Authorization: `Bot ${config.botToken}` } : {};
     const { response, payload } = await requestDiscord(
       `invites/${encodeURIComponent(inviteCode)}`,
       { headers }
@@ -4699,6 +4701,7 @@ async function checkDcordBoostMembershipScreening(invite, serverInfo) {
 
     let guild = payload.guild;
     if (!Array.isArray(guild.features)) {
+      if (!config.botToken) return { status: "unknown", enabled: false };
       const result = await requestDiscord(`guilds/${encodeURIComponent(guildId)}`, { headers });
       if (!result.response.ok || String(result.payload?.id ?? "") !== guildId || !Array.isArray(result.payload?.features)) {
         return { status: "unknown", enabled: false };
@@ -4708,9 +4711,8 @@ async function checkDcordBoostMembershipScreening(invite, serverInfo) {
 
     // Rules Screening after joining is not an Apply to Join requirement.
     const enabled = hasCommunityApplyToJoin(guild);
-    // Discord's invite flags are optional. Missing flags cannot establish that
-    // an application-enabled server requires an application for this invite.
-    if (enabled && flags === null) return { status: "unknown", enabled: false };
+    // Only a verified bypass may skip the warning for an open application.
+    // Missing or malformed invite flags must not silently permit delivery.
     return { status: enabled ? "open" : "closed", enabled };
   } catch {
     return { status: "unknown", enabled: false };
@@ -6193,7 +6195,7 @@ async function saveTrackedOrderPayload(payload) {
   const saved = await pool.query(
     `INSERT INTO tracked_orders (uniqid, payload, created_at, updated_at)
      VALUES ($1, $2::jsonb, COALESCE(($2::jsonb->>'createdAt')::timestamptz, NOW()), NOW())
-     ON CONFLICT (uniqid) DO UPDATE SET payload = EXCLUDED.payload || ${CUSTOMER_REACTION_SAVE_FIELDS_SQL}, updated_at = NOW()
+     ON CONFLICT (uniqid) DO UPDATE SET payload = EXCLUDED.payload || ${CUSTOMER_REACTION_SAVE_FIELDS_SQL} || ${BOOST_DELIVERY_CANCEL_SAVE_SQL}, updated_at = NOW()
      RETURNING payload`,
     [payload.uniqid, JSON.stringify(payload)]
   );
@@ -8439,7 +8441,7 @@ async function checkDcordProviderAvailability() {
 
 function scheduleDcordOrderRetry(uniqid, delayMs) {
   const orderId = String(uniqid ?? "").trim();
-  if (!orderId || dcordOrderPausedJobs.has(orderId) || dcordOrderRetryTimers.has(orderId)) return;
+  if (!orderId || dcordOrderCancelledJobs.has(orderId) || dcordOrderPausedJobs.has(orderId) || dcordOrderRetryTimers.has(orderId)) return;
   const timer = setTimeout(() => {
     dcordOrderRetryTimers.delete(orderId);
     void resumeDcordBoostOrder(orderId).catch((error) => {
@@ -8452,7 +8454,7 @@ function scheduleDcordOrderRetry(uniqid, delayMs) {
 }
 
 function canReturnDcordTokenResult(result, includeUncertain = false) {
-  return String(result?.status ?? "").toLowerCase() === "queued"
+  return (String(result?.status ?? "").toLowerCase() === "queued" && !result?.dcordTaskId && !result?.taskPending && !result?.transportUncertain)
     || (includeUncertain && !result?.dcordTaskId && isUncertainDcordTransportResult(result));
 }
 
@@ -8499,6 +8501,9 @@ async function runDcordBoostToken(token, invite, options = {}) {
   }
   let taskId = options.existingTaskId ? String(options.existingTaskId) : null;
   try {
+    if (await options.shouldCancel?.()) return taskId
+      ? { token: redactToken(token), status: "verifying", dcordTaskId: taskId, taskPending: true, transportUncertain: true, boostCount: 0, boosted: false, boostMessage: "Delivery cancelled. The accepted task requires verification." }
+      : createQueuedDcordResult(token);
     if (!taskId) {
       const createPayload = { type: "join", token: extractDcordApiToken(requestToken), invite, boost: options.boost !== false };
       const proxy = String(options.proxy ?? "").trim();
@@ -8517,6 +8522,7 @@ async function runDcordBoostToken(token, invite, options = {}) {
     const deadline = Date.now() + dcordTaskMaxWaitMs;
     let lastStatus = "pending";
     while (Date.now() < deadline) {
+      if (await options.shouldCancel?.()) break;
       try {
         const payload = await requestDcord(`${dcordTaskStatusPath}?task_id=${encodeURIComponent(taskId)}`, {
           method: "GET",
@@ -8666,11 +8672,32 @@ async function runDcordOrderRejoin(order, tokens, proxies) {
   }
 }
 
+async function isDcordDeliveryCancelled(orderId) {
+  if (dcordOrderCancelledJobs.has(orderId)) return true;
+  const tracked = await pool.query("SELECT payload->>'deliveryCancelled' AS cancelled FROM tracked_orders WHERE uniqid = $1", [orderId]);
+  if (tracked.rows[0]?.cancelled === "true") {
+    dcordOrderCancelledJobs.add(orderId);
+    return true;
+  }
+  return false;
+}
+
+async function returnCancelledDcordTokens(order, tokens, results) {
+  const returnedTokenCount = await returnDcordTokensToStock(order, tokens, results);
+  const dcordResults = results.map(result => canReturnDcordTokenResult(result) ? {
+    ...result, status: "returned", joinStatus: "not submitted", boostStatus: "not submitted",
+    returnedToStock: true, boostMessage: "Delivery cancelled. Unsubmitted account returned to stock."
+  } : result);
+  return cancelledBoostDelivery({ ...order, returnedTokenCount, dcordResults });
+}
+
 async function processDcordBoostOrder(order, tokens, invite) {
   const isSalta7 = order?.boostProvider === "salta7";
   const boostProviderName = isSalta7 ? "Salta7" : "Dcord";
   const orderId = String(order?.uniqid ?? "").trim();
   if (!orderId || dcordOrderProcessingJobs.has(orderId)) return;
+  if (order.deliveryCancelled || await isDcordDeliveryCancelled(orderId)) return;
+  if (dcordOrderProcessingJobs.has(orderId)) return;
   if (order?.deliveryPaused === true || dcordOrderPausedJobs.has(orderId)) {
     dcordOrderPausedJobs.add(orderId);
     await saveTrackedOrderPayload({
@@ -8727,7 +8754,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
       const manuallyPaused = pauseRequested && !finished;
       if (pauseRequested && finished) dcordOrderPausedJobs.delete(orderId);
       const waitingForProvider = forceWaiting || providerPaused;
-      await saveTrackedOrderPayload({
+      const progress = {
         ...order,
         added,
         status: manuallyPaused ? "PAUSED" : waitingForProvider ? "WAITING" : finished ? (added >= order.amount ? "COMPLETED" : added > 0 ? "PARTIAL" : "ERROR") : "PROCESS",
@@ -8749,7 +8776,9 @@ async function processDcordBoostOrder(order, tokens, invite) {
             ? `${added}/${order.amount} boosts completed. Waiting for ${boostProviderName} verification.`
             : `${added}/${order.amount} boosts completed.`,
         dcordResults: results
-      });
+      };
+      await saveTrackedOrderPayload(dcordOrderCancelledJobs.has(orderId) ? cancelledBoostDelivery(progress) : progress);
+      if (progress.deliveryCancelled) dcordOrderCancelledJobs.add(orderId);
     });
     // One failed write must not reject every later attempt to save accepted task IDs.
     progressSave = operation.then(() => undefined, () => undefined);
@@ -8783,7 +8812,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
   }
 
   async function runNextToken() {
-    if (workerError || providerPaused || dcordOrderPausedJobs.has(orderId)) return;
+    if (workerError || providerPaused || dcordOrderPausedJobs.has(orderId) || await isDcordDeliveryCancelled(orderId)) return;
     while (nextIndex < tokens.length && !isRunnableDcordResult(results[nextIndex])) nextIndex += 1;
     const index = nextIndex++;
     if (index >= tokens.length || providerPaused || dcordOrderPausedJobs.has(orderId)) return;
@@ -8826,6 +8855,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
     }
     // Finish local bookkeeping before marking a request as sent. No provider call
     // has happened yet, so preparation failures must remain safely queued.
+    if (dcordOrderPausedJobs.has(orderId) || await isDcordDeliveryCancelled(orderId)) return;
     let usedTokenId = results[index]?.usedTokenId;
     if (!usedTokenId) {
       const usageEntry = await recordUsedBoostToken({
@@ -8851,6 +8881,11 @@ async function processDcordBoostOrder(order, tokens, invite) {
       results[index] = { ...beforeSubmission, usedTokenId };
       throw error;
     }
+    if (dcordOrderPausedJobs.has(orderId) || await isDcordDeliveryCancelled(orderId)) {
+      results[index] = { ...beforeSubmission, usedTokenId };
+      await saveCurrentProgress();
+      return;
+    }
     const dcordStartedAt = Date.now();
     let dcordAcceptedMs = Number.isFinite(results[index]?.dcordAcceptedMs) ? results[index].dcordAcceptedMs : undefined;
     const normalizedResult = await runDcordBoostToken(token, invite, {
@@ -8858,6 +8893,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
       removeTwoFactor: order.removeTwoFactor,
       existingTaskId,
       proxy,
+      shouldCancel: () => isDcordDeliveryCancelled(orderId),
       onTaskCreated: async (taskId, timing) => {
         dcordAcceptedMs = Number.isFinite(timing?.acceptedMs) ? timing.acceptedMs : undefined;
         results[index] = {
@@ -8946,6 +8982,9 @@ async function processDcordBoostOrder(order, tokens, invite) {
       try { await runNextToken(); }
       catch (error) { workerError ??= error; throw error; }
     }));
+    if (await isDcordDeliveryCancelled(orderId)) {
+      return;
+    }
     await saveCurrentProgress();
     if (!dcordOrderPausedJobs.has(orderId) && (workerError || providerPaused || (isSalta7 && results.some(isDcordTaskPendingResult))) && results.some(isRunnableDcordResult)) {
       await saveCurrentProgress(true);
@@ -8953,7 +8992,13 @@ async function processDcordBoostOrder(order, tokens, invite) {
     }
     if (workerError) throw workerError;
   } finally {
-    dcordOrderProcessingJobs.delete(orderId);
+    try {
+      if (await isDcordDeliveryCancelled(orderId)) {
+        const cancelled = await returnCancelledDcordTokens(order, tokens, results);
+        cancelled.added = results.reduce((total, item) => total + getDcordResultBoostCount(item), 0);
+        await saveTrackedOrderPayload(cancelled);
+      }
+    } finally { dcordOrderProcessingJobs.delete(orderId); }
   }
 }
 
@@ -8961,6 +9006,7 @@ async function resumeDcordBoostOrder(uniqid) {
   const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [uniqid]);
   const order = tracked.rows[0]?.payload;
   if (!order || order.provider !== "dcord" || !Array.isArray(order.dcordResults)) return;
+  if (order.deliveryCancelled || order.autoResumeDisabled) return;
   if (order.deliveryPaused === true || dcordOrderPausedJobs.has(uniqid)) return;
   if (!order.dcordResults.some(isRunnableDcordResult)) {
     return;
@@ -8973,7 +9019,7 @@ async function resumeDcordBoostOrder(uniqid) {
 
 async function recoverStaleDcordBoostOrder(order) {
   const orderId = String(order?.uniqid ?? "").trim();
-  if (!orderId || !order || order.provider !== "dcord" || !Array.isArray(order.dcordResults) || order.deliveryPaused === true || String(order.status ?? "").toUpperCase() === "PAUSED") return order;
+  if (!orderId || !order || order.provider !== "dcord" || !Array.isArray(order.dcordResults) || order.deliveryCancelled || order.autoResumeDisabled || order.deliveryPaused === true || String(order.status ?? "").toUpperCase() === "PAUSED") return order;
   if (dcordOrderProcessingJobs.has(orderId) || !order.dcordResults.some(isDcordUnconfirmedRunningResult)) return order;
   if (order.boostProvider === "salta7") {
     const uncertain = { ...order, status: "WAITING", details: "Salta7 submission was interrupted. Verify the task before replacing or returning this account.", dcordResults: order.dcordResults.map(item => isDcordUnconfirmedRunningResult(item) ? { ...item, status: "verifying", joinStatus: "verifying", boostStatus: "verifying", transportUncertain: true } : item) };
@@ -15303,6 +15349,9 @@ async function createBoostOrder(req, res, next) {
     if (memberVerification.status === "open" && !allowMembershipScreening) {
       return res.status(409).json({ message: "Membership screening is enabled on this server. Disable the join form before boosting." });
     }
+    if (memberVerification.status === "unknown") {
+      return res.status(503).json({ code: "screening_unavailable", message: "Could not verify this invite's join application settings. No order was created. Please try again." });
+    }
 
     const stock = await loadBoostTokenStock();
     const stockKey = duration === 3 ? "threeMonth" : "oneMonth";
@@ -15436,9 +15485,8 @@ async function validateEldoradoIntegrationInvite(input) {
   if (input.kind === "boosts") {
     const screening = await checkDcordBoostMembershipScreening(extractDiscordInviteCode(input.invite), info);
     if (screening.status === "open") throw Object.assign(new Error("Create a new invite with Bypass Join Application enabled and send us that new invite link."), { statusCode: 409, code: "join_application" });
-    // Match createBoostOrder: only a confirmed open join application blocks.
-    // Bot access to the optional screening endpoint is not required to boost.
-    return { screening: screening.status === "closed" ? "closed" : "unknown" };
+    if (screening.status === "unknown") throw Object.assign(new Error("Could not verify this invite's join application settings. No order was created. Please try again."), { statusCode: 503, code: "screening_unavailable" });
+    return { screening: "closed" };
   }
 }
 registerEldoradoIntegrationSettings(app, { pool, requireSession });
@@ -15704,6 +15752,7 @@ async function resumeDcordBoostOrderHandler(req, res, next) {
 
     const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [uniqid]);
     const order = tracked.rows[0]?.payload;
+    if (order?.deliveryCancelled) return res.status(409).json({ message: "Cancelled delivery cannot be resumed." });
     if (!order || order.provider !== "dcord" || !Array.isArray(order.dcordResults)) {
       return res.status(404).json({ message: "Boost order could not be found." });
     }
@@ -15753,69 +15802,41 @@ app.post("/api/dcord/boost-orders/:uniqid/resume", requireSession, resumeDcordBo
 app.post("/api/public/orders/:uniqid/boost-pause", requireSession, pauseDcordBoostOrder);
 app.post("/api/public/orders/:uniqid/boost-resume", requireSession, resumeDcordBoostOrderHandler);
 
-app.post("/api/dcord/boost-orders/:uniqid/cancel", requireSession, async (req, res, next) => {
+async function cancelDcordBoostOrderHandler(req, res, next) {
   try {
     const uniqid = String(req.params.uniqid ?? "").trim();
-    if (!uniqid || uniqid.length > 160) {
-      return res.status(400).json({ message: "A valid order ID is required." });
-    }
-    if (dcordOrderProcessingJobs.has(uniqid)) {
-      return res.status(409).json({ message: "Wait for the current Dcord request to finish before cancelling." });
-    }
-
+    if (!uniqid || uniqid.length > 160) return res.status(400).json({ message: "A valid order ID is required." });
     const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [uniqid]);
     const order = tracked.rows[0]?.payload;
-    if (!order || order.provider !== "dcord" || !Array.isArray(order.dcordResults)) {
-      return res.status(404).json({ message: "Boost order could not be found." });
-    }
-    if (String(order.status ?? "").trim().toUpperCase() !== "WAITING") {
-      return res.status(409).json({ message: "Only a waiting Dcord order can be cancelled." });
-    }
-    if (order.dcordResults.some(isDcordTaskPendingResult)) {
-      return res.status(409).json({ message: `${order.boostProvider === "salta7" ? "Salta7" : "Dcord"} already accepted this task. Its result must be checked before returning the token.` });
-    }
-    if (order.boostProvider === "salta7" && order.dcordResults.some(isUncertainDcordTransportResult)) return res.status(409).json({ message: "Verify the Salta7 task before returning submitted tokens to stock." });
-    const tokens = await loadDcordOrderTokens(uniqid);
-    const results = [...order.dcordResults];
-    const returnedTokenCount = await returnDcordTokensToStock(order, tokens, results, true);
-    results.forEach((result, index) => {
-      if (!canReturnDcordTokenResult(result, true)) return;
-      const wasSubmitted = isUncertainDcordTransportResult(result);
-      const cleanedResult = { ...result };
-      delete cleanedResult.usedTokenId;
-      results[index] = {
-        ...cleanedResult,
-        previousStatus: result.status,
-        status: "returned",
-        joinStatus: wasSubmitted ? "verification stopped" : "not submitted",
-        boostStatus: wasSubmitted ? "verification stopped" : "not submitted",
-        boostMessage: wasSubmitted
-          ? "Delivery was cancelled. This submitted token was force-returned to stock before Dcord confirmed the result."
-          : "Delivery was cancelled. This token was returned to stock.",
-        transportUncertain: false,
-        returnedAt: new Date().toISOString()
-      };
-    });
+    if (!order || order.provider !== "dcord" || !Array.isArray(order.dcordResults)) return res.status(404).json({ message: "Boost order could not be found." });
+    if (order.deliveryCancelled) return res.set("Cache-Control", "no-store").json(await revealDcordOrderTokens(order));
+    if (!["PROCESS", "WAITING", "PAUSED", "RECOVERING"].includes(String(order.status ?? "").toUpperCase())) return res.status(409).json({ message: "This boost delivery has already finished." });
 
+    // Persist the terminal decision first. A stale worker cannot overwrite it.
+    const stopped = await pool.query(
+      "UPDATE tracked_orders SET payload = payload || $2::jsonb, updated_at = NOW() WHERE uniqid = $1 RETURNING payload",
+      [uniqid, JSON.stringify(cancelledBoostDelivery({}))]
+    );
+    const cancelledOrder = stopped.rows[0]?.payload;
+    if (!cancelledOrder) return res.status(404).json({ message: "Boost order could not be found." });
+    dcordOrderCancelledJobs.add(uniqid);
     const retryTimer = dcordOrderRetryTimers.get(uniqid);
     if (retryTimer) clearTimeout(retryTimer);
     dcordOrderRetryTimers.delete(uniqid);
-    const cancelledOrder = {
-      ...order,
-      status: "CANCELLED",
-      providerStatus: "cancelled",
-      nextRetryAt: null,
-      autoResumeDisabled: true,
-      cancelledAt: new Date().toISOString(),
-      returnedTokenCount,
-      details: `Delivery cancelled. ${returnedTokenCount} reserved token${returnedTokenCount === 1 ? " was" : "s were"} returned to stock.`,
-      dcordResults: results
-    };
-    await saveTrackedOrderPayload(cancelledOrder);
-    res.json(await revealDcordOrderTokens(cancelledOrder));
-  } catch (error) {
-    next(error);
-  }
+    // The worker owns its live results. Return only accounts proven unsubmitted
+    // after in-flight requests have settled; accepted tasks remain assigned.
+    if (!dcordOrderProcessingJobs.has(uniqid) && !cancelledOrder.dcordResults.some(item => isDcordTaskPendingResult(item) || isDcordUnconfirmedRunningResult(item) || isUncertainDcordTransportResult(item))) {
+      const tokens = await loadDcordOrderTokens(uniqid);
+      Object.assign(cancelledOrder, await returnCancelledDcordTokens(cancelledOrder, tokens, cancelledOrder.dcordResults));
+      await saveTrackedOrderPayload(cancelledOrder);
+    }
+    res.set("Cache-Control", "no-store").json(await revealDcordOrderTokens(cancelledOrder));
+  } catch (error) { next(error); }
+}
+app.post("/api/dcord/boost-orders/:uniqid/cancel", requireSession, async (req, res, next) => {
+  try {
+    await withOrderReplacementLock(pool, String(req.params.uniqid ?? ""), () => cancelDcordBoostOrderHandler(req, res, next));
+  } catch (error) { next(error); }
 });
 
 async function retrySalta7BoostTokenHandler(req, res, next) {
@@ -15829,6 +15850,7 @@ async function retrySalta7BoostTokenHandler(req, res, next) {
     const order = tracked.rows[0]?.payload;
     if (!order || (order.provider !== "dcord" && order.service !== "DCORD-BOOSTS")) return res.status(404).json({ message: "Boost order could not be found." });
     if (order.boostProvider !== "salta7") return res.status(400).json({ message: "Retry is available for Salta7 orders only." });
+    if (order.deliveryCancelled) return res.status(409).json({ message: "Cancelled delivery accounts cannot be retried." });
     if (String(order.status).toUpperCase() === "CANCELLED") return res.status(409).json({ message: "Cancelled order accounts cannot be retried." });
     if (String(order.status).toUpperCase() === "PROCESS" || order.deliveryPaused || dcordOrderPausedJobs.has(uniqid) || dcordOrderProcessingJobs.has(uniqid) || dcordRejoinJobs.has(uniqid) || order.dcordRejoinJob?.status === "running") {
       return res.status(409).json({ message: "Wait until delivery finishes, or resume a paused order, before retrying an account." });
@@ -15877,6 +15899,7 @@ async function replaceDcordBoostTokenHandler(req, res, next, { automatic = false
       return res.status(404).json({ message: "Boost order could not be found." });
     }
     const orderStatus = String(order.status ?? "").trim().toUpperCase();
+    if (order.deliveryCancelled) return res.status(409).json({ message: "Cancelled delivery accounts cannot be replaced." });
     if ((orderStatus === "PROCESS" && !deferDelivery) || dcordOrderProcessingJobs.has(uniqid)) {
       return res.status(409).json({ message: "Wait until the boost order finishes before replacing failed tokens." });
     }

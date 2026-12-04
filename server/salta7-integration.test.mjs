@@ -6,6 +6,7 @@ import ts from "typescript";
 import { BOOST_CONCURRENCY_DEFAULT, BOOST_CONCURRENCY_MAX } from "./boost-concurrency-settings.mjs";
 import * as rotatingDuration from "../shared/rotating-duration.mjs";
 import { createSalta7Client } from "./salta7.mjs";
+import { cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
 
 const source=fs.readFileSync(new URL("./index.mjs",import.meta.url),"utf8");
 const ast=ts.createSourceFile("index.mjs",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
@@ -123,20 +124,66 @@ test("boost status exposes current Settings enablement without overwriting the s
 
 function worker(result, overrides = {}) {
   const saved=[],submissions=[],scheduled=[],returned=[];
-  const scope={...rotatingDuration,dcordOrderProcessingJobs:new Set(),dcordOrderPausedJobs:new Set(),dcordRetryBaseMs:1,dcordTaskPollIntervalMs:5,dcordMaxRetryAttempts:12,
+  const scope={...rotatingDuration,cancelledBoostDelivery,dcordOrderCancelledJobs:new Set(),isDcordDeliveryCancelled:async id=>scope.dcordOrderCancelledJobs.has(id),dcordOrderProcessingJobs:new Set(),dcordOrderPausedJobs:new Set(),dcordRetryBaseMs:1,dcordTaskPollIntervalMs:5,dcordMaxRetryAttempts:12,
     saveTrackedOrderPayload:async value=>saved.push(structuredClone(value)),loadDcordOrderProxies:async()=>assert.fail("Salta7 must not load delivery proxies"),
     rotatingBoostStock:{canSubmit:async()=>false},
     runDcordBoostToken:async(token,invite,options)=>{submissions.push({token,invite,options});if(!options.existingTaskId)await options.onTaskCreated("saved-job",{});return typeof result === "function" ? result() : result},
-    recordUsedBoostToken:async()=>({id:"usage"}),updateUsedBoostTokenResult:async()=>{},mutateUsedBoostTokenHistory:async()=>{},getDcordRetryDelay:()=>1,returnDcordTokenToStock:async(_order,token)=>{returned.push(token);return true},
+    recordUsedBoostToken:async()=>({id:"usage"}),updateUsedBoostTokenResult:async()=>{},mutateUsedBoostTokenHistory:async()=>{},getDcordRetryDelay:()=>1,returnDcordTokensToStock:async(_order,tokens,results)=>{const queued=tokens.filter((_token,index)=>scope.canReturnDcordTokenResult(results[index]));returned.push(...queued);return queued.length;},returnDcordTokenToStock:async(_order,token)=>{returned.push(token);return true},
     scheduleDcordOrderRetry:(...args)=>scheduled.push(args),markDcordProviderFailure:()=>assert.fail("Salta7 must not mutate Dcord circuit"),markDcordProviderHealthy:()=>assert.fail("Salta7 must not mutate Dcord circuit"),
     checkDcordProviderAvailability:()=>assert.fail("Salta7 must not use Dcord availability"),redactToken:()=>"masked",defaultDcordBoostConcurrency:BOOST_CONCURRENCY_DEFAULT,BOOST_CONCURRENCY_MAX,isDcordUpstreamVerificationMessage:()=>false,
     ...overrides
   };
-  const names=["normalizeDcordBoostConcurrency","getDcordResultBoostCount","isDcordTaskPendingResult","isDcordUnconfirmedRunningResult","isRunnableDcordResult","isDcordCloudflareBlockedResult","isUncertainDcordTransportResult","createQueuedDcordResult","processDcordBoostOrder"];
+  const names=["normalizeDcordBoostConcurrency","getDcordResultBoostCount","isDcordTaskPendingResult","isDcordUnconfirmedRunningResult","isRunnableDcordResult","isDcordCloudflareBlockedResult","isUncertainDcordTransportResult","createQueuedDcordResult","canReturnDcordTokenResult","returnCancelledDcordTokens","processDcordBoostOrder"];
   vm.runInNewContext(names.map(fn).join("\n")+";this.run=processDcordBoostOrder;",scope);
   return {run:scope.run,saved,submissions,scheduled,returned,scope};
 }
 const base={uniqid:"boost",boostProvider:"salta7",provider:"dcord",amount:2,useProxy:true,concurrency:1};
+
+test("delivery cancellation during preparation prevents submission and returns only queued accounts", async () => {
+  const api = worker({}, { recordUsedBoostToken: async () => { api.scope.dcordOrderCancelledJobs.add("boost"); return { id: "usage" }; } });
+  await api.run({ ...base, amount: 4 }, ["first", "second"], "invite");
+  assert.equal(api.submissions.length, 0);
+  assert.deepEqual(api.returned, ["first", "second"]);
+  assert.equal(api.saved.at(-1).status, "ERROR");
+  assert.equal(api.saved.at(-1).deliveryCancelled, true);
+  assert.equal(api.saved.at(-1).autoReplaceStopped, "delivery_cancelled");
+  assert.equal(api.scheduled.length, 0);
+});
+
+test("cancelling an accepted task retains its ID and never submits the next account", async () => {
+  const api = worker({}, { runDcordBoostToken: async (_token, _invite, options) => {
+    await options.onTaskCreated("accepted-job", {});
+    api.scope.dcordOrderCancelledJobs.add("boost");
+    assert.equal(await options.shouldCancel(), true);
+    return { status: "verifying", dcordTaskId: "accepted-job", taskPending: true, transportUncertain: true };
+  } });
+  await api.run({ ...base, amount: 4 }, ["accepted", "queued"], "invite");
+  const final = api.saved.at(-1);
+  assert.equal(final.status, "ERROR");
+  assert.equal(final.dcordResults[0].dcordTaskId, "accepted-job");
+  assert.equal(final.dcordResults[0].transportUncertain, true);
+  assert.deepEqual(api.returned, ["queued"]);
+  assert.equal(api.scheduled.length, 0);
+});
+
+test("Pause remains resumable and cannot submit an account after preparation finishes", async () => {
+  let pause = true;
+  const api = worker({ status: "joined + boosted", boostCount: 2, boosted: true }, {
+    recordUsedBoostToken: async () => { if (pause) api.scope.dcordOrderPausedJobs.add("boost"); return { id: "usage" }; }
+  });
+  await api.run(base, ["account"], "invite");
+  const paused = api.saved.at(-1);
+  assert.equal(paused.status, "PAUSED");
+  assert.equal(paused.deliveryCancelled, undefined);
+  assert.equal(paused.dcordResults[0].status, "queued");
+  assert.equal(api.submissions.length, 0);
+  assert.equal(api.returned.length, 0);
+  pause = false;
+  api.scope.dcordOrderPausedJobs.delete("boost");
+  await api.run({ ...paused, deliveryPaused: false, status: "PROCESS" }, ["account"], "invite");
+  assert.equal(api.submissions.length, 1);
+  assert.equal(api.saved.at(-1).status, "COMPLETED");
+});
 
 test("one worker failure cannot release the order while another Salta7 submission is still active", async () => {
   let release, historyFailed;
@@ -273,7 +320,7 @@ test("confirmed unused tokens return to stock, but server restrictions stop queu
 });
 
 test("cancel and replacement routes cannot recycle a Salta7 token with an unknown or pending outcome",async()=>{
-  for (const path of ["/api/dcord/boost-orders/:uniqid/cancel","/api/dcord/boost-orders/:uniqid/replace-token"]) for (const result of [{status:"verifying",transportUncertain:true},{status:"verifying",dcordTaskId:"accepted-job",taskPending:true}]) {
+  for (const path of ["/api/dcord/boost-orders/:uniqid/replace-token"]) for (const result of [{status:"verifying",transportUncertain:true},{status:"verifying",dcordTaskId:"accepted-job",taskPending:true}]) {
     let handler;
     const scope={app:{post:(_path,_auth,callback)=>{handler=callback}},requireSession(){},dcordOrderProcessingJobs:new Set(),
       pool:{query:async()=>({rows:[{payload:{...base,status:"WAITING",dcordResults:[result]}}]})},isDcordUpstreamVerificationMessage:()=>false};

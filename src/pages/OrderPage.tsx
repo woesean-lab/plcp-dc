@@ -445,6 +445,7 @@ export default function OrderPage() {
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
   const isWaitingForDcord = isDcordProvider && normalizedStatus === "WAITING";
   const isDeliveryPaused = isCommunityProvider && normalizedStatus === "PAUSED";
+  const isDcordDeliveryCancelled = result?.deliveryCancelled === true;
   const isDcordDeliveryPaused = isDcordProvider && normalizedStatus === "PAUSED";
   const canCancelCommunityOrder = isCommunityProvider && ["WAITING", "PROCESS", "PAUSED", "ERROR", "PARTIAL"].includes(normalizedStatus);
   const waitingForBotDetails = getPlainDetails(result?.details)
@@ -924,7 +925,7 @@ export default function OrderPage() {
 
   async function handleToggleDcordPause() {
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (!target || !isDcordProvider || terminal || togglingDcordPause) return;
+    if (!target || !isDcordProvider || terminal || togglingDcordPause || cancellingDcordOrder) return;
 
     try {
       setTogglingDcordPause(true);
@@ -958,15 +959,15 @@ export default function OrderPage() {
 
   async function handleCancelDcordOrder() {
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (!target || !isWaitingForDcord || cancellingDcordOrder) return;
+    if (!target || !isDcordProvider || terminal || cancellingDcordOrder || togglingDcordPause) return;
 
     try {
       setCancellingDcordOrder(true);
       const data = await cancelDcordBoostOrder(target);
       setResult((current) => mergeOrderStatus(current, data));
-      const returnedCount = typeof data.returnedTokenCount === "number" ? data.returnedTokenCount : 0;
-      toast.success(`Delivery cancelled. ${returnedCount} token${returnedCount === 1 ? "" : "s"} returned to stock.`);
+      toast.success("Delivery cancelled. Order marked as Error.");
       setShowCancelDcordModal(false);
+      setDcordReplaceQueue([]);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Dcord delivery could not be cancelled.");
     } finally {
@@ -992,7 +993,7 @@ export default function OrderPage() {
   }
 
   async function handleReplaceDcordToken(resultIndex: number) {
-    if (boostTokenActionPending.current || retryingTokenIndex !== null) return;
+    if (isDcordDeliveryCancelled || cancellingDcordOrder || boostTokenActionPending.current || retryingTokenIndex !== null) return;
     const target = String(result?.uniqid ?? uniqid).trim();
     if (!target) {
       toast.error("Order ID is required.");
@@ -1015,7 +1016,7 @@ export default function OrderPage() {
 
   async function handleRetryDcordToken(resultIndex: number) {
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (!target || boostTokenActionPending.current || replacingTokenIndex !== null || dcordReplaceQueue.length || normalizedStatus === "PROCESS") return;
+    if (isDcordDeliveryCancelled || cancellingDcordOrder || !target || boostTokenActionPending.current || replacingTokenIndex !== null || dcordReplaceQueue.length || normalizedStatus === "PROCESS") return;
     boostTokenActionPending.current = true;
     setRetryingTokenIndex(resultIndex);
     try {
@@ -1032,7 +1033,7 @@ export default function OrderPage() {
 
   function handleReplaceAllDcordTokens() {
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (!target || boostTokenActionPending.current || replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || !replaceableDcordTokenIndices.length) return;
+    if (isDcordDeliveryCancelled || cancellingDcordOrder || !target || boostTokenActionPending.current || replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || !replaceableDcordTokenIndices.length) return;
     setDcordReplaceQueue(replaceableDcordTokenIndices);
     toast.success(`${replaceableDcordTokenIndices.length} token replacement${replaceableDcordTokenIndices.length === 1 ? "" : "s"} queued.`);
   }
@@ -1040,7 +1041,7 @@ export default function OrderPage() {
   useEffect(() => {
     const nextIndex = dcordReplaceQueue[0];
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (nextIndex === undefined || !target || boostTokenActionPending.current || replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS") return;
+    if (isDcordDeliveryCancelled || cancellingDcordOrder || nextIndex === undefined || !target || boostTokenActionPending.current || replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS") return;
 
     void (async () => {
       try {
@@ -1057,7 +1058,7 @@ export default function OrderPage() {
         setReplacingTokenIndex(null);
       }
     })();
-  }, [dcordReplaceQueue, normalizedStatus, replacingTokenIndex, retryingTokenIndex, result?.uniqid, uniqid]);
+  }, [dcordReplaceQueue, isDcordDeliveryCancelled, cancellingDcordOrder, normalizedStatus, replacingTokenIndex, retryingTokenIndex, result?.uniqid, uniqid]);
 
   async function handleCheckCommunityMembers() {
     const target = String(result?.uniqid ?? uniqid).trim();
@@ -1473,9 +1474,13 @@ export default function OrderPage() {
                   <strong>{isDcordDeliveryPaused ? "Paused" : "Running"}</strong>
                 </div>
                 <div className="lookup-delay-actions">
-                  <Button type="button" variant="secondary" size="sm" onClick={() => void handleToggleDcordPause()} disabled={togglingDcordPause}>
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void handleToggleDcordPause()} disabled={togglingDcordPause || cancellingDcordOrder}>
                     {isDcordDeliveryPaused ? <Play className="h-4 w-4" aria-hidden="true" /> : <Pause className="h-4 w-4" aria-hidden="true" />}
                     {togglingDcordPause ? "Updating..." : isDcordDeliveryPaused ? "Resume" : "Pause"}
+                  </Button>
+                  <Button type="button" variant="destructive" size="sm" onClick={() => setShowCancelDcordModal(true)} disabled={togglingDcordPause || cancellingDcordOrder}>
+                    <X className="h-4 w-4" aria-hidden="true" />
+                    {cancellingDcordOrder ? "Cancelling..." : "Cancel delivery"}
                   </Button>
                 </div>
               </section>
@@ -1585,7 +1590,7 @@ export default function OrderPage() {
                     running={retryingHumanizer} disabled={humanizerRetryBlocked}
                     onRetry={() => void handleRetryFailedHumanizer()} /> : null}
                   {replaceableDcordTokenIndices.length || dcordReplaceQueue.length ? (
-                    <Button type="button" variant="secondary" size="xs" onClick={handleReplaceAllDcordTokens} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
+                    <Button type="button" variant="secondary" size="xs" onClick={handleReplaceAllDcordTokens} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || isDcordDeliveryCancelled || cancellingDcordOrder || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
                       <RefreshCw className={`h-3.5 w-3.5 ${dcordReplaceQueue.length > 0 || replacingTokenIndex !== null ? "animate-spin" : ""}`} aria-hidden="true" />
                       {dcordReplaceQueue.length > 0 ? `Replacing all (${dcordReplaceQueue.length})` : "Replace all"}
                     </Button>
@@ -1627,12 +1632,12 @@ export default function OrderPage() {
                       <span className="public-token-result-flow boost-status-flow">
                         <span className="public-token-result-action">
                           {item.state === "error" && item.replaceable && normalizedStatus !== "CANCELLED" ? (
-                            <Button type="button" variant="ghost" size="xs" className="public-token-replace-button" onClick={() => void handleReplaceDcordToken(item.index)} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
+                            <Button type="button" variant="ghost" size="xs" className="public-token-replace-button" onClick={() => void handleReplaceDcordToken(item.index)} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || isDcordDeliveryCancelled || cancellingDcordOrder || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
                               {replacingTokenIndex === item.index ? "Replacing..." : normalizedStatus === "PROCESS" ? "Wait" : "Replace"}
                             </Button>
                           ) : null}
                           {item.state === "error" && item.retryable && normalizedStatus !== "CANCELLED" ? (
-                            <Button type="button" variant="ghost" size="xs" className="public-token-replace-button public-token-retry-button" onClick={() => void handleRetryDcordToken(item.index)} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
+                            <Button type="button" variant="ghost" size="xs" className="public-token-replace-button public-token-retry-button" onClick={() => void handleRetryDcordToken(item.index)} disabled={replacingTokenIndex !== null || retryingTokenIndex !== null || isDcordDeliveryCancelled || cancellingDcordOrder || normalizedStatus === "PROCESS" || dcordReplaceQueue.length > 0}>
                               {retryingTokenIndex === item.index ? "Retrying..." : "Retry"}
                             </Button>
                           ) : null}
@@ -1869,17 +1874,16 @@ export default function OrderPage() {
           <div className="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="cancel-dcord-title" aria-describedby="cancel-dcord-description">
             <span className="confirm-modal-icon" aria-hidden="true"><TriangleAlert className="h-5 w-5" /></span>
             <p className="app-kicker text-[var(--app-danger)]">Cancel delivery</p>
-            <h2 id="cancel-dcord-title">Return reserved tokens to stock?</h2>
+            <h2 id="cancel-dcord-title">Cancel boost delivery?</h2>
             <p id="cancel-dcord-description">
-              {verifyingDcordTokenCount > 0
-                ? `Returns ${verifyingDcordTokenCount} submitted token${verifyingDcordTokenCount === 1 ? "" : "s"} to stock. Dcord requests cannot be cancelled and may still complete.`
-                : `Stops delivery and returns ${queuedDcordTokenCount} queued token${queuedDcordTokenCount === 1 ? "" : "s"} to stock.`}
+              Stops new submissions and marks this order as Error. Automatic delivery and replacement will not resume.
+              Already accepted tasks may still finish at the provider; their accounts will not be returned to stock without confirmation.
             </p>
             <div className="confirm-modal-actions">
-              <Button autoFocus type="button" variant="secondary" disabled={cancellingDcordOrder} onClick={() => setShowCancelDcordModal(false)}>Keep waiting</Button>
+              <Button autoFocus type="button" variant="secondary" disabled={cancellingDcordOrder} onClick={() => setShowCancelDcordModal(false)}>Keep delivery</Button>
               <Button type="button" variant="destructive" disabled={cancellingDcordOrder} onClick={() => void handleCancelDcordOrder()}>
                 <X className={`h-4 w-4 ${cancellingDcordOrder ? "animate-spin" : ""}`} aria-hidden="true" />
-                {cancellingDcordOrder ? "Cancelling..." : "Cancel and return"}
+                {cancellingDcordOrder ? "Cancelling..." : "Cancel delivery"}
               </Button>
             </div>
           </div>

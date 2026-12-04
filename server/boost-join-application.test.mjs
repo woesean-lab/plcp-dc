@@ -42,6 +42,7 @@ function fixture(replies = [invite()], { botToken = "test-bot", info = serverInf
     loadBoostTokenStock: async () => { stockReads++; return stock; },
     saveBoostTokenStock: async value => { stockWrites++; return value; },
     reserveDcordProxies: async () => ["test-proxy"],
+    rotatingBoostStock: { reserveForDelivery: async () => assert.fail("Unexpected rotating stock reservation") },
     createDcordOrderId: () => "test-order",
     redactToken: () => "masked",
     saveDcordOrderTokens: async () => {},
@@ -126,25 +127,35 @@ test("unreadable or incomplete guild access settings cannot confirm an open appl
   }
 });
 
-test("optional or malformed invite flags do not falsely assert that the invite requires an application", async () => {
+test("an open application still warns when invite bypass flags are missing or malformed", async () => {
   for (const flags of [undefined, null, "8", -1, 1.5]) {
     const reply = invite();
     reply.payload.flags = flags;
-    assert.deepEqual(await fixture([reply]).check(), { status: "unknown", enabled: false });
+    assert.deepEqual(await fixture([reply]).check(), { status: "open", enabled: true });
   }
   const absentFlags = ok({ guild: { id: guildId, features: applicationFeatures } });
-  assert.deepEqual(await fixture([absentFlags]).check(), { status: "unknown", enabled: false });
+  assert.deepEqual(await fixture([absentFlags]).check(), { status: "open", enabled: true });
   const rulesOnly = ok({ guild: { id: guildId, features: ["MEMBER_VERIFICATION_GATE_ENABLED"] } });
   assert.deepEqual(await fixture([rulesOnly]).check(), { status: "closed", enabled: false });
 });
 
-test("missing bot configuration or invalid input does not trigger Discord requests", async () => {
-  const unconfigured = fixture([], { botToken: "" });
-  assert.equal((await unconfigured.check({ bypassesJoinApplication: true })).status, "unknown");
+test("public invite checks work without a bot, including confirmed bypass and rules-only servers", async () => {
+  for (const [reply, status] of [[invite(0), "open"], [invite(8), "closed"], [invite(0, ["MEMBER_VERIFICATION_GATE_ENABLED"]), "closed"]]) {
+    const api = fixture([reply], { botToken: "" });
+    assert.equal((await api.check()).status, status);
+    assert.deepEqual(api.calls.map(call => call.path), ["invites/customer"]);
+    assert.deepEqual(Object.keys(api.calls[0].options.headers), []);
+  }
+  const incomplete = fixture([invite(0, null)], { botToken: "" });
+  assert.equal((await incomplete.check()).status, "unknown");
+  assert.equal(incomplete.calls.length, 1);
+});
+
+test("invalid input does not trigger Discord requests", async () => {
   const invalid = fixture([]);
   assert.equal((await invalid.check({ guildId: "invalid" })).status, "unknown");
   assert.equal((await invalid.check({}, "https://example.com/invite")).status, "unknown");
-  assert.equal(unconfigured.calls.length + invalid.calls.length, 0);
+  assert.equal(invalid.calls.length, 0);
 });
 
 test("both Boost providers start orders for rules-only servers and fresh bypass invites", async () => {
@@ -173,13 +184,34 @@ test("confirmed applications warn before consuming stock; the existing explicit 
   }
 });
 
-test("an unavailable screening check preserves the existing order policy without claiming the form is closed", async () => {
-  for (const boostProvider of ["salta7", "dcord"]) {
-    const api = fixture([failure(403)]);
-    assert.equal((await api.create({ boostProvider })).statusCode, 200);
-    assert.equal(api.saved.length, 1);
-    assert.equal(api.stockWrites, 1);
+test("unverified screening stops both providers before consuming stock, even with an explicit override", async () => {
+  for (const boostProvider of ["salta7", "dcord"]) for (const allowMembershipScreening of [false, true]) {
+    for (const reply of [failure(403), failure(404), failure(429), new Error("Discord unavailable"), ok({})]) {
+      const api = fixture([reply]);
+      const result = await api.create({ boostProvider, allowMembershipScreening });
+      assert.equal(result.statusCode, 503);
+      assert.equal(result.body.code, "screening_unavailable");
+      assert.equal(api.stockReads, 0);
+      assert.equal(api.stockWrites, 0);
+      assert.equal(api.saved.length, 0);
+      assert.equal(api.delivered.length, 0);
+    }
   }
+});
+
+test("missing bypass flags show the existing application warning before regular or rotating stock is reserved", async () => {
+  for (const body of [{ boostProvider: "salta7" }, { boostProvider: "dcord" }, { boostProvider: "salta7", boostStockPool: "rotating" }]) {
+    const api = fixture([ok({ guild: { id: guildId, features: applicationFeatures } })]);
+    assert.equal((await api.create(body)).statusCode, 409);
+    assert.equal(api.stockReads, 0);
+    assert.equal(api.stockWrites, 0);
+    assert.equal(api.saved.length, 0);
+    assert.equal(api.delivered.length, 0);
+  }
+  const api = fixture([failure(403)]);
+  assert.equal((await api.create({ boostStockPool: "rotating" })).statusCode, 503);
+  assert.equal(api.stockReads, 0);
+  assert.equal(api.saved.length, 0);
 });
 
 test("Eldorado uses the same distinction and bypass refresh as regular Boost orders", async () => {
@@ -187,5 +219,6 @@ test("Eldorado uses the same distinction and bypass refresh as regular Boost ord
     assert.equal((await fixture([reply]).validate()).screening, "closed");
   }
   await assert.rejects(fixture([invite(0)]).validate(), error => error.code === "join_application" && error.statusCode === 409);
-  assert.equal((await fixture([failure(403)]).validate()).screening, "unknown");
+  await assert.rejects(fixture([ok({ guild: { id: guildId, features: applicationFeatures } })]).validate(), error => error.code === "join_application" && error.statusCode === 409);
+  await assert.rejects(fixture([failure(403)]).validate(), error => error.code === "screening_unavailable" && error.statusCode === 503);
 });

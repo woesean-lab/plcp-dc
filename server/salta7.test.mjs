@@ -32,6 +32,21 @@ test("BYOT boost payload contains only tool, invite and our token; proxy is neve
   assert.ok(!JSON.stringify(result).includes("private credential"));
 });
 
+test("cancel before submission sends nothing; cancel after acceptance preserves the saved job without further polling", async () => {
+  const before = fixture();
+  assert.equal((await before.client.run("sample-token", "invite", { shouldCancel: async () => true })).status, "queued");
+  assert.equal(before.calls.length, 0);
+  const after = fixture(); let cancelled = false;
+  const result = await after.client.run("sample-token", "invite", {
+    shouldCancel: async () => cancelled,
+    onTaskCreated: async () => { cancelled = true; }
+  });
+  assert.equal(after.calls.length, 1);
+  assert.equal(result.dcordTaskId, "job-1");
+  assert.equal(result.taskPending, true);
+  assert.equal(result.transportUncertain, true);
+});
+
 test("re-join uses join tool and never applies boosts", async () => {
   const api=fixture();const result=await api.client.run("sample-token","invite",{boost:false});
   assert.equal(JSON.parse(api.calls[0].body).tool,"join");assert.equal(result.boostCount,0);assert.equal(result.success,true);
