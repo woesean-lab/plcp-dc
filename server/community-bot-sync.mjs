@@ -26,7 +26,7 @@ export function startBotSyncWorker({ tick, onError, intervalMs = 2_000, now = Da
   return () => { stopped = true; if (timer !== undefined) clearTimer(timer); };
 }
 
-export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, legacy }) {
+export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, legacy, accountProxies }) {
   let running = false;
   const fail = (message, statusCode = 409) => Object.assign(new Error(message), { statusCode });
   const safe = row => {
@@ -59,7 +59,7 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
       categoryName = category.name;
     } else categoryId = null;
     const records = await pool.query(`SELECT discord_user_id, encrypted_account_token, encrypted_access_token,
-      encrypted_refresh_token, access_token_expires_at FROM community_oauth_joins WHERE guild_id=$1
+      encrypted_refresh_token, access_token_expires_at, encrypted_auth_proxy FROM community_oauth_joins WHERE guild_id=$1
       AND ($2::text[] IS NULL OR discord_user_id=ANY($2::text[])) AND ($3::text IS NULL OR stock_type=$3)
       ORDER BY sort_position, discord_user_id`, [config.guildId, onlyIds || null, categoryId]);
     const grants = config.isDefault ? [] : (await pool.query("SELECT discord_user_id, encrypted_value FROM community_bot_pool_credentials WHERE client_id=$1", [clientId])).rows;
@@ -79,11 +79,21 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
       else if (record.encrypted_account_token || refresh) ids.push(record.discord_user_id);
       else unavailable++;
     }
-    return { config, ids, ...(categoryId ? { categoryId, categoryName } : {}), totalAccounts: records.rows.length, pending: ids.length, upToDate, unavailable };
+    const pendingIds = new Set(ids);
+    const missingProxyIds = accountProxies ? await accountProxies.missing(records.rows.filter(record => pendingIds.has(record.discord_user_id))) : [];
+    return { config, ids, ...(categoryId ? { categoryId, categoryName } : {}), totalAccounts: records.rows.length, pending: ids.length, upToDate, unavailable,
+      ...(accountProxies ? { missingProxyCount: missingProxyIds.length, missingProxyIds: missingProxyIds.slice(0, 250) } : {}) };
   }
   async function preview(clientId, categoryId) {
     const { config, ids, ...summary } = await plan(clientId, undefined, categoryId);
     return summary;
+  }
+  async function saveProxies(clientId, input) {
+    if (!accountProxies) throw fail("Account proxy settings are unavailable.");
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw fail("Enter account proxies.", 400);
+    const { config, categoryId } = await plan(clientId, undefined, input.categoryId);
+    await accountProxies.save(config.guildId, categoryId, input.proxies);
+    return preview(clientId, categoryId);
   }
   async function latest(clientId) {
     const config = await configFor(clientId);
@@ -121,7 +131,8 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
       if (categoryId !== undefined && (categoryId || null) !== (previous.payload.categoryId || null)) throw fail("Retry failed uses the previous sync's category. Select that category before retrying.", 400);
       categoryId = previous.payload.categoryId || null;
     }
-    const { config, ids, ...summary } = await plan(clientId, onlyIds, categoryId);
+    const { config, ids, missingProxyIds, ...summary } = await plan(clientId, onlyIds, categoryId);
+    if (summary.missingProxyCount) throw fail(`${summary.missingProxyCount} ${summary.missingProxyCount === 1 ? "account has" : "accounts have"} no proxy. Add the missing proxies in this sync window before syncing.`);
     const occupied = await pool.query(`SELECT id FROM community_bot_sync_jobs WHERE client_id=$1 AND
       (status IN ('queued','running','paused') OR (worker_token IS NOT NULL AND lease_until>NOW()))`, [clientId]);
     if (occupied.rows.length) throw fail("This bot already has a sync in progress. Resume or stop it first.");
@@ -139,6 +150,10 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
   async function resume(clientId) {
     await configFor(clientId);
     const current = await latest(clientId);
+    if (accountProxies && current?.status === "paused") {
+      const summary = await preview(clientId, current.categoryId);
+      if (summary.missingProxyCount) throw fail(`${summary.missingProxyCount} ${summary.missingProxyCount === 1 ? "account has" : "accounts have"} no proxy. Add the missing proxies in this sync window before resuming.`);
+    }
     if (current?.legacy && current.status === "paused") return { ...await legacy.resume(clientId), legacy: true };
     const result = await pool.query("UPDATE community_bot_sync_jobs SET status='queued',payload=(payload-'details') || jsonb_build_object('lastProgressAt',NOW()),updated_at=NOW() WHERE client_id=$1 AND status='paused' RETURNING *", [clientId]);
     if (!result.rows.length) throw fail("No paused sync was found.");
@@ -205,7 +220,7 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
         worker_token=NULL,lease_until=NULL,updated_at=NOW() WHERE id=$1 AND worker_token=$4`, [row.id, JSON.stringify(progress), status, owner]);
     } finally { if (heartbeat) clearInterval(heartbeat); running = false; }
   }
-  return { categories, preview, latest, notifications, start, resume, cancel, tick };
+  return { categories, preview, saveProxies, latest, notifications, start, resume, cancel, tick };
 }
 
 export function registerBotSync(app, requireSession, service) {
@@ -214,6 +229,7 @@ export function registerBotSync(app, requireSession, service) {
   app.get("/api/community/bot-sync-jobs", requireSession, wrap(() => service.notifications()));
   app.get(`${base}/categories`, requireSession, wrap(req => service.categories(req.params.clientId)));
   app.get(`${base}/preview`, requireSession, wrap(req => service.preview(req.params.clientId, req.query?.categoryId)));
+  app.post(`${base}/proxies`, requireSession, wrap(req => service.saveProxies(req.params.clientId, req.body)));
   app.get(base, requireSession, wrap(req => service.latest(req.params.clientId)));
   app.post(base, requireSession, wrap(req => service.start(req.params.clientId, req.body, `${req.protocol}://${req.get("host")}/api/community/oauth/callback`)));
   app.post(`${base}/resume`, requireSession, wrap(req => service.resume(req.params.clientId)));

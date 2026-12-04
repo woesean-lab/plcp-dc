@@ -19,7 +19,7 @@ async function fixture(run) {
   const db = new PGlite();
   await db.exec(`CREATE TABLE community_stock_categories (guild_id TEXT,id TEXT,name TEXT);
     CREATE TABLE community_oauth_joins (guild_id TEXT,stock_type TEXT,discord_user_id TEXT,sort_position INT,
-      encrypted_account_token TEXT,encrypted_access_token TEXT,encrypted_refresh_token TEXT,access_token_expires_at TIMESTAMPTZ,
+      encrypted_account_token TEXT,encrypted_access_token TEXT,encrypted_refresh_token TEXT,access_token_expires_at TIMESTAMPTZ,encrypted_auth_proxy TEXT,
       status TEXT DEFAULT 'authorized', details TEXT, authorized_at TIMESTAMPTZ);`);
   await db.exec(BOT_POOL_STORAGE_SQL); await db.exec(BOT_AUTHORIZATION_STORAGE_SQL); await db.exec(BOT_SYNC_STORAGE_SQL);
   for (const id of ["online", "offline", "new", "empty"]) await db.query("INSERT INTO community_stock_categories VALUES ($1,$2,$2)", [guild, id]);
@@ -169,7 +169,7 @@ test("invalid input saves no job, and healthy-only stock completes without OAuth
 test("all sync routes require an authenticated session", () => {
   const routes = [], auth = () => {};
   registerBotSync({ get: (...args) => routes.push(args), post: (...args) => routes.push(args) }, auth, {});
-  assert.equal(routes.length, 7); assert.ok(routes.every(route => route[1] === auth));
+  assert.equal(routes.length, 8); assert.ok(routes.every(route => route[1] === auth));
 });
 
 test("category selection scopes both preview counts and persisted worker progress without moving or duplicating stock", options, () => fixture(async ({ api, add, grant, db, controller, calls }) => {

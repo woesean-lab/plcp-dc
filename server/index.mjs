@@ -6,6 +6,7 @@ import { createCommunityBotPool, registerCommunityBotPool, loadBotDeliveryMetric
 import { createManagedBotResolver, withoutManagedBotProfiles } from "./community-bot-management.mjs";
 import { createBotsOnliner, registerBotsOnliner } from "./bots-onliner.mjs";
 import { createBotSync, registerBotSync, startBotSyncWorker, BOT_SYNC_STORAGE_SQL } from "./community-bot-sync.mjs";
+import { createCommunityAccountProxies } from "./community-account-proxies.mjs";
 import { createBotAuthorizations, registerBotAuthorizations, BOT_AUTHORIZATION_STORAGE_SQL } from "./community-bot-authorizations.mjs";
 import { captureCommunityInviteRestriction } from "../shared/community-invite-restriction.mjs";
 import { normalizeCommunitySpeedProfile, getCommunitySpeedDelay, getCommunitySpeedPresetDelay } from "../shared/community-speed.mjs";
@@ -539,6 +540,28 @@ function normalizeCommunityOAuthConfig(value = {}) {
     ...(value.orderBotId ? { orderBotId: value.orderBotId, poolBotId: value.poolBotId, redirectUri: value.redirectUri, stockGuildId: value.stockGuildId, oauthOnly: value.oauthOnly === true } : {}) };
 }
 
+async function loadCommunityAccountAuthProxy(config, member) {
+  if (!member?.discord_user_id) return "";
+  // Most callers select only OAuth fields. Resolve the saved route from stock
+  // rather than relying on every caller to include this encrypted column.
+  const saved = member.encrypted_auth_proxy ? member : (await pool.query(
+    "SELECT encrypted_auth_proxy, encrypted_account_token FROM community_oauth_joins WHERE discord_user_id=$1 AND guild_id=$2 LIMIT 1",
+    [member.discord_user_id, config.stockGuildId || config.guildId]
+  )).rows[0];
+  if (saved?.encrypted_auth_proxy) {
+    const proxyUrl = normalizeDiscordOnlinerProxyUrl(decryptCredential(saved.encrypted_auth_proxy));
+    if (!proxyUrl) throw new Error("The account's saved OAuth proxy is invalid. Add a valid proxy in the sync window.");
+    return proxyUrl;
+  }
+  // Older offline accounts have no saved proxy. Existing Onliner assignments
+  // can still provide their route, without selecting an unrelated pool proxy.
+  const encryptedToken = saved?.encrypted_account_token || member.encrypted_account_token;
+  if (!encryptedToken) return "";
+  const token = decryptCredential(encryptedToken);
+  const onliner = await getDiscordOnlinerConfig({ hydrateMedia: false });
+  return normalizeDiscordOnlinerProxyUrl(onliner.accounts.find(account => account.botToken === token)?.proxyUrl);
+}
+
 async function authorizeStockMemberForBot(config, member) {
   let encryptedAccountToken = member.encrypted_account_token;
   if (!encryptedAccountToken) {
@@ -549,12 +572,13 @@ async function authorizeStockMemberForBot(config, member) {
   const accountToken = decryptCredential(encryptedAccountToken);
   const onliner = await getDiscordOnlinerConfig({ hydrateMedia: false });
   const linked = onliner.accounts.find(account => account.botToken === accountToken);
-  const proxyUrl = normalizeDiscordOnlinerProxyUrl(linked?.proxyUrl || selectDiscordOnlinerProxy(onliner));
+  const accountProxy = await loadCommunityAccountAuthProxy(config, member);
+  const proxyUrl = accountProxy || normalizeDiscordOnlinerProxyUrl(linked?.proxyUrl || (config.requireAccountAuthProxy ? "" : selectDiscordOnlinerProxy(onliner)));
   if (!proxyUrl) {
     await config.onSyncRoute?.({ mode: "unavailable", transport: "none" });
-    throw new Error("Add an available authorization proxy before authorizing the order bot.");
+    throw new Error(config.requireAccountAuthProxy ? "This account has no proxy. Add its proxy in the sync window before syncing." : "Add an available authorization proxy before authorizing the order bot.");
   }
-  await config.onSyncRoute?.({ mode: "authorization", transport: "proxy", proxyUrl, source: linked?.proxyUrl ? "linked" : "pool" });
+  await config.onSyncRoute?.({ mode: "authorization", transport: "proxy", proxyUrl, source: accountProxy || linked?.proxyUrl ? "linked" : "pool" });
   const result = await authorizeCommunityStockAccount({ config, accountToken, proxyUrl, onlinerAccount: linked,
     redirectUri: config.redirectUri, gatewayBeforeAuth: config.gatewayBeforeAuth !== false }, {
     normalizeProxy: normalizeDiscordOnlinerProxyUrl, withGatewaySession: runWithHumanizerGatewaySession,
@@ -587,7 +611,7 @@ const botAuthorizations = createBotAuthorizations({ pool, getConfig: getCommunit
 async function synchronizeStockMemberForBot(config, member) {
   // Sync uses the existing REST identity and OAuth checks; a temporary Gateway
   // connection adds no authorization grant and can wait on a separate timeout.
-  config = { ...config, gatewayBeforeAuth: false };
+  config = { ...config, gatewayBeforeAuth: false, requireAccountAuthProxy: true };
   if (!config.isDefault) return orderBotService.token(config, member);
   try { return await refreshStoredCommunityOAuthCredential(config, member); }
   catch (error) {
@@ -603,8 +627,10 @@ async function synchronizeStockMemberForBot(config, member) {
     [config.guildId, member.discord_user_id, encryptCredential(oauth.accessToken), encryptCredential(oauth.refreshToken), oauth.expiresAt]);
 }
 
+const accountProxies = createCommunityAccountProxies({ pool, encrypt: encryptCredential, decrypt: decryptCredential,
+  normalizeProxy: normalizeDiscordOnlinerProxyUrl, getOnlinerConfig: getDiscordOnlinerConfig });
 const botSync = createBotSync({ pool, getConfig: getCommunityOAuthConfig, loadBot: communityBotPool.load,
-  decrypt: decryptCredential, legacy: botAuthorizations, synchronize: synchronizeStockMemberForBot });
+  decrypt: decryptCredential, legacy: botAuthorizations, synchronize: synchronizeStockMemberForBot, accountProxies });
 
 async function getCommunityOAuthConfig(order = null) {
   let stored = null;
@@ -4847,10 +4873,10 @@ async function copyCommunityStockForGuild(queryable, sourceGuildId, targetGuildI
   await copyCommunityStockCategories(queryable, sourceGuildId, targetGuildId);
   await queryable.query(
     `INSERT INTO community_oauth_joins
-       (discord_user_id, guild_id, username, display_name, avatar_url, encrypted_account_token, encrypted_refresh_token, encrypted_access_token, access_token_expires_at, status, stock_type, details, authorized_at, joined_at, reserved_order_id, sort_position)
+       (discord_user_id, guild_id, username, display_name, avatar_url, encrypted_account_token, encrypted_refresh_token, encrypted_access_token, access_token_expires_at, status, stock_type, details, authorized_at, joined_at, reserved_order_id, sort_position, encrypted_auth_proxy)
      SELECT discord_user_id, $2, username, display_name, avatar_url, encrypted_account_token, encrypted_refresh_token, encrypted_access_token, access_token_expires_at,
             CASE WHEN status = 'failed' THEN 'failed' ELSE 'authorized' END,
-            stock_type, NULL, authorized_at, NULL, NULL, sort_position
+            stock_type, NULL, authorized_at, NULL, NULL, sort_position, encrypted_auth_proxy
      FROM community_oauth_joins
      WHERE guild_id = $1
        AND ($3::text[] IS NULL OR discord_user_id = ANY($3::text[]))
@@ -4864,6 +4890,7 @@ async function copyCommunityStockForGuild(queryable, sourceGuildId, targetGuildI
        display_name = EXCLUDED.display_name,
        avatar_url = EXCLUDED.avatar_url,
        encrypted_account_token = COALESCE(EXCLUDED.encrypted_account_token, community_oauth_joins.encrypted_account_token),
+       encrypted_auth_proxy = COALESCE(EXCLUDED.encrypted_auth_proxy, community_oauth_joins.encrypted_auth_proxy),
        encrypted_refresh_token = COALESCE(EXCLUDED.encrypted_refresh_token, community_oauth_joins.encrypted_refresh_token),
        encrypted_access_token = EXCLUDED.encrypted_access_token,
        access_token_expires_at = EXCLUDED.access_token_expires_at,
@@ -5235,10 +5262,15 @@ const communityOAuthRefreshJobs = new Map();
 const communityOAuthRefreshEarlyMs = 48 * 60 * 60 * 1000;
 const communityOAuthRefreshIntervalMs = 24 * 60 * 60 * 1000;
 
-async function exchangeCommunityOAuthRefreshToken(config, refreshToken) {
-  await config.onSyncRoute?.({ mode: "refresh", transport: "server" });
+async function exchangeCommunityOAuthRefreshToken(config, refreshToken, member = null) {
+  const proxyUrl = member ? await loadCommunityAccountAuthProxy(config, member) : "";
+  if (!proxyUrl && config.requireAccountAuthProxy) {
+    await config.onSyncRoute?.({ mode: "unavailable", transport: "none" });
+    throw new Error("This account has no proxy. Add its proxy in the sync window before syncing.");
+  }
+  await config.onSyncRoute?.({ mode: "refresh", transport: proxyUrl ? "proxy" : "server", ...(proxyUrl ? { proxyUrl, source: "linked" } : {}) });
   const requestRefresh = async () => {
-    const response = await fetch(`${discordApiBase}/oauth2/token`, {
+    const options = {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -5248,7 +5280,14 @@ async function exchangeCommunityOAuthRefreshToken(config, refreshToken) {
         refresh_token: refreshToken
       }),
       signal: AbortSignal.timeout(15_000)
-    });
+    };
+    if (proxyUrl) {
+      try { return await requestDiscordThroughProxy("oauth2/token", proxyUrl, options); }
+      catch {
+        throw Object.assign(new Error("OAuth refresh could not connect through the account's saved proxy. Check the proxy before resuming."), { oauthRefreshTransient: true });
+      }
+    }
+    const response = await fetch(`${discordApiBase}/oauth2/token`, options);
     return { response, payload: await response.json().catch(() => ({})) };
   };
   let { response, payload } = await requestRefresh();
@@ -5276,7 +5315,8 @@ async function exchangeCommunityOAuthRefreshToken(config, refreshToken) {
     accessToken,
     refreshToken: nextRefreshToken,
     expiresAt: new Date(Date.now() + expiresIn * 1000),
-    expiresIn
+    expiresIn,
+    ...(proxyUrl ? { authorizationProxy: proxyUrl } : {})
   };
 }
 
@@ -5328,7 +5368,7 @@ async function refreshStoredCommunityOAuthCredential(config, member, { force = f
   if (existingJob) return existingJob;
   const job = (async () => {
     const current = await pool.query(
-      `SELECT discord_user_id, encrypted_access_token, encrypted_refresh_token, access_token_expires_at
+      `SELECT discord_user_id, encrypted_access_token, encrypted_refresh_token, access_token_expires_at, encrypted_auth_proxy, encrypted_account_token
        FROM community_oauth_joins
        WHERE discord_user_id = $1 AND encrypted_refresh_token IS NOT NULL
        ORDER BY access_token_expires_at DESC NULLS LAST
@@ -5347,8 +5387,13 @@ async function refreshStoredCommunityOAuthCredential(config, member, { force = f
       throw error;
     }
 
-    const refreshed = await exchangeCommunityOAuthRefreshToken(config, decryptCredential(credential.encrypted_refresh_token));
-    const identity = await requestDiscord("oauth2/@me", { headers: { Authorization: `Bearer ${refreshed.accessToken}` } });
+    // Grants are shared across stock guild copies; keep this selected account's
+    // route even when the latest token was read from another copy.
+    const refreshed = await exchangeCommunityOAuthRefreshToken(config, decryptCredential(credential.encrypted_refresh_token), member.encrypted_auth_proxy ? member : credential);
+    const identityOptions = { headers: { Authorization: `Bearer ${refreshed.accessToken}` } };
+    const identity = refreshed.authorizationProxy
+      ? await requestDiscordThroughProxy("oauth2/@me", refreshed.authorizationProxy, identityOptions)
+      : await requestDiscord("oauth2/@me", identityOptions);
     const scopes = Array.isArray(identity.payload?.scopes) ? identity.payload.scopes.map(String) : [];
     if (!identity.response.ok || String(identity.payload?.user?.id ?? "") !== discordUserId || !scopes.includes("guilds.join")) {
       const error = new Error("The refreshed OAuth authorization is invalid or no longer includes guilds.join.");
@@ -9238,6 +9283,7 @@ async function initializeDatabase() {
       display_name TEXT,
       avatar_url TEXT,
       encrypted_account_token TEXT,
+      encrypted_auth_proxy TEXT,
       encrypted_refresh_token TEXT,
       encrypted_access_token TEXT,
       access_token_expires_at TIMESTAMPTZ,
@@ -9251,6 +9297,7 @@ async function initializeDatabase() {
   `);
   await pool.query("ALTER TABLE community_oauth_joins ADD COLUMN IF NOT EXISTS encrypted_refresh_token TEXT");
   await pool.query("ALTER TABLE community_oauth_joins ADD COLUMN IF NOT EXISTS encrypted_account_token TEXT");
+  await pool.query("ALTER TABLE community_oauth_joins ADD COLUMN IF NOT EXISTS encrypted_auth_proxy TEXT");
   await pool.query("ALTER TABLE community_oauth_joins ADD COLUMN IF NOT EXISTS display_name TEXT");
   await pool.query("ALTER TABLE community_oauth_joins ADD COLUMN IF NOT EXISTS encrypted_access_token TEXT");
   await pool.query("ALTER TABLE community_oauth_joins ADD COLUMN IF NOT EXISTS access_token_expires_at TIMESTAMPTZ");
@@ -10840,13 +10887,14 @@ app.post("/api/community/categories/:categoryId/accounts", requireSession, async
     const details = `OAuth authorization is managed automatically and is valid until ${oauth.expiresAt.toISOString()}.`;
     const saved = await pool.query(
       `INSERT INTO community_oauth_joins
-         (discord_user_id, guild_id, username, display_name, avatar_url, encrypted_account_token, encrypted_refresh_token, encrypted_access_token, access_token_expires_at, status, stock_type, details, authorized_at, joined_at, reserved_order_id, sort_position)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'authorized', $10, $11, NOW(), NULL, NULL, $12)
+         (discord_user_id, guild_id, username, display_name, avatar_url, encrypted_account_token, encrypted_refresh_token, encrypted_access_token, access_token_expires_at, status, stock_type, details, authorized_at, joined_at, reserved_order_id, sort_position, encrypted_auth_proxy)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'authorized', $10, $11, NOW(), NULL, NULL, $12, $13)
        ON CONFLICT (discord_user_id, guild_id) DO UPDATE SET
          username = EXCLUDED.username,
          display_name = EXCLUDED.display_name,
          avatar_url = EXCLUDED.avatar_url,
          encrypted_account_token = EXCLUDED.encrypted_account_token,
+         encrypted_auth_proxy = EXCLUDED.encrypted_auth_proxy,
          encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
          encrypted_access_token = EXCLUDED.encrypted_access_token,
          access_token_expires_at = EXCLUDED.access_token_expires_at,
@@ -10858,7 +10906,8 @@ app.post("/api/community/categories/:categoryId/accounts", requireSession, async
          reserved_order_id = NULL,
          sort_position = CASE WHEN community_oauth_joins.stock_type <> EXCLUDED.stock_type THEN EXCLUDED.sort_position ELSE community_oauth_joins.sort_position END
        RETURNING discord_user_id, username, display_name, avatar_url, status, stock_type, details, authorized_at, joined_at, reserved_order_id, sort_position`,
-      [discordUserId, config.guildId, username, displayName, avatarUrl, encryptCredential(accountToken), encryptCredential(oauth.refreshToken), encryptCredential(oauth.accessToken), oauth.expiresAt, categoryId, details, sortPosition]
+      [discordUserId, config.guildId, username, displayName, avatarUrl, encryptCredential(accountToken), encryptCredential(oauth.refreshToken), encryptCredential(oauth.accessToken), oauth.expiresAt, categoryId, details, sortPosition,
+        connectToOnliner || linkedOnlinerAccount ? null : encryptCredential(normalizedOnlinerProxyUrl)]
     );
     const row = saved.rows[0];
     if (onlinerCandidate && onlinerAccount) {

@@ -13,7 +13,7 @@ const text = node => typeof node === "string" || typeof node === "number" ? Stri
 function nodes(node, type) { return !node ? [] : Array.isArray(node) ? node.flatMap(item => nodes(item, type)) : typeof node === "object" && node.props ? [...(node.type === type ? [node] : []), ...nodes(node.props.children, type)] : []; }
 function fixture(initial = base()) {
   const slots = [], effects = [], timers = new Map(), commands = [], notices = [], frames = [];
-  let cursor = 0, dirty = true, mounted = true, tree, serverJob = initial, queuedRead, queuedPreview, nextTimer = 0, closes = 0, changes = 0;
+  let cursor = 0, dirty = true, mounted = true, tree, serverJob = initial, queuedRead, queuedPreview, queuedSave, nextTimer = 0, closes = 0, changes = 0;
   const dependencies = {
     react: {
       useState(initial) { const id = cursor++; if (!(id in slots)) slots[id] = typeof initial === "function" ? initial() : initial; return [slots[id], value => { slots[id] = typeof value === "function" ? value(slots[id]) : value; dirty = true; }]; },
@@ -21,13 +21,14 @@ function fixture(initial = base()) {
       useEffect(fn, deps) { const id = cursor++; const previous = slots[id]; if (!previous || deps.some((value, i) => value !== previous.deps[i])) { effects.push(() => { previous?.cleanup?.(); slots[id] = { deps, cleanup: fn() }; }); } }
     },
     "react/jsx-runtime": jsx, "lucide-react": { LoaderCircle: "svg", Play: "svg", RefreshCw: "svg", Square: "svg" },
-    "./BotSettingsDialog": { BotSettingsDialog: "dialog" }, "./BotSyncProgress": { BotSyncProgress: "progress" }, "./ui/button": { Button: "button" }, "./ui/skeleton": { Skeleton: "skeleton" }, "./ui/filter-dropdown": { FilterDropdown: "select" },
+    "./BotSettingsDialog": { BotSettingsDialog: "dialog" }, "./BotSyncProgress": { BotSyncProgress: "progress" }, "./BotSyncProxyWarning": { BotSyncProxyWarning: "proxy-warning" }, "./ui/button": { Button: "button" }, "./ui/skeleton": { Skeleton: "skeleton" }, "./ui/filter-dropdown": { FilterDropdown: "select" },
     "./BotSyncNotifications": { notifyBotSyncChange: value => notices.push(value), showBotSyncToast() {} },
     "../lib/bot-sync-state": state.exports,
     "../lib/community": {
       getBotSyncCategories: async () => [{ id: "online", name: "OAuth Online" }, { id: "new", name: "New" }],
       getBotSyncJob: async () => { if (queuedRead) { const read = queuedRead; queuedRead = null; return read; } return serverJob; },
       getBotSyncPreview: async () => { if (queuedPreview) { const read = queuedPreview; queuedPreview = null; return read; } return { totalAccounts: 100, upToDate: 8, pending: 92, unavailable: 0 }; },
+      saveBotSyncProxies: async (id, proxies, categoryId) => { commands.push({ action: "proxies", proxies, categoryId }); if (queuedSave) { const save = queuedSave; queuedSave = null; return save; } return { totalAccounts: 100, upToDate: 8, pending: 92, unavailable: 0, missingProxyCount: 0, missingProxyIds: [] }; },
       controlBotSync: async (id, action) => { commands.push({ action }); serverJob = base({ status: action === "cancel" ? "cancelled" : "queued", stopping: action === "cancel" }); return serverJob; },
       startBotSync: async (id, retry, categoryId) => { commands.push({ action: "start", retry, categoryId }); return base({ status: "queued", categoryId, processed: 0, succeeded: 0, failed: 0 }); }
     }
@@ -36,14 +37,49 @@ function fixture(initial = base()) {
   vm.runInNewContext(code, scope);
   function render() { cursor = 0; dirty = false; tree = scope.exports.BotSyncDialog({ clientId: "123456789012345678", name: "Bot", onClose: () => closes++, onChanged: () => changes++ }); frames.push({ loading: nodes(tree, "div").some(node => node.props["aria-busy"]), progress: nodes(tree, "progress").length, text: text(tree) }); const pending = effects.splice(0); pending.forEach(fn => fn()); }
   async function flush() { for (let i = 0; i < 8; i++) { if (dirty && mounted) render(); await new Promise(resolve => setImmediate(resolve)); if (!dirty) break; } }
-  return { commands, notices, timers, frames, flush, setServer: value => { serverJob = value; }, queueRead: value => { queuedRead = value; }, queuePreview: value => { queuedPreview = value; },
+  return { commands, notices, timers, frames, flush, setServer: value => { serverJob = value; }, queueRead: value => { queuedRead = value; }, queuePreview: value => { queuedPreview = value; }, queueSave: value => { queuedSave = value; },
     get tree() { return tree; }, get progress() { return nodes(tree, "progress")[0]?.props.job; }, get closes() { return closes; }, get changes() { return changes; },
+    get proxyWarning() { return nodes(tree, "proxy-warning")[0]?.props; },
     button(label) { const result = nodes(tree, "button").find(node => text(node) === label || node.props["aria-label"] === label); assert.ok(result, `Missing ${label}`); return result.props; },
     select(value) { nodes(tree, "select")[0].props.onChange(value); },
     async tick() { assert.ok(timers.size); const [id, timer] = timers.entries().next().value; timers.delete(id); timer.fn(); await flush(); },
     stop() { mounted = false; slots.forEach(slot => slot?.cleanup?.()); }
   };
 }
+
+test("missing account proxies block Sync and save directly to existing stock in the selected category", async () => {
+  const f = fixture(null); await f.flush();
+  f.queuePreview({ totalAccounts: 2, upToDate: 0, pending: 2, unavailable: 0, missingProxyCount: 2, missingProxyIds: ["123456789012345678", "123456789012345679"] });
+  f.select("online"); await f.flush();
+  assert.equal(f.button("Sync").disabled, true); assert.equal(f.proxyWarning.count, 2);
+  let release;
+  f.queueSave(new Promise(resolve => { release = resolve; }));
+  const save = f.proxyWarning.onSave;
+  const proxies = [{ userId: "123456789012345678", proxyUrl: "http://proxy.example:8080" }];
+  save(proxies); save(proxies); await f.flush();
+  assert.equal(f.commands.length, 1); assert.equal(f.commands[0].action, "proxies");
+  assert.equal(f.commands[0].categoryId, "online"); assert.equal(f.proxyWarning.saving, true);
+  assert.equal(f.button("Sync").disabled, true);
+  release({ totalAccounts: 2, upToDate: 0, pending: 2, unavailable: 0, missingProxyCount: 0, missingProxyIds: [] });
+  await f.flush();
+  assert.equal(f.proxyWarning, undefined); assert.equal(f.button("Sync").disabled, false);
+  assert.equal(f.commands.length, 1); assert.equal(f.changes, 0); assert.equal(f.closes, 0);
+  f.stop();
+});
+
+test("proxy save failure keeps missing accounts and allows a retry without starting Sync", async () => {
+  const f = fixture(null);
+  f.queuePreview({ totalAccounts: 1, upToDate: 0, pending: 1, unavailable: 0, missingProxyCount: 1, missingProxyIds: ["123456789012345678"] });
+  await f.flush();
+  let reject;
+  f.queueSave(new Promise((_resolve, fail) => { reject = fail; }));
+  f.proxyWarning.onSave([{ userId: "123456789012345678", proxyUrl: "http://proxy.example:8080" }]);
+  reject(Error("Could not save account proxies")); await f.flush();
+  assert.equal(f.proxyWarning.count, 1); assert.equal(f.proxyWarning.disabled, false);
+  assert.equal(f.button("Sync").disabled, true);
+  assert.match(text(f.tree), /Could not save account proxies/);
+  f.stop();
+});
 
 test("restoring an active category keeps loading continuous until its counts are ready", async () => {
   const f = fixture();

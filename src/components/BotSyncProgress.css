@@ -1,4 +1,5 @@
 .bot-sync-progress { display: flex; flex-direction: column; gap: 16px; min-width: 0; width: 100%; container: bot-sync-progress / inline-size; }
+.bot-sync-proxy-fields { display: grid; gap: 12px; min-width: 0; max-height: min(340px, 40dvh); overflow-y: auto; overscroll-behavior: contain; padding: 2px; }
 .bot-sync-overview { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px; }
 .bot-sync-progress-heading, .bot-sync-progress-meta, .bot-sync-outcomes { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; min-width: 0; }
 .bot-sync-progress-heading > div { min-width: 0; }

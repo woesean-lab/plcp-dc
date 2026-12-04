@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Play, RefreshCw, Square } from "lucide-react";
 import { BotSettingsDialog } from "./BotSettingsDialog";
 import { BotSyncProgress } from "./BotSyncProgress";
+import { BotSyncProxyWarning } from "./BotSyncProxyWarning";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 import { FilterDropdown } from "./ui/filter-dropdown";
 import { notifyBotSyncChange, showBotSyncToast } from "./BotSyncNotifications";
 import { botSyncActive, botSyncPolling, mergeBotSyncJob } from "../lib/bot-sync-state";
-import { controlBotSync, getBotSyncCategories, getBotSyncJob, getBotSyncPreview, startBotSync, type BotSyncCategory, type BotSyncJob, type BotSyncSummary } from "../lib/community";
+import { controlBotSync, getBotSyncCategories, getBotSyncJob, getBotSyncPreview, saveBotSyncProxies, startBotSync, type BotSyncAccountProxy, type BotSyncCategory, type BotSyncJob, type BotSyncSummary } from "../lib/community";
 
 type Action = "start" | "retry" | "resume" | "cancel";
 const previewCategories = [{ id: "online", name: "OAuth Online" }, { id: "offline", name: "OAuth Offline" }];
@@ -28,7 +29,7 @@ export function BotSyncDialog({ clientId, name, onClose, onChanged, preview = fa
   const [categories, setCategories] = useState<BotSyncCategory[]>([]);
   const [categoryId, setCategoryId] = useState("");
   const [loading, setLoading] = useState(true);
-  const [action, setAction] = useState<Action | null>(null);
+  const [action, setAction] = useState<Action | "proxies" | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
   const [confirmingStop, setConfirmingStop] = useState(false);
@@ -117,6 +118,18 @@ export function BotSyncDialog({ clientId, name, onClose, onChanged, preview = fa
     finally { pending.current = false; if (mounted.current) setAction(null); }
   }
 
+  async function saveProxies(proxies: BotSyncAccountProxy[]) {
+    if (pending.current) return;
+    pending.current = true;
+    readRequest.current?.abort(); pollRequest.current?.abort(); generation.current++;
+    setAction("proxies"); setError("");
+    try {
+      const next = await saveBotSyncProxies(clientId, proxies, categoryId);
+      if (mounted.current) setSummary(next);
+    } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : "Could not save account proxies."); }
+    finally { pending.current = false; if (mounted.current) setAction(null); }
+  }
+
   const active = botSyncActive(job);
   const selectedMissing = Boolean(categoryId && !categories.some(category => category.id === categoryId));
   const visibleJob = job && (active || (job.categoryId || "") === categoryId) ? job : null;
@@ -130,6 +143,7 @@ export function BotSyncDialog({ clientId, name, onClose, onChanged, preview = fa
         <div><dt>Accounts</dt><dd>{summary.totalAccounts.toLocaleString("en-US")}</dd></div><div><dt>Up to date</dt><dd>{summary.upToDate.toLocaleString("en-US")}</dd></div><div><dt>To sync</dt><dd>{summary.pending.toLocaleString("en-US")}</dd></div><div><dt>Unavailable</dt><dd>{summary.unavailable.toLocaleString("en-US")}</dd></div>
       </dl> : null}
       {summary?.unavailable ? <p className="settings-field-note">{summary.unavailable} accounts need a saved account token or renewable OAuth permission.</p> : null}
+      {summary?.missingProxyCount ? <BotSyncProxyWarning key={`${clientId}:${categoryId}:${summary.missingProxyIds?.join(",")}`} count={summary.missingProxyCount} accountIds={summary.missingProxyIds || []} disabled={busy} saving={action === "proxies"} locked={active && job?.status !== "paused"} onSave={proxies => void saveProxies(proxies)} /> : null}
       {visibleJob ? <BotSyncProgress key={visibleJob.id} job={visibleJob} categoryName={scopeName(visibleJob)} /> : null}
       {job?.legacy ? <p className="settings-field-note">An earlier category authorization is still active. Resume or stop it here before starting another sync.</p> : null}
       <p className="settings-field-note">{active ? "Close this window to keep syncing in the background. Stop ends the job after the current account." : "Sync runs on the server. Progress is saved across page refreshes and appears in a notification."}</p>
@@ -140,10 +154,10 @@ export function BotSyncDialog({ clientId, name, onClose, onChanged, preview = fa
     <footer className="settings-card-footer">
       <Button ref={confirmingStop ? cancelStop : undefined} type="button" size="sm" variant="secondary" disabled={busy} onClick={() => confirmingStop ? setConfirmingStop(false) : onClose()}>{confirmingStop || !job ? "Cancel" : "Close"}</Button>
       <div>
-        {!loading && job?.status === "paused" && !confirmingStop ? <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void act("resume")}>{action === "resume" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}Resume</Button> : null}
+        {!loading && job?.status === "paused" && !confirmingStop ? <Button type="button" size="sm" variant="secondary" disabled={busy || Boolean(summary?.missingProxyCount)} onClick={() => void act("resume")}>{action === "resume" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}Resume</Button> : null}
         {!loading && active ? <Button type="button" size="sm" variant={confirmingStop ? "destructive" : "dangerGhost"} disabled={busy || job?.stopping} onClick={() => confirmingStop ? void act("cancel") : setConfirmingStop(true)}>{action === "cancel" || job?.stopping ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5" />}{job?.stopping ? "Stopping…" : confirmingStop ? "Stop sync" : "Stop"}</Button> : <>
-          {!loading && visibleJob?.failed ? <Button type="button" size="sm" variant="secondary" disabled={busy || loading || !summary} onClick={() => void act("retry")}>{action === "retry" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : null}Retry failed ({visibleJob.failed})</Button> : null}
-          <Button type="button" size="sm" variant="secondary" disabled={busy || loading || !summary || selectedMissing || summary.pending === 0} onClick={() => void act("start")}>{action === "start" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}Sync</Button>
+          {!loading && visibleJob?.failed ? <Button type="button" size="sm" variant="secondary" disabled={busy || loading || !summary || Boolean(summary?.missingProxyCount)} onClick={() => void act("retry")}>{action === "retry" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : null}Retry failed ({visibleJob.failed})</Button> : null}
+          <Button type="button" size="sm" variant="secondary" disabled={busy || loading || !summary || selectedMissing || summary.pending === 0 || Boolean(summary.missingProxyCount)} onClick={() => void act("start")}>{action === "start" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}Sync</Button>
         </>}
       </div>
     </footer>

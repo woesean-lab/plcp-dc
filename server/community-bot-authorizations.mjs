@@ -76,7 +76,7 @@ export function createBotAuthorizations({ pool, getConfig, loadBot, token, encry
       let status = "queued";
       try {
         const config = { ...(await loadBot(claimed.client_id)), poolBotId: claimed.client_id, guildId: progress.guildId,
-          redirectUri: progress.redirectUri, configured: true };
+          redirectUri: progress.redirectUri, configured: true, requireAccountAuthProxy: true };
         const members = await pool.query("SELECT discord_user_id, encrypted_account_token FROM community_oauth_joins WHERE guild_id=$1 AND discord_user_id=$2", [progress.guildId,userId]);
         if (!members.rows[0]?.encrypted_account_token) throw fail("Account token is no longer available.");
         await token(config, members.rows[0]);

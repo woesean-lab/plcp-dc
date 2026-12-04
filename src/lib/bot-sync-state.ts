@@ -21,6 +21,7 @@ export function mergeBotSyncJob(current: BotSyncJob | null, next: BotSyncJob | n
 export const BOT_SYNC_ERROR_TYPES = ["verification", "credentials", "connection", "rate_limit", "other"] as const;
 export type BotSyncErrorType = typeof BOT_SYNC_ERROR_TYPES[number];
 export function describeBotSyncError(message: string): { type: BotSyncErrorType; title: string; detail: string } {
+  if (/no proxy|saved OAuth proxy is invalid/i.test(message)) return { type: "connection", title: "Proxy required", detail: "Add this account's proxy in the sync window, then retry. You do not need to re-add the account." };
   if (/verify your account|verification required|40002/i.test(message)) return { type: "verification", title: "Verification required", detail: "Discord requires account verification before this authorization can continue." };
   if (/code 4004|token.*(?:invalid|rejected)|rejected.*token|HTTP 401/i.test(message)) return { type: "credentials", title: "Authentication failed", detail: "Discord rejected the saved account credentials." };
   if (/timed? out|socket|proxy|gateway.*(?:closed|rejected)|ECONN/i.test(message)) return { type: "connection", title: "Connection failed", detail: "The account connection did not complete. Review the technical details before retrying." };

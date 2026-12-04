@@ -81,7 +81,7 @@ export function createOrderBotService({ pool, request, encrypt, decrypt, authori
       }
       let oauth;
       if (stored?.refreshToken) {
-        try { oauth = await refresh(config, stored.refreshToken); }
+        try { oauth = await refresh(config, stored.refreshToken, member); }
         catch (error) {
           if (!allowAuthorize || !error.oauthRefreshInvalid) throw error;
           oauth = await authorize(config, member);

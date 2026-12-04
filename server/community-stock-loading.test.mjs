@@ -109,6 +109,7 @@ test("fresh bot authorization loads only saved proxy/account settings, preservin
   const config = { clientId: "pool-app", guildId: "stock", redirectUri: "https://example.com/callback" };
   const linked = { id: "onliner-member", botToken: "account-token", proxyUrl: "http://account-proxy:8080" };
   const scope = {
+    loadCommunityAccountAuthProxy: async () => "",
     decryptCredential: () => "account-token",
     getDiscordOnlinerConfig: async options => {
       assert.equal(options.hydrateMedia, false);

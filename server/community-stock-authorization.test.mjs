@@ -259,7 +259,7 @@ function accountRoute({connect=true,proxyAvailable=true,authFailure=false,custom
     requestDiscordThroughProxy(){assert.fail("test helper supplies its mock proxy transport");},
     runWithHumanizerGatewaySession(){assert.fail("test helper supplies its mock Gateway");},
     getConnectedCommunityAuthorizationGatewayUser(){},exchangeCommunityOAuthAuthorizationCode(){},
-    crypto:{randomUUID:()=>"new-profile"},normalizeDiscordOnlinerConfig:normalizeConfig,encryptCredential:()=>"encrypted",
+    crypto:{randomUUID:()=>"new-profile"},normalizeDiscordOnlinerConfig:normalizeConfig,encryptCredential:value=>Buffer.from(value).toString("base64"),
     discordOnlinerSettingKey:"onliner",saveEncryptedSetting:async(key,value)=>stored.push(JSON.parse(value)),
     discordOnlinerRuntimes:new Map(linked?[["existing",{accountId:"existing"}]]:[]),
     stopDiscordOnlinerRuntime:runtime=>stops.push(runtime.accountId),
@@ -318,13 +318,21 @@ test("shared single/bulk endpoint saves nothing when a proxy or ready Gateway is
   }
 });
 
-test("paired auth proxy works without a central pool and is saved only for persistent Onliner connections",async()=>{
+test("paired auth proxy is retained with offline stock without adding an Onliner profile or pool entry",async()=>{
   for(const connect of [true,false]) {
     const state=accountRoute({connect,proxyAvailable:false,customProxy:true});
     const res=response();
     await state.handler(state.request,res,error=>{throw error;});
     assert.equal(res.statusCode,201);
     assert.equal(state.writes.length,1);
+    const encryptedProxy = state.writes[0].args[12];
+    if (connect) assert.equal(encryptedProxy, null, "Onliner accounts use their current assignment");
+    else {
+      assert.equal(Buffer.from(encryptedProxy, "base64").toString(), proxy);
+      assert.notEqual(encryptedProxy, proxy);
+      assert.match(state.writes[0].sql, /encrypted_auth_proxy = EXCLUDED.encrypted_auth_proxy/);
+      assert.doesNotMatch(JSON.stringify(res.body), /encrypted_auth_proxy|assigned-proxy/);
+    }
     assert.equal(state.stored.length,connect?1:0);
     if(connect) {
       const saved=state.stored[0];

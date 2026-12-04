@@ -16,6 +16,7 @@ function fixture({ identityUser = user, identityApp = app, scopes = ["identify",
   const settings = { configured: true, clientId: app, poolBotId: app, guildId: "stock", redirectUri: "https://example.com/callback" };
   const scope = {
     Error, console,
+    loadCommunityAccountAuthProxy: async () => "",
     decryptCredential: value => value === "encrypted-account" ? "account-token" : value,
     encryptCredential: value => value,
     getDiscordOnlinerConfig: async options => { assert.equal(options.hydrateMedia, false); return { accounts: [{ id: "profile", botToken: "account-token", proxyUrl: proxy }] }; },

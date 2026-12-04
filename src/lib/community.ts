@@ -18,7 +18,8 @@ export function controlBotAuthorizationJob(clientId: string, action: "resume" | 
 }
 
 export type BotSyncCategory = { id: string; name: string };
-export type BotSyncSummary = { categoryId?: string | null; categoryName?: string | null; totalAccounts: number; pending: number; upToDate: number; unavailable: number };
+export type BotSyncSummary = { categoryId?: string | null; categoryName?: string | null; totalAccounts: number; pending: number; upToDate: number; unavailable: number; missingProxyCount?: number; missingProxyIds?: string[] };
+export type BotSyncAccountProxy = { userId: string; proxyUrl: string };
 export type BotSyncRoute = { userId: string; mode: "authorization" | "refresh" | "reused" | "unavailable" | "unknown"; transport: "proxy" | "server" | "none"; endpoint: string | null; source: "linked" | "pool" | "server" | "none"; status: "running" | "succeeded" | "failed" | "paused"; updatedAt: string };
 export type BotSyncJob = { id: string; clientId: string; legacy?: boolean; stopping?: boolean; estimatedRemainingSeconds?: number | null; categoryId?: string | null; categoryName?: string | null; status: "queued" | "running" | "paused" | "cancelled" | "completed"; total: number; processed: number; succeeded: number; failed: number; details?: string; route?: BotSyncRoute; routes?: BotSyncRoute[]; errors: Array<{ userId: string; message: string }> };
 export type BotSyncNotification = BotSyncJob & { botName: string; updatedAt: string };
@@ -36,6 +37,9 @@ export function getBotSyncJob(clientId: string, signal?: AbortSignal) {
 }
 export function startBotSync(clientId: string, retryFailed = false, categoryId = "") {
   return fetch(`/api/community/bots/${encodeURIComponent(clientId)}/sync`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ retryFailed, categoryId }) }).then(parseResponse<BotSyncJob>);
+}
+export function saveBotSyncProxies(clientId: string, proxies: BotSyncAccountProxy[], categoryId = "") {
+  return fetch(`/api/community/bots/${encodeURIComponent(clientId)}/sync/proxies`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ categoryId, proxies }) }).then(parseResponse<BotSyncSummary>);
 }
 export function controlBotSync(clientId: string, action: "resume" | "cancel") {
   return fetch(`/api/community/bots/${encodeURIComponent(clientId)}/sync/${action}`, { method: "POST", credentials: "same-origin" }).then(parseResponse<BotSyncJob>);

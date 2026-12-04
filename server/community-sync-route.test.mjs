@@ -29,7 +29,7 @@ test("fresh bot authorization publishes its actual selected proxy before network
   for (const linked of [false, true]) {
     const events = [];
     const assigned = "http://u:p@assigned:8080", pooled = "http://u:p@pool:8080";
-    const context = { decryptCredential: () => "account-token", normalizeDiscordOnlinerProxyUrl: value => value,
+    const context = { loadCommunityAccountAuthProxy: async () => "", decryptCredential: () => "account-token", normalizeDiscordOnlinerProxyUrl: value => value,
       getDiscordOnlinerConfig: async () => ({ accounts: linked ? [{ botToken: "account-token", proxyUrl: assigned }] : [] }),
       selectDiscordOnlinerProxy: () => pooled,
       authorizeCommunityStockAccount: async args => { events.push("network"); assert.equal(args.proxyUrl, linked ? assigned : pooled); assert.equal(args.gatewayBeforeAuth, false); return { discordUserId: "123", oauth: {}, oauthIdentity: {} }; },
