@@ -8,6 +8,7 @@ export type BoostDuration = 1 | 3;
 export type BoostStockPool = "regular" | "rotating";
 export type BoostProvider = "dcord" | "salta7";
 export type CommunityJoinMethod = "create_invite" | "experimental_join" | "directly";
+export type CommunityDirectProvider = "pulcip" | "salta7";
 
 export type CommunityMemberResult = {
   index: number;
@@ -144,6 +145,7 @@ export interface CreateOrderPayload {
   durationMonths?: number;
   speedProfile?: "safe" | "balanced" | "balanced2" | "fast" | "custom";
   joinMethod?: CommunityJoinMethod;
+  directJoinProvider?: CommunityDirectProvider;
   isEldoradoSale?: boolean;
   reactionLimit?: number;
   humanizerPackageId?: string;
@@ -176,6 +178,7 @@ export interface CreateOrderResponse {
   reactionCapacity?: number;
   durationMonths?: number | null;
   joinMethod?: CommunityJoinMethod;
+  directJoinProvider?: CommunityDirectProvider;
   createdAt?: string;
   expiredAt?: string | null;
 }
@@ -289,6 +292,7 @@ export interface OrderStatusResponse {
   restartCooldownSeconds?: number;
   speedProfile?: "safe" | "balanced" | "balanced2" | "fast" | "custom";
   joinMethod?: CommunityJoinMethod;
+  directJoinProvider?: CommunityDirectProvider;
   activeDelay?: number | null;
   nextMemberAt?: string | null;
   autoLeaveJob?: CommunityAutoLeaveJob | null;
@@ -328,6 +332,7 @@ export interface TrackedOrder {
   delay?: number;
   speedProfile?: "safe" | "balanced" | "balanced2" | "fast" | "custom";
   joinMethod?: CommunityJoinMethod;
+  directJoinProvider?: CommunityDirectProvider;
   activeDelay?: number | null;
   nextMemberAt?: string | null;
   statusDelay?: number;

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createSalta7Client } from "./salta7.mjs";
+import { communityDirectProvider } from "../shared/community-direct-providers.mjs";
 
 const runtime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
 const user = "234567890123456789", guild = "345678901234567890";
@@ -145,13 +146,19 @@ test("replacement defers an uncertain Directly join without releasing or invalid
   assert.equal(saved.communityResults[0].authorizationStatus, undefined);
 });
 
-test("Directly wrapper uses Salta without reading Onliner proxies or calling Dcord", async () => {
-  let input;
-  const run = vm.runInNewContext(`(${code("joinCommunityDirectly")})`, {
-    extractDiscordInviteCode: () => "code", communityDirectJoin: async value => { input = value; return { alreadyMember: false }; }
-  });
-  await run({ guildId: guild }, "discord.gg/code", { encrypted_account_token: "encrypted" }, "order");
-  assert.equal(input.orderId, "order"); assert.equal(input.guildId, guild); assert.equal(input.invite, "code");
+test("Directly dispatcher keeps the saved provider for both new and legacy orders without falling back", async () => {
+  for (const provider of [undefined, "salta7", "pulcip"]) {
+    const calls = [];
+    const run = vm.runInNewContext(`(${code("joinCommunityDirectly")})`, {
+      pool: { query: async () => ({ rows: [{ payload: { directJoinProvider: provider } }] }) }, communityDirectProvider,
+      extractDiscordInviteCode: () => "code",
+      communityDirectJoin: async value => { calls.push(["salta7", value]); return { alreadyMember: false }; },
+      communityPulcipJoin: async value => { calls.push(["pulcip", value]); return { alreadyMember: false }; }
+    });
+    const result = await run({ guildId: guild }, "discord.gg/code", { encrypted_account_token: "encrypted" }, "order");
+    assert.equal(calls.length, 1); assert.equal(calls[0][0], provider || "salta7"); assert.equal(result.provider, provider || "salta7");
+    assert.equal(calls[0][1].orderId, "order"); assert.equal(calls[0][1].guildId, guild); assert.equal(calls[0][1].invite, "code");
+  }
 });
 
 test("real delivery skips a confirmed account failure but retains every reservation when a Salta task is uncertain", async () => {

@@ -52,6 +52,14 @@ function fixture({ screening = "closed", validationError } = {}) {
 }
 
 const members = { ...payload, kind: 'members', amount: 1500, settings: { service: 'COMMUNITY-OFFLINE', categoryId: 'offline' } };
+test('Members integration forwards the selected Directly provider without silently changing it', async () => {
+  for (const directJoinProvider of ['pulcip', 'salta7']) {
+    const f = fixture();
+    await f.call('POST', '/orders', { ...members, settings: { ...members.settings, joinMethod: 'directly', directJoinProvider } });
+    assert.equal(f.creationRequest.body.directJoinProvider, directJoinProvider);
+    assert.equal(f.creationRequest.body.joinMethod, 'directly');
+  }
+});
 test('1500 requested with 1000 available reports a definite shortage and resumes only the same claim', async () => {
   const f = fixture(); f.stock({ message: 'Only 1000 OAuth Offline members are currently available.' });
   const first = (await f.call('POST', '/orders', members)).body;

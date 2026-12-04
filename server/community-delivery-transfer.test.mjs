@@ -25,6 +25,14 @@ const original = (overrides = {}) => ({
 });
 const destination = { serverInfo: { guildId: '987654321098765432', guildName: 'New server' }, inviteValue: 'https://discord.gg/new', config: { clientId: 'bot', botToken: 'test-secret', orderBotId: 'source' } };
 
+test('remaining Directly delivery retains its selected provider', () => {
+  for (const directJoinProvider of ['pulcip', 'salta7']) {
+    const plan = planCommunityDeliveryTransfer(original({ joinMethod: 'directly', directJoinProvider }), destination, 'next', now, ['INVITES PAUSED']);
+    assert.equal(plan.order.directJoinProvider, directJoinProvider);
+    assert.equal(plan.order.joinMethod, 'directly');
+  }
+});
+
 test('transfer audit snapshots both ends and only accepts the configured request channel', () => {
   for (const requestedVia of ['monitor', 'admin', undefined, 'untrusted']) {
     const source = original();

@@ -1,4 +1,5 @@
 import { extractSalta7AccountToken } from "./salta7.mjs";
+import { communityDirectProvider } from "../shared/community-direct-providers.mjs";
 
 // Submission intent is committed before contacting Salta. A crash or lost reply
 // must not turn an accepted, paid task into a second POST on delivery resume.
@@ -30,7 +31,7 @@ export function createCommunityDirectJoin({ pool, client, decrypt }) {
     if (!orderId || !guildId) throw deferred("Directly requires a saved order and server.");
     const current = await context(orderId, member);
     if (current.order?.provider !== "community" || current.order?.serverId !== guildId
-      || current.order?.joinMethod !== "directly" || current.order?.status !== "PROCESS"
+      || current.order?.joinMethod !== "directly" || communityDirectProvider(current.order) !== "salta7" || current.order?.status !== "PROCESS"
       || !["queued", "joining", "replacing"].includes(current.result?.state)) {
       throw deferred("Delivery is no longer active for this member.");
     }
@@ -69,7 +70,7 @@ export function createCommunityDirectJoin({ pool, client, decrypt }) {
         },
         shouldCancel: async () => {
           const latest = await context(orderId, member);
-          return latest.order?.status !== "PROCESS" || latest.order?.serverId !== guildId || latest.order?.joinMethod !== "directly"
+          return latest.order?.status !== "PROCESS" || latest.order?.serverId !== guildId || latest.order?.joinMethod !== "directly" || communityDirectProvider(latest.order) !== "salta7"
             || !["queued", "joining", "replacing"].includes(latest.result?.state)
             || attemptOf(latest.result) !== attempt;
         }

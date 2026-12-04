@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { parseCommunityDirectProvider } from "../shared/community-direct-providers.mjs";
 
 const source=fs.readFileSync(new URL("./index.mjs",import.meta.url),"utf8");
 const ast=ts.createSourceFile("index.mjs",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
@@ -38,7 +39,7 @@ function fixture(){
     pool:queryable,getCommunityOAuthConfig:async()=>({configured:true,guildId:stockGuild}),
     isCommunityServiceType:()=>true,normalizeCommunityStockType:value=>value,
     normalizeCommunityJoinMethod:()=> "create_invite",parseCommunityCategoryJoinMethods:value=>value,
-    communityJoinMethodUsesAccountToken:()=>false,
+    communityJoinMethodUsesAccountToken:()=>false, parseCommunityDirectProvider,
     communityBotPool:{grantUserIds:async()=>[],availableCount:async(_config,rows)=>rows.length},
     botOrderSettings:{read:async()=>({defaultUseForNewOrders:false})},
     requireSession(){},app:{get(_path,_auth,handler){scope.handler=handler;}}

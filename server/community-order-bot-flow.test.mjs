@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { parseCommunityDirectProvider } from "../shared/community-direct-providers.mjs";
 
 const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -23,7 +24,7 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
   };
   const client = { query, release() { calls.push({ sql: "RELEASE" }); } };
   const scope = {
-    console, Date, pool: { query, connect: async () => client },
+    console, Date, parseCommunityDirectProvider, pool: { query, connect: async () => client },
     getCommunityOAuthConfig: async () => ({ configured: true, guildId: stockId, clientId: "shared" }),
     loadCommunityBotSafe: async () => ({ name: "Armut" }),
     botOrderSettings: { read: async () => ({ defaultUseForNewOrders }) },
@@ -185,12 +186,23 @@ test("new bot-based orders always use automatic load assignment even with the ol
   assert.equal(res.body.botApplicationId, clientId); assert.equal(res.body.botName, "Pool bot"); assert.equal(res.body.automaticBot, true);
 });
 
-test("Directly never acquires a bot or creates a bot reservation", async () => {
-  const { calls, req, run, res } = fixture(); delete req.body.newBot; req.body.joinMethod = "directly";
-  await run();
-  assert.ok(!calls.some(call => call.sql === "ACQUIRE_POOL" || call.sql === "RELEASE_POOL" || call.sql === "SAVE_BOT"));
-  assert.equal(calls.filter(call => call.sql === "SALTA_KEY").length, 1);
-  assert.equal(res.statusCode, 200);
+test("Directly pins the selected provider, requires a Salta key only for Salta and never reserves a bot", async () => {
+  for (const provider of [undefined, "pulcip", "salta7"]) {
+    const { calls, req, run, res } = fixture(); delete req.body.newBot; req.body.joinMethod = "directly";
+    req.body.directJoinProvider = provider;
+    await run();
+    assert.ok(!calls.some(call => call.sql === "ACQUIRE_POOL" || call.sql === "RELEASE_POOL" || call.sql === "SAVE_BOT"));
+    assert.equal(calls.filter(call => call.sql === "SALTA_KEY").length, provider === "salta7" ? 1 : 0);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.directJoinProvider, provider || "pulcip");
+    assert.equal(calls.find(call => call.sql === "PROCESS").order.directJoinProvider, provider || "pulcip");
+  }
+});
+
+test("unknown Directly provider is rejected before any stock or bot allocation", async () => {
+  const f = fixture(); delete f.req.body.newBot;
+  f.req.body.joinMethod = "directly"; f.req.body.directJoinProvider = "other";
+  await f.run(); assert.equal(f.res.statusCode, 400); assert.equal(f.calls.length, 0);
 });
 
 test("waiting automatic orders keep their selected bot without starting delivery", async () => {

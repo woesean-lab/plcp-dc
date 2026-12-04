@@ -352,10 +352,10 @@ export interface AvailabilityResponse {
   breakdown?: CommunityAvailabilityBreakdown;
 }
 
-export async function checkAvailableAmount(service: string, id: string, duration = 1, categoryId?: string, joinMethod?: "create_invite" | "experimental_join" | "directly", resolvedGuildId?: string, boostStockPool = "regular", rotatingDurationDays?: number): Promise<AvailabilityResponse> {
+export async function checkAvailableAmount(service: string, id: string, duration = 1, categoryId?: string, joinMethod?: "create_invite" | "experimental_join" | "directly", resolvedGuildId?: string, boostStockPool = "regular", rotatingDurationDays?: number, directJoinProvider?: "pulcip" | "salta7"): Promise<AvailabilityResponse> {
   if (isCommunityService(service)) {
     return requestJson<AvailabilityResponse>(
-      `/api/community/availability?invite=${encodeURIComponent(id)}&service=${encodeURIComponent(service)}${categoryId ? `&categoryId=${encodeURIComponent(categoryId)}` : ""}${joinMethod ? `&joinMethod=${encodeURIComponent(joinMethod)}` : ""}${resolvedGuildId ? `&guildId=${encodeURIComponent(resolvedGuildId)}` : ""}`
+      `/api/community/availability?invite=${encodeURIComponent(id)}&service=${encodeURIComponent(service)}${categoryId ? `&categoryId=${encodeURIComponent(categoryId)}` : ""}${joinMethod ? `&joinMethod=${encodeURIComponent(joinMethod)}` : ""}${resolvedGuildId ? `&guildId=${encodeURIComponent(resolvedGuildId)}` : ""}${joinMethod === "directly" && directJoinProvider ? `&directJoinProvider=${encodeURIComponent(directJoinProvider)}` : ""}`
     );
   }
   if (isBoostService(service)) {

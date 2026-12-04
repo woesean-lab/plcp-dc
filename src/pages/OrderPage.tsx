@@ -463,7 +463,7 @@ export default function OrderPage() {
         ? "directly"
         : "create_invite"
     : null;
-  const joinMethodLabel = joinMethod === "experimental_join" ? "Experimental Join" : joinMethod === "directly" ? "Directly" : "Create Invite";
+  const joinMethodLabel = joinMethod === "experimental_join" ? "Experimental Join" : joinMethod === "directly" ? `Directly · ${result?.directJoinProvider === "pulcip" ? "Pulcip" : "Salta7"}` : "Create Invite";
   const JoinMethodIcon = joinMethod === "experimental_join" ? Sparkles : joinMethod === "directly" ? Zap : Bot;
   const serverMemberCount = getNumberField(result, [
     "serverMemberCount",

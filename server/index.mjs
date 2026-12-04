@@ -15,6 +15,8 @@ import { registerEldoradoIntegrationSettings } from "./eldorado-integration-sett
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client, extractSalta7AccountToken, extractLegacySalta7AccountToken } from "./salta7.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
+import { createCommunityPulcipJoin, COMMUNITY_PULCIP_JOIN_STORAGE_SQL } from "./community-pulcip-join.mjs";
+import { parseCommunityDirectProvider, communityDirectProvider } from "../shared/community-direct-providers.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { createPublicBoostHumanizer, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
@@ -5625,6 +5627,8 @@ async function loadSalta7ApiKey() {
 
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
 const communityDirectJoin = createCommunityDirectJoin({ pool, client: salta7Client, decrypt: decryptCredential });
+const communityPulcipJoin = createCommunityPulcipJoin({ pool, loadAccount: loadCommunityPulcipAccount,
+  withGatewaySession: runWithHumanizerGatewaySession, send: sendHumanizerDiscordRequest, failureDetails: discordFailureDetails });
 const salta7Humanizer = createSalta7Humanizer({
   client: salta7Client, jobs: humanizerJobs, enabledFields: normalizeHumanizerEnabledFields,
   // Recognize both email:password and email;password exports before optional 2FA.
@@ -7266,6 +7270,17 @@ async function submitCommunityJoinRequest(config, inviteValue, member) {
   return { ...application, alreadyMember: false };
 }
 
+async function loadCommunityPulcipAccount(member) {
+  const token = member?.encrypted_account_token ? extractSalta7AccountToken(decryptCredential(member.encrypted_account_token)) : "";
+  if (!token) throw Object.assign(new Error("This stock account has no valid saved user token for Pulcip."), { accountTokenInvalid: true });
+  const onliner = await getDiscordOnlinerConfig();
+  const account = onliner.accounts.find(item => String(item.discordUserId ?? "") === String(member.discord_user_id))
+    ?? onliner.accounts.find(item => item.botToken === token);
+  const proxyUrl = normalizeDiscordOnlinerProxyUrl(account?.proxyUrl);
+  if (!proxyUrl) throw new Error("Pulcip requires this account to have an assigned Onliner proxy.");
+  return { id: String(member.discord_user_id), token, proxyUrl, onlinerAccountId: account?.id ?? null };
+}
+
 async function joinCommunityDirectly(config, inviteValue, member, orderId) {
   const inviteCode = extractDiscordInviteCode(inviteValue);
   if (!inviteCode) {
@@ -7279,7 +7294,11 @@ async function joinCommunityDirectly(config, inviteValue, member, orderId) {
     throw error;
   }
 
-  return communityDirectJoin({ orderId, guildId: config.guildId, invite: inviteCode, member });
+  const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [orderId]);
+  const provider = communityDirectProvider(tracked.rows[0]?.payload);
+  const input = { orderId, guildId: config.guildId, invite: inviteCode, member };
+  const result = await (provider === "pulcip" ? communityPulcipJoin(input) : communityDirectJoin(input));
+  return { ...result, provider };
 }
 
 function getDiscordRequestFailureDetails(label, result) {
@@ -7910,7 +7929,7 @@ async function runCommunityOrder(order, members, config) {
           state = "joined";
           details = directJoin.pendingScreening
             ? "Member joined directly and is pending Discord's server-rules screening."
-            : "Member joined through the Salta7 Join API.";
+            : directJoin.provider === "pulcip" ? "Member joined through Pulcip's Onliner Gateway." : "Member joined through the Salta7 Join API.";
           added += 1;
         }
       } else if (joinMethod === "experimental_join") {
@@ -8120,7 +8139,7 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
         state = "joined";
         details = directJoin.pendingScreening
           ? "Replacement member joined directly and is pending Discord's server-rules screening."
-          : "Replacement member joined through the Salta7 Join API.";
+          : directJoin.provider === "pulcip" ? "Replacement member joined through Pulcip's Onliner Gateway." : "Replacement member joined through the Salta7 Join API.";
       }
     } else if (normalizedJoinMethod === "experimental_join") {
       if (config.orderBotId) await loadCommunityAccessToken(member, config);
@@ -9254,6 +9273,7 @@ async function initializeDatabase() {
   await pool.query(BOT_AUTHORIZATION_STORAGE_SQL);
   await pool.query(BOT_SYNC_STORAGE_SQL);
   await pool.query(COMMUNITY_DIRECT_JOIN_STORAGE_SQL);
+  await pool.query(COMMUNITY_PULCIP_JOIN_STORAGE_SQL);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS community_order_worker_leases (
       order_id TEXT PRIMARY KEY,
@@ -12184,7 +12204,9 @@ app.get("/api/community/availability", requireSession, async (req, res, next) =>
     if (!enabledJoinMethods.includes(joinMethod)) {
       return res.status(409).json({ message: "This join method is disabled for the selected category." });
     }
-    if (joinMethod === "directly") await loadSalta7ApiKey();
+    const directJoinProvider = parseCommunityDirectProvider(req.query?.directJoinProvider);
+    if (joinMethod === "directly" && !directJoinProvider) return res.status(400).json({ message: "Choose Pulcip or Salta7 for Directly delivery." });
+    if (joinMethod === "directly" && directJoinProvider === "salta7") await loadSalta7ApiKey();
     const inviteValue = String(req.query?.invite ?? "").trim();
     if (!isDiscordGuildId(inviteValue) && !extractDiscordInviteCode(inviteValue)) {
       return res.status(400).json({ message: "A valid Discord server ID or invite is required." });
@@ -12250,7 +12272,9 @@ async function createCommunityOrder(req, res, next) {
     const delay = Number.parseInt(req.body?.delay, 10);
     const speedProfile = normalizeCommunitySpeedProfile(req.body?.speedProfile);
     const joinMethod = normalizeCommunityJoinMethod(req.body?.joinMethod, "create_invite");
-    if (joinMethod === "directly") await loadSalta7ApiKey();
+    const directJoinProvider = parseCommunityDirectProvider(req.body?.directJoinProvider);
+    if (joinMethod === "directly" && !directJoinProvider) return res.status(400).json({ message: "Choose Pulcip or Salta7 for Directly delivery." });
+    if (joinMethod === "directly" && directJoinProvider === "salta7") await loadSalta7ApiKey();
     const service = String(req.body?.service ?? "");
     if (!isCommunityServiceType(service) || !Number.isInteger(amount) || amount <= 0 || !Number.isInteger(delay) || delay < 1 || delay > 1200) {
       return res.status(400).json({ message: "A valid Members 2 mode, member amount and delay are required." });
@@ -12412,6 +12436,7 @@ async function createCommunityOrder(req, res, next) {
       delay,
       speedProfile,
       joinMethod,
+      ...(joinMethod === "directly" ? { directJoinProvider } : {}),
       isEldoradoSale: req.body?.isEldoradoSale !== false,
       createdAt: createdAt.toISOString(),
       expiredAt: categoryAllocations.every((allocation) => allocation.isPeriodic)
@@ -12468,6 +12493,7 @@ async function createCommunityOrder(req, res, next) {
       reactionCapacity: order.reactionCapacity,
       durationMonths: order.durationMonths,
       joinMethod: order.joinMethod,
+      directJoinProvider: order.directJoinProvider,
       createdAt: order.createdAt,
       expiredAt: order.expiredAt
     });

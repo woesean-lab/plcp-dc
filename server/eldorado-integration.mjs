@@ -103,7 +103,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       // submit another paid order; the deterministic uniqid reconciles saves.
       const body = kind === "members" ? {
         id: invite, amount, service: settings.service, categoryId: categoryAllocations?.[0]?.categoryId || settings.categoryId, categoryAllocations,
-        delay: settings.delay, speedProfile: settings.speedProfile, joinMethod: settings.joinMethod,
+        delay: settings.delay, speedProfile: settings.speedProfile, joinMethod: settings.joinMethod, directJoinProvider: settings.directJoinProvider,
         durationMonths: settings.durationMonths, reactionLimit: settings.reactionLimit, isEldoradoSale: true,
         autoReplace: settings.autoReplace,
       } : {
