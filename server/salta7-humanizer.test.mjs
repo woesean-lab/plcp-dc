@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { createSalta7Client, extractSalta7AccountToken } from "./salta7.mjs";
+import { createSalta7Client, extractSalta7AccountToken, extractLegacySalta7AccountToken } from "./salta7.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 
 function api(options = {}) {
@@ -42,6 +42,40 @@ test("semicolon credential exports select the Discord token rather than their op
     assert.deepEqual(JSON.parse(service.calls[0].body).tokens, ["actual-token"]);
     assert.doesNotMatch(JSON.stringify(service.calls), /private-password|PRIVATE2FA|recovered\|/);
   }
+});
+
+test("documented Humanizer request carries the actual token even when a password contains extra colons", async () => {
+  const actualToken = `${Buffer.from("123456789012345678").toString("base64url")}.Ab12_-.${"x".repeat(36)}`;
+  const lines = [
+    `private@example.test;first-password:second-password:${actualToken}:PRIVATE2FASECRET`,
+    `recovered|private@example.test;first:second:third:${actualToken}:PRIVATE2FASECRET`,
+    `private@example.test:first:second:${actualToken}:PRIVATE2FASECRET`,
+    `private@example.test;first:second:${actualToken}`,
+    actualToken
+  ];
+  for (const line of lines) {
+    assert.equal(extractSalta7AccountToken(line), actualToken);
+    const requests = [];
+    const service = api({ fetch: async (url, init) => {
+      if (url.pathname === "/task/create") {
+        const body = JSON.parse(init.body); requests.push(body);
+        // Match the provider's rejection when the password/2FA field is sent.
+        if (body.tokens[0] !== actualToken) return Response.json({ detail: "No valid tokens found. Paste your tokens, one per line." }, { status: 400 });
+        return Response.json({ job_id: "format-job" });
+      }
+      if (url.pathname === "/task/status") return Response.json({ job_id: "format-job", status: "completed", total: 1 });
+      return Response.json({ job_id: "format-job", items: [{ line: actualToken, status: "humanized", humanize: { name: true } }] });
+    } });
+    const result = await service.client.humanize(extractSalta7AccountToken(line), { name: "Example" });
+    assert.equal(result.state, "success");
+    assert.deepEqual(requests, [{ tool: "humanize", tokens: [actualToken], humanize: { name: "Example" } }]);
+    assert.doesNotMatch(JSON.stringify(service.calls), /first-password|second-password|PRIVATE2FASECRET|private@example/);
+  }
+  const otherToken = `${Buffer.from("987654321098765432").toString("base64url")}.Cd34_-.${"y".repeat(36)}`;
+  const ambiguous = api();
+  const rejected = await ambiguous.client.humanize(`${actualToken}:${otherToken}`, { name: "Example" });
+  assert.equal(rejected.state, "failed");
+  assert.equal(ambiguous.calls.length, 0);
 });
 
 test("Humanizer partial/missing confirmations and locked/invalid accounts are reported honestly", async () => {
@@ -108,7 +142,7 @@ test("production Humanizer wiring strips the optional fourth 2FA field before ex
   const wiring = ast.statements.find(node => ts.isVariableStatement(node)
     && node.declarationList.declarations.some(declaration => declaration.name.getText(ast) === "salta7Humanizer")).getText(ast);
   const transport = api({ changed: { name: true } });
-  const scope = { createSalta7Humanizer, extractSalta7AccountToken, salta7Client: transport.client, humanizerJobs: new Map(),
+  const scope = { createSalta7Humanizer, extractSalta7AccountToken, extractLegacySalta7AccountToken, salta7Client: transport.client, humanizerJobs: new Map(),
     normalizeHumanizerEnabledFields: value => value,
     getHumanizerJobSnapshot: job => structuredClone(job), forEachWithConcurrency: workers };
   vm.runInNewContext([...functions, wiring, "this.service = salta7Humanizer;"].join("\n"), scope);
@@ -160,6 +194,27 @@ test("Retry failed repairs legacy parser rejections without replaying accepted o
     await assert.rejects(fixed.prepareRetry(savedPackage, [line], unsafe), error => error.statusCode === 409);
   }
   await assert.rejects(fixed.prepareRetry(savedPackage, [line.replace("TWOFACTORSECRET", "changed-secret")], previous), error => error.statusCode === 409);
+});
+
+test("Retry failed also repairs the previous semicolon parser's password-field fingerprint", async () => {
+  const actualToken = `${Buffer.from("123456789012345678").toString("base64url")}.Ab12_-.${"z".repeat(36)}`;
+  const line = `private@example.test;password-start:password-tail:${actualToken}:PRIVATE2FASECRET`;
+  const savedPackage = { payload: { enabledFields: ["bio"], bios: ["Hello"] } };
+  const options = { jobs: new Map(), enabledFields: value => value, loadAvatar: async () => null, snapshot: value => structuredClone(value), concurrency: workers };
+  const old = createSalta7Humanizer({ ...options, extractToken: extractLegacySalta7AccountToken, client: {
+    humanize: async token => {
+      assert.equal(token, "password-tail");
+      return { state: "failed", changed: [], taskPending: false, error: "Salta7 rejected this task. (HTTP 400) No valid tokens found." };
+    }
+  } });
+  const previous = await old.run("order", [line], savedPackage, "old-format");
+  const fixed = createSalta7Humanizer({ ...options, extractToken: extractSalta7AccountToken, legacyExtractTokens: value => [extractLegacySalta7AccountToken(value)], client: {
+    humanize: async token => { assert.equal(token, actualToken); return { state: "success", changed: ["bio"], taskPending: false }; }
+  } });
+  const prepared = await fixed.prepareRetry(savedPackage, [line], previous);
+  assert.equal((await fixed.run("order", [line], savedPackage, "new-format", null, null, prepared)).succeeded, 1);
+  const accepted = structuredClone(previous); accepted.results[0].providerTaskId = "accepted-job";
+  await assert.rejects(fixed.prepareRetry(savedPackage, [line], accepted), error => error.statusCode === 409);
 });
 
 test("saved package values, avatars and HypeSquad map to Salta7; skipped Username is explicitly reported", async () => {

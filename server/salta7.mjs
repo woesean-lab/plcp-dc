@@ -1,5 +1,16 @@
 export function extractSalta7AccountToken(value) {
   const line = String(value ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "");
+  // Passwords can contain colons, so a fixed field index is not reliable.
+  // Select the complete Discord token before considering legacy line formats.
+  const candidates = line.split(":").map(part => part.trim()).filter(part =>
+    /^(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,})$/.test(part));
+  if (candidates.length === 1) return candidates[0];
+  if (candidates.length > 1) return "";
+  return extractLegacySalta7AccountToken(line);
+}
+
+export function extractLegacySalta7AccountToken(value) {
+  const line = String(value ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "");
   const parts = line.split(":");
   // Exported accounts may use email;password:token[:2FA], while stock also
   // accepts email:password:token[:2FA]. The final field can be a 2FA secret.
@@ -117,6 +128,7 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
     const humanizeFields = Object.fromEntries(allowed.filter(key => fields?.[key] !== undefined).map(key => [key, fields[key]]));
     if (!Object.keys(humanizeFields).length) throw Object.assign(new Error("Choose at least one supported Salta7 Humanizer field."), { statusCode: 400 });
     const accountToken = checkIdentity(token);
+    if (!accountToken) return { state: "failed", changed: [], error: "A single Discord token could not be identified in this account line.", taskPending: false };
     let jobId = String(options.existingTaskId ?? "").trim();
     const pending = message => ({ state: "pending", changed: [], error: message, taskPending: true, transportUncertain: !jobId, ...(jobId ? { providerTaskId: jobId } : {}) });
     try {
