@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
-import { CheckCircle2, ChevronUp, LoaderCircle, Pause, Square } from "lucide-react";
+import { CheckCircle2, ChevronUp, LoaderCircle, Pause } from "lucide-react";
 import toast from "react-hot-toast";
 import { Button } from "./ui/button";
 import { formatBotSyncEta } from "../lib/bot-sync-state";
@@ -63,8 +63,9 @@ export function showBotSyncToast(job: BotSyncJob & { botName: string }, stale = 
   const label = job.stopping ? "Stopping sync" : job.status === "completed" ? "Sync completed" : job.status === "cancelled" ? "Sync stopped" : job.status === "paused" ? "Sync paused" : "Syncing accounts";
   const content = `${job.botName} · ${label}${active(job) ? "" : ` · ${job.succeeded.toLocaleString("en-US")} synced · ${job.failed.toLocaleString("en-US")} failed`}${stale ? " · Reconnecting" : ""}${preview ? " · Preview" : ""}`;
   if (job.stopping || job.status === "queued" || job.status === "running") toast.loading(content, options);
+  else if (job.status === "cancelled") toast.error(content, options);
   else if (job.status === "completed") (job.failed ? toast.error : toast.success)(content, options);
-  else toast(content, { ...options, icon: job.status === "paused" ? <Pause className="h-4 w-4 text-[var(--app-accent-bright)]" /> : <Square className="h-4 w-4 text-[var(--app-muted)]" /> });
+  else toast(content, { ...options, icon: <Pause className="h-4 w-4 text-[var(--app-accent-bright)]" /> });
 }
 
 export type BotSyncCenterItem = { job: BotSyncNotification; stale?: boolean };

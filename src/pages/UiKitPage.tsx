@@ -41,7 +41,7 @@ import { MemberActivityAvatar } from "../components/MemberActivityAvatar";
 import SettingsWorkspace from "../components/SettingsWorkspace";
 import BotPoolSettings, { PREVIEW_POOL_BOTS } from "../components/BotPoolSettings";
 import { BotServersSkeleton } from "../components/BotServersDialog";
-import { BotSyncCenter, type BotSyncCenterItem } from "../components/BotSyncNotifications";
+import { BotSyncCenter, showBotSyncToast, type BotSyncCenterItem } from "../components/BotSyncNotifications";
 import { OAuthBotTargetField } from "../components/OAuthBotTargetField";
 import { StockWorkspace } from "../components/StockWorkspace";
 import { MembersStockBadges, MembersStockBulkActions, MembersStockHeader, MembersStockListSkeleton, MembersStockMetadata, MembersStockCategory, MembersStockImportDialog, MembersStockRow, MembersStockSecret, MembersStockSummary } from "../components/MembersStockWorkspace";
@@ -510,7 +510,7 @@ function BotSyncCenterExample() {
     { job: { id: "preview-karpuz", clientId: "1544546102458720276", botName: "Karpuz", categoryName: "OAuth Online", status: state === "completed" ? "completed" : state === "paused" ? "paused" : "running", total: 2490, processed: state === "completed" ? 2490 : 1035, succeeded: state === "completed" ? 2416 : 961, failed: 74, estimatedRemainingSeconds: 6360, errors: [], updatedAt: "2026-11-26T09:00:00Z" }, stale: state === "stale" },
     { job: { id: "preview-seftali", clientId: "1544546102458720277", botName: "Şeftali", categoryName: "OAuth Online", status: state === "completed" ? "completed" : "running", total: 2177, processed: state === "completed" ? 2177 : 1601, succeeded: state === "completed" ? 2056 : 1480, failed: 121, estimatedRemainingSeconds: 8700, errors: [], updatedAt: "2026-11-26T09:00:00Z" }, stale: state === "stale" }
   ];
-  return <div className="ui-ref-stack"><FilterDropdown label="Sync notification preview" value={state} onChange={setState} options={[{ value: "running", label: "Two active syncs" }, { value: "paused", label: "Paused and running" }, { value: "stale", label: "Reconnecting" }, { value: "completed", label: "Completed results" }]} /><div className="ui-ref-row"><BotSyncCenter items={items} preview /><Button type="button" variant="secondary" size="sm" onClick={() => setClicks(value => value + 1)}>Page action · {clicks}</Button></div><p className="ui-ref-hint">Hover the sync icon to view progress. Move away to collapse; keyboard and touch controls also work.</p></div>;
+  return <div className="ui-ref-stack"><FilterDropdown label="Sync notification preview" value={state} onChange={setState} options={[{ value: "running", label: "Two active syncs" }, { value: "paused", label: "Paused and running" }, { value: "stale", label: "Reconnecting" }, { value: "completed", label: "Completed results" }]} /><div className="ui-ref-row"><BotSyncCenter items={items} preview /><Button type="button" variant="secondary" size="sm" onClick={() => showBotSyncToast({ ...items[0].job, id: "preview-stopped-toast", botName: "Şeftali", status: "cancelled", stopping: false, succeeded: 0, failed: 1 }, false, true)}>Preview stopped toast</Button><Button type="button" variant="secondary" size="sm" onClick={() => setClicks(value => value + 1)}>Page action · {clicks}</Button></div><p className="ui-ref-hint">Hover the sync icon to view progress. Move away to collapse; keyboard and touch controls also work.</p></div>;
 }
 
 function StockNavigationExample() {
