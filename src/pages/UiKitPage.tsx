@@ -225,18 +225,20 @@ function BoostHumanizerRetryExample() {
 
 function MonitorHumanizerExample() {
   const [phase, setPhase] = useState("ready");
+  const [sampleResult, setSampleResult] = useState("success");
+  const [runId, setRunId] = useState(0);
   useEffect(() => {
-    if (phase !== "running") return;
-    const timer = window.setTimeout(() => setPhase("completed"), 1500);
+    if (phase !== "starting" && phase !== "running") return;
+    const timer = window.setTimeout(() => setPhase(phase === "starting" ? sampleResult === "rejected" ? "rejected" : "running" : "completed"), phase === "starting" ? 800 : 3000);
     return () => window.clearTimeout(timer);
-  }, [phase]);
+  }, [phase, sampleResult]);
   const [target, setTarget] = useState<number | null>(null);
   const running = phase === "running";
   const state: PublicHumanizerState = { available: true, canStart: !running, running, reason: running ? "Your profile update is still being confirmed." : null,
-    job: phase === "ready" ? null : { id: "sample-profile-update", tokenIndex: target, status: running ? "running" : "completed", total: target === null ? 3 : 1, completed: running ? 0 : target === null ? 3 : 1,
-      succeeded: running ? 0 : target === null ? 2 : 0, partial: 0, failed: running ? 0 : 1, canRetry: !running, skippedUsername: false } };
-  return <div className="ui-ref-stack"><div className="ui-ref-row"><Button size="xs" variant="secondary" disabled={!running} onClick={() => setPhase("completed")}>Complete profile update</Button><Button size="xs" variant="ghost" onClick={() => setPhase("ready")}>Reset profile studio</Button></div>
-    <MonitorHumanizerTokens state={state} tokens={[0, 1, 2].map(index => ({ index, token: "***", provider: "***", joinStatus: "joined", boostStatus: "boosted", slots: 2, humanizerState: phase === "ready" || (target !== null && target !== index) ? null : running ? "running" : index === (target ?? 2) ? "failed" : "success" }))} packages={[{ id: "community", name: "Community", fields: ["avatar", "displayName", "bio", "hypesquad"], counts: { avatar: 12, displayName: 20, bio: 8, hypesquad: 1 } }, { id: "minimal", name: "Minimal", fields: ["displayName", "bio"], counts: { displayName: 10, bio: 6 } }, { id: "social", name: "Social", fields: ["avatar", "bio", "pronouns"], counts: { avatar: 8, bio: 12, pronouns: 3 } }]} onApply={input => { if ("mode" in input) setTarget(input.mode === "custom" ? input.tokenIndex : null); setPhase("running"); }} onLoadPackages={() => {}} />
+    job: ["ready", "starting", "rejected"].includes(phase) ? null : { id: `sample-profile-update-${runId}`, tokenIndex: target, status: running ? "running" : "completed", total: target === null ? 3 : 1, completed: running ? 0 : target === null ? 3 : 1,
+      succeeded: running ? 0 : sampleResult === "success" ? target === null ? 3 : 1 : target === null ? 2 : 0, partial: 0, failed: running || sampleResult === "success" ? 0 : 1, canRetry: !running && sampleResult === "mixed", skippedUsername: false } };
+  return <div className="ui-ref-stack"><div className="ui-ref-row"><FilterDropdown label="Profile result" value={sampleResult} onChange={setSampleResult} options={[{ value: "success", label: "All updated" }, { value: "mixed", label: "Some failed" }, { value: "rejected", label: "Submission rejected" }]} /><Button size="xs" variant="secondary" disabled={!running} onClick={() => setPhase("completed")}>Complete profile update</Button><Button size="xs" variant="ghost" onClick={() => setPhase("ready")}>Reset profile studio</Button></div>
+    <MonitorHumanizerTokens state={state} pending={phase === "starting"} error={phase === "rejected" ? "The update could not be submitted. Your profile fields are still available." : ""} tokens={[0, 1, 2].map(index => ({ index, token: "***", provider: "***", joinStatus: "joined", boostStatus: "boosted", slots: 2, humanizerState: ["ready", "starting", "rejected"].includes(phase) || (target !== null && target !== index) ? null : running ? "running" : index === (target ?? 2) ? "failed" : "success" }))} packages={[{ id: "community", name: "Community", fields: ["avatar", "displayName", "bio", "hypesquad"], counts: { avatar: 12, displayName: 20, bio: 8, hypesquad: 1 } }, { id: "minimal", name: "Minimal", fields: ["displayName", "bio"], counts: { displayName: 10, bio: 6 } }, { id: "social", name: "Social", fields: ["avatar", "bio", "pronouns"], counts: { avatar: 8, bio: 12, pronouns: 3 } }]} onApply={input => { if ("mode" in input) setTarget(input.mode === "custom" ? input.tokenIndex : null); setRunId(value => value + 1); setPhase("starting"); }} onLoadPackages={() => {}} />
   </div>;
 }
 

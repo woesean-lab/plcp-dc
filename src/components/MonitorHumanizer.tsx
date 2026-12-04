@@ -21,8 +21,19 @@ const houses = [{ value: "none", label: "Keep current house" }, { value: "random
 const countNames: Record<string, string> = { displayName: "names", bio: "bios", pronouns: "pronouns", avatar: "images", hypesquad: "HypeSquad option" };
 const packageFieldLabel = (item: PublicHumanizerPackage, field: string) => item.counts?.[field] === undefined ? fieldNames[field] ?? field : `${item.counts[field]} ${countNames[field] ?? field}`;
 
-export function MonitorHumanizerPanel({ state, packages, tokenIndex, loading = false, pending = false, error = "", catalogError = "", onReload, onApply, onClose }: {
+function ProfileUpdateProgress({ job, running }: { job: NonNullable<PublicHumanizerState["job"]>; running: boolean }) {
+  const progress = job.total ? Math.min(100, Math.round(job.completed / job.total * 100)) : 0;
+  return <div className="monitor-humanizer-progress" role="status" aria-live="polite">
+    <div className="monitor-humanizer-progress-heading"><strong>{running ? "Updating profiles" : "Profile update finished"}</strong><span>{job.completed}/{job.total} profiles</span></div>
+    <div className="monitor-live-progress-track" role="progressbar" aria-label="Profile update progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${progress}%` }} /></div>
+    <div className="monitor-humanizer-result-counts"><span><i className="is-success" />{job.succeeded} updated</span>{job.partial ? <span><i className="is-partial" />{job.partial} partial</span> : null}{job.failed ? <span><i className="is-failed" />{job.failed} failed</span> : null}</div>
+    {job.skippedUsername ? <p className="monitor-humanizer-hint">Username changes in the package were skipped. Other supported fields were applied.</p> : null}
+  </div>;
+}
+
+export function MonitorHumanizerPanel({ state, packages, tokenIndex, loading = false, pending = false, processing = pending || state.running, error = "", catalogError = "", onReload, onApply, onClose }: {
   state: PublicHumanizerState; packages: PublicHumanizerPackage[]; loading?: boolean; pending?: boolean; error?: string; catalogError?: string;
+  processing?: boolean;
   tokenIndex?: number;
   onReload: () => void; onApply: (input: PublicHumanizerInput) => void;
   onClose: () => void;
@@ -36,8 +47,17 @@ export function MonitorHumanizerPanel({ state, packages, tokenIndex, loading = f
   const [readingAvatar, setReadingAvatar] = useState(false);
   const customValid = Boolean(draft.displayName.trim() || draft.bio.trim() || draft.pronouns.trim() || draft.hypesquad !== "none" || draft.avatar);
   const job = (state.job?.tokenIndex ?? undefined) === tokenIndex ? state.job : null;
-  const progress = job?.total ? Math.min(100, Math.round(job.completed / job.total * 100)) : 0;
   const update = (field: keyof CustomHumanizerProfile, value: string) => setDraft(current => ({ ...current, [field]: value }));
+  if (processing) {
+    const activeJob = pending && !state.running ? null : state.job;
+    return <BotSettingsDialog title={pending ? "Starting profile update" : "Updating profiles"} busy={pending} onClose={onClose}>
+      <div className="settings-card-body monitor-humanizer">
+        <p className="settings-field-note">{pending ? "Submitting your profile update…" : "Your profiles are being updated. You can close this window; the update will continue."}</p>
+        {activeJob ? <ProfileUpdateProgress job={activeJob} running={state.running} /> : <div className="monitor-humanizer-progress" role="status"><div className="monitor-humanizer-progress-heading"><strong className="inline-flex items-center gap-2"><LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />Starting profile update…</strong></div></div>}
+      </div>
+      <footer className="settings-card-footer"><div><Button type="button" variant="secondary" size="sm" autoFocus disabled={pending} onClick={onClose}>Close</Button></div></footer>
+    </BotSettingsDialog>;
+  }
   return <BotSettingsDialog title={tokenIndex === undefined ? "Humanize all" : `Custom humanize · Token ${String(tokenIndex + 1).padStart(2, "0")}`} busy={pending} onClose={onClose}>
     <div className="settings-card-body monitor-humanizer">
     <p className="settings-field-note monitor-humanizer-intro">{mode === "package" ? "Apply one ready-made look to every profile in your order." : mode === "custom-all" ? "Create one custom profile for every token in your order." : "Make this profile your own. Your other profiles stay as they are."}</p>
@@ -72,12 +92,6 @@ export function MonitorHumanizerPanel({ state, packages, tokenIndex, loading = f
       </div>
     </aside> : null}
     </div>
-    {job ? <div className="monitor-humanizer-progress" role="status" aria-live="polite">
-      <div className="monitor-humanizer-progress-heading"><strong>{busy ? "Bringing your profiles to life" : "Your latest update"}</strong><span>{job.completed}/{job.total} profiles</span></div>
-      <div className="monitor-live-progress-track" role="progressbar" aria-label="Profile update progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${progress}%` }} /></div>
-      <div className="monitor-humanizer-result-counts"><span><i className="is-success" />{job.succeeded} updated</span>{job.partial ? <span><i className="is-partial" />{job.partial} partial</span> : null}{job.failed ? <span><i className="is-failed" />{job.failed} failed</span> : null}</div>
-      {job.skippedUsername ? <p className="monitor-humanizer-hint">Username changes in the package were skipped. Other supported fields were applied.</p> : null}
-    </div> : null}
     {error || (mode === "package" && catalogError) ? <div className="monitor-humanizer-error" role="alert"><p>{error || catalogError}</p>{mode === "package" && catalogError ? <Button type="button" variant="link" size="xs" disabled={busy || loading} onClick={onReload}>Reload packages</Button> : null}</div> : null}
     <p className="settings-field-note">{state.reason ?? (mode === "custom" ? `Changes apply only to token ${tokenIndex! + 1}.` : mode === "custom-all" ? "These profile fields and avatar apply to every token in this order." : "Choose a look. We’ll take care of the rest.")}</p>
     </div>
@@ -96,18 +110,41 @@ export function MonitorHumanizerTokens({ state, tokens, packages, loading = fals
   error?: string; catalogError?: string; onLoadPackages: () => void; onApply: (input: PublicHumanizerInput) => void;
 }) {
   const [modalTarget, setModalTarget] = useState<"all" | number | null>(null);
+  const activeUpdate = useRef<{ previousId: string | null; id: string | null } | null>(null);
   const id = useId();
   const busy = pending || state.running;
+  function submit(input: PublicHumanizerInput) {
+    if (busy || activeUpdate.current) return;
+    activeUpdate.current = { previousId: state.job?.id ?? null, id: null };
+    if (modalTarget === null) setModalTarget("mode" in input && input.mode === "custom" ? input.tokenIndex : state.job?.tokenIndex ?? "all");
+    onApply(input);
+  }
+  useEffect(() => {
+    if (error && !pending && !state.running) { activeUpdate.current = null; return; }
+    const job = state.job;
+    if (!job) return;
+    if (!activeUpdate.current && modalTarget !== null && state.running) activeUpdate.current = { previousId: job.id, id: job.id };
+    const active = activeUpdate.current;
+    if (!active) return;
+    if (!active.id && (state.running || job.id !== active.previousId)) active.id = job.id;
+    if (active.id !== job.id || pending || state.running || !["completed", "failed", "cancelled", "stopped"].includes(job.status)) return;
+    activeUpdate.current = null;
+    setModalTarget(null);
+    const counts = [`${job.succeeded} updated`, ...(job.partial ? [`${job.partial} partial`] : []), ...(job.failed ? [`${job.failed} failed`] : [])].join(" · ");
+    const failed = job.failed > 0 || job.partial > 0 || job.status !== "completed";
+    (failed ? toast.error : toast.success)(`Profile update ${failed ? "finished with issues" : "complete"} · ${counts}`, { id: `profile-update:${job.id}` });
+  }, [state.job, state.running, pending, error, modalTarget]);
+  const processing = busy || Boolean(!error && state.job && activeUpdate.current && (activeUpdate.current.id === state.job.id || activeUpdate.current.previousId !== state.job.id));
   return <section className="monitor-token-panel monitor-humanizer-tokens" aria-labelledby={`${id}-heading`}>
     <header className="monitor-token-heading">
       <div><p className="app-kicker">Token results</p><h2 id={`${id}-heading`}>Per-token boost log</h2></div>
       <div className="public-secure-mark max-w-full flex-wrap gap-2">
-        {state.job?.canRetry ? <Button type="button" variant="secondary" size="xs" disabled={busy} onClick={() => onApply({ retryFailed: true, jobId: state.job!.id })}><RotateCcw className="h-3.5 w-3.5" />Retry failed ({state.job.failed})</Button> : null}
+        {state.job?.canRetry ? <Button type="button" variant="secondary" size="xs" disabled={busy} onClick={() => submit({ retryFailed: true, jobId: state.job!.id })}><RotateCcw className="h-3.5 w-3.5" />Retry failed ({state.job.failed})</Button> : null}
         {state.available ? <Button className="member-log-action-button" type="button" variant="secondary" size="xs" aria-haspopup="dialog" aria-expanded={modalTarget === "all"} disabled={pending} onClick={() => { setModalTarget(current => current === "all" ? null : "all"); onLoadPackages(); }}><Sparkles className="h-3.5 w-3.5" aria-hidden="true" />Humanize all</Button> : null}
         <span className="inline-flex items-center gap-1 whitespace-nowrap"><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />{tokens.filter(row => row.boostStatus === "boosted").length}/{tokens.length} completed</span>
       </div>
     </header>
-    {modalTarget !== null ? <MonitorHumanizerPanel key={modalTarget} tokenIndex={typeof modalTarget === "number" ? modalTarget : undefined} state={state} packages={packages} loading={loading} pending={pending} error={error} catalogError={catalogError} onReload={onLoadPackages} onApply={onApply} onClose={() => setModalTarget(null)} /> : null}
+    {modalTarget !== null ? <MonitorHumanizerPanel key={modalTarget} tokenIndex={typeof modalTarget === "number" ? modalTarget : undefined} state={state} packages={packages} loading={loading} pending={pending} processing={processing} error={error} catalogError={catalogError} onReload={onLoadPackages} onApply={submit} onClose={() => setModalTarget(null)} /> : null}
     {modalTarget === null && error ? <p className="monitor-humanizer-error" role="alert">{error}</p> : null}
     <div className="public-token-results-list">
       {tokens.length ? <PaginatedList items={tokens} label="Token result pages">{pageItems => <>{pageItems.map(row => {
@@ -160,9 +197,9 @@ export function MonitorHumanizer({ uniqid, state, tokens, onUpdate }: { uniqid: 
     try {
       const order = await startPublicHumanizer(uniqid, input);
       if (!mounted.current) return;
-      onUpdate(order); toast.success("Your profile update has started.");
+      onUpdate(order);
     } catch (err) { if (mounted.current) setError(err instanceof Error ? err.message : "Your profile update could not start."); }
     finally { inFlight.current = false; if (mounted.current) setPending(false); }
   }
-  return <MonitorHumanizerTokens state={state} tokens={tokens} packages={packages} loading={loading} pending={pending} error={error} catalogError={catalogError} onLoadPackages={() => void loadPackages()} onApply={input => void apply(input)} />;
+  return <MonitorHumanizerTokens key={uniqid} state={state} tokens={tokens} packages={packages} loading={loading} pending={pending} error={error} catalogError={catalogError} onLoadPackages={() => void loadPackages()} onApply={input => void apply(input)} />;
 }
