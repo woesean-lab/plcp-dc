@@ -5474,21 +5474,37 @@ function getDcordOrderProxiesSettingKey(uniqid) {
   return `dcord_order_proxies_${hashToken(String(uniqid ?? "").trim())}`;
 }
 
-async function loadDcordOrderTokens(uniqid) {
+async function loadDcordOrderTokens(uniqid, cleanupAttempt = 0) {
   if (!uniqid) return [];
-  const raw = await loadEncryptedSetting(getDcordOrderTokensSettingKey(uniqid));
-  if (!raw) return [];
-
+  const settingKey = getDcordOrderTokensSettingKey(uniqid);
+  const stored = await pool.query("SELECT encrypted_value FROM app_settings WHERE setting_key = $1 LIMIT 1", [settingKey]);
+  const encrypted = stored.rows[0]?.encrypted_value;
+  if (!encrypted) return [];
+  const raw = decryptCredential(encrypted);
+  let tokens;
   try {
-    const tokens = JSON.parse(raw);
-    return Array.isArray(tokens) ? tokens.map((token) => String(token ?? "").trim()) : [];
+    const value = JSON.parse(raw);
+    tokens = Array.isArray(value) ? value.map(token => String(token ?? "").trim()) : [];
   } catch {
     return [];
   }
+  const cleaned = tokens.map(token => token.replace(/^(?:recovered\|\s*)+/i, ""));
+  if (cleaned.some((token, index) => token !== tokens[index])) {
+    // Preserve slot order and never overwrite a concurrent retry/replacement.
+    const saved = await pool.query(
+      "UPDATE app_settings SET encrypted_value = $2, updated_at = NOW() WHERE setting_key = $1 AND encrypted_value = $3 RETURNING setting_key",
+      [settingKey, encryptCredential(JSON.stringify(cleaned)), encrypted]
+    );
+    if (!saved.rows.length) {
+      if (cleanupAttempt >= 2) throw new Error("The assigned boost accounts changed. Refresh the order and try again.");
+      return loadDcordOrderTokens(uniqid, cleanupAttempt + 1);
+    }
+  }
+  return cleaned;
 }
 
 async function saveDcordOrderTokens(uniqid, tokens) {
-  const normalized = Array.isArray(tokens) ? tokens.map((token) => String(token ?? "").trim()) : [];
+  const normalized = Array.isArray(tokens) ? tokens.map((token) => String(token ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "")) : [];
   await saveEncryptedSetting(getDcordOrderTokensSettingKey(uniqid), JSON.stringify(normalized));
   return normalized;
 }
@@ -5688,7 +5704,7 @@ const rocketService = createRocketService({
 
 function normalizeBoostTokenList(value) {
   const items = Array.isArray(value) ? value : String(value ?? "").split(/\r?\n/);
-  return Array.from(new Set(items.map((item) => String(item ?? "").trim()).filter(Boolean)));
+  return Array.from(new Set(items.map((item) => String(item ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "")).filter(Boolean)));
 }
 
 function removeBoostTokenTwoFactor(value) {
@@ -5722,7 +5738,7 @@ function normalizeUsedBoostTokenHistory(value) {
   return items
     .map((item) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return null;
-      const token = String(item.token ?? "").trim();
+      const token = String(item.token ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "");
       const duration = Number.parseInt(item.duration, 10);
       const usedAt = String(item.usedAt ?? "").trim();
       if (!token || ![1, 3].includes(duration) || !usedAt) return null;
