@@ -2497,7 +2497,7 @@
     transition: background .15s ease, color .15s ease, box-shadow .15s ease;
   }
 
-  .community-order-month-options button:hover {
+  .community-order-month-options button:hover:not(:disabled) {
     background: rgba(255, 255, 255, .04);
     color: var(--app-text-secondary);
   }
@@ -2511,6 +2511,11 @@
   .community-order-month-options button:focus-visible {
     outline: 2px solid var(--app-accent-bright);
     outline-offset: 2px;
+  }
+
+  .community-order-month-options button:disabled {
+    cursor: not-allowed;
+    opacity: .55;
   }
 
   .boost-order-field {
@@ -6903,30 +6908,22 @@
   opacity: .55;
 }
 
-/* Join threads reuses the existing preset card appearance with five columns. */
+/* Join threads shares the compact Month segmented selector. */
 .join-thread-options {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   width: 100%;
-  max-width: 380px;
-  margin-top: 0;
+  max-width: 240px;
 }
 
 .join-thread-options button {
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  text-align: center;
-}
-
-.join-thread-options button strong {
-  margin: 0;
-  color: inherit;
-  font-size: 14px;
+  display: grid;
+  place-items: center;
 }
 
 .join-thread-control {
-  flex: 1 1 240px;
+  flex: 1 1 200px;
   min-width: 0;
-  max-width: 380px;
+  max-width: 240px;
 }
 
 .join-thread-control > [role="alert"] { margin: 8px 0 0; }

@@ -9,11 +9,11 @@ export function JoinThreadOptions({ value, disabled = false, pending = null, onC
   onChange: (threads: number) => void;
 }) {
   const selected = pending ?? directJoinConcurrency(value);
-  return <div className="monitor-speed-profile-options join-thread-options" role="group" aria-label="Join threads" aria-busy={pending !== null}>
+  return <div className="community-order-month-options join-thread-options" role="group" aria-label="Join threads" aria-busy={pending !== null}>
     {Array.from({ length: DIRECT_JOIN_MAX_WORKERS }, (_, index) => index + 1).map(threads => <button key={threads} type="button"
       className={selected === threads ? "is-selected" : ""} aria-pressed={selected === threads} aria-label={`${threads} join ${threads === 1 ? "thread" : "threads"}`}
       disabled={disabled || pending !== null} onClick={() => onChange(threads)}>
-      {pending === threads ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <strong>{threads}</strong>}
+      {pending === threads ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : threads}
     </button>)}
   </div>;
 }
