@@ -1490,12 +1490,12 @@ export default function OrderPage() {
             ) : null}
 
             {!terminal && !isInvitesPaused && !isDcordProvider ? (
-              <section className={`lookup-delay-control ${isCommunityProvider ? "has-speed-profiles" : ""}`}>
+              <section className={`lookup-delay-control ${joinMethod === "directly" ? "lookup-thread-control" : isCommunityProvider ? "has-speed-profiles" : ""}`}>
                 <div className="lookup-delay-heading">
                   <p className={labelClass}>{joinMethod === "directly" ? "Join threads" : "Join delay"}</p>
-                  <strong>{joinMethod === "directly" ? directJoinConcurrency(result.directJoinConcurrency) : speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : formatDelay(result.delay)}</strong>
+                  {joinMethod !== "directly" ? <strong>{speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : formatDelay(result.delay)}</strong> : null}
                 </div>
-                {joinMethod === "directly" ? <>
+                {joinMethod === "directly" ? <div className="join-thread-toolbar">
                   <DirectJoinConcurrencyControl key={result.uniqid} value={result.directJoinConcurrency} onSave={async threads => {
                     const updated = await updateDirectJoinConcurrency(result.uniqid, threads);
                     setResult(current => current?.uniqid === updated.uniqid ? mergeOrderStatus(current, updated) : current); toast.success("Join threads updated.");
@@ -1503,7 +1503,7 @@ export default function OrderPage() {
                   <div className="lookup-delay-actions"><Button type="button" variant="secondary" size="sm" disabled={togglingDeliveryPause} onClick={() => void handleToggleDeliveryPause()}>
                     {isDeliveryPaused ? <Play className="h-4 w-4" aria-hidden="true" /> : <Pause className="h-4 w-4" aria-hidden="true" />}{togglingDeliveryPause ? "Updating..." : isDeliveryPaused ? "Resume" : "Pause"}
                   </Button></div>
-                </> : <>
+                </div> : <>
                 {isCommunityProvider ? (
                   <CommunitySpeedProfileOptions className="lookup-speed-profile-options" value={speedProfile} added={addedAmount} disabled={updatingDelay}
                     onChange={(profile, delay) => void handleUpdateDelay(delay, profile)} />

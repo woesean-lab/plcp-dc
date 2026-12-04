@@ -1,35 +1,42 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Input } from "./ui/input";
-import { Button } from "./ui/button";
+import { useRef, useState } from "react";
+import { LoaderCircle } from "lucide-react";
 import { DIRECT_JOIN_MAX_WORKERS, directJoinConcurrency, parseDirectJoinConcurrency } from "../../shared/community-direct-concurrency.mjs";
+
+export function JoinThreadOptions({ value, disabled = false, pending = null, onChange }: {
+  value?: number;
+  disabled?: boolean;
+  pending?: number | null;
+  onChange: (threads: number) => void;
+}) {
+  const selected = pending ?? directJoinConcurrency(value);
+  return <div className="monitor-speed-profile-options join-thread-options" role="group" aria-label="Join threads" aria-busy={pending !== null}>
+    {Array.from({ length: DIRECT_JOIN_MAX_WORKERS }, (_, index) => index + 1).map(threads => <button key={threads} type="button"
+      className={selected === threads ? "is-selected" : ""} aria-pressed={selected === threads} aria-label={`${threads} join ${threads === 1 ? "thread" : "threads"}`}
+      disabled={disabled || pending !== null} onClick={() => onChange(threads)}>
+      {pending === threads ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <strong>{threads}</strong>}
+    </button>)}
+  </div>;
+}
 
 export function DirectJoinConcurrencyControl({ value, disabled = false, onSave }: {
   value?: number;
   disabled?: boolean;
   onSave: (workers: number) => Promise<void>;
 }) {
-  const id = useId();
   const saved = directJoinConcurrency(value);
-  const [draft, setDraft] = useState(String(saved));
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<number | null>(null);
   const [error, setError] = useState("");
-  const dirty = useRef(false), busy = useRef(false);
-  useEffect(() => { if (!dirty.current) setDraft(String(saved)); }, [saved]);
-  async function apply() {
-    if (busy.current || disabled) return;
-    const workers = draft.trim() ? parseDirectJoinConcurrency(Number(draft)) : null;
-    if (workers === null) { setError("Choose from 1 to 5 join threads."); return; }
-    busy.current = true; setPending(true); setError("");
-    try { await onSave(workers); dirty.current = false; }
+  const busy = useRef(false);
+  async function apply(threads: number) {
+    if (busy.current || disabled || threads === saved || parseDirectJoinConcurrency(threads) === null) return;
+    busy.current = true; setPending(threads); setError("");
+    try { await onSave(threads); }
     catch (failure) { setError(failure instanceof Error ? failure.message : "Join threads could not be updated."); }
-    finally { busy.current = false; setPending(false); }
+    finally { busy.current = false; setPending(null); }
   }
-  return <div className="settings-field">
-    <label className="field-label" htmlFor={id}>Threads · {saved} parallel jobs</label>
-    <div className="lookup-delay-actions"><Input id={id} type="number" min={1} max={DIRECT_JOIN_MAX_WORKERS} step={1} value={draft}
-      disabled={disabled || pending} aria-describedby={`${id}-hint`} aria-invalid={Boolean(error)} onChange={event => { dirty.current = true; setDraft(event.target.value); setError(""); }} />
-      <Button type="button" variant="secondary" size="sm" disabled={disabled || pending} onClick={() => void apply()}>{pending ? "Updating..." : "Apply threads"}</Button></div>
-    <small id={`${id}-hint`} className="app-copy">Up to 5 members at once. The next job starts when a thread becomes available.</small>
-    {error ? <p role="alert" className="app-copy">{error}</p> : null}
+  return <div className="join-thread-control">
+    <JoinThreadOptions value={saved} pending={pending} disabled={disabled} onChange={threads => void apply(threads)} />
+    <span className="sr-only" role="status">{pending === null ? "" : `Saving ${pending} join threads`}</span>
+    {error ? <p role="alert" className="service-selector-copy text-[var(--app-danger)]">{error}</p> : null}
   </div>;
 }

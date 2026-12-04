@@ -21,7 +21,7 @@ import { BoostServiceField, type BoostServiceChoice } from "../components/BoostS
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { RotatingDurationField } from "../components/RotatingDurationField";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
-import { DirectJoinConcurrencyControl } from "../components/DirectJoinConcurrencyControl";
+import { DirectJoinConcurrencyControl, JoinThreadOptions } from "../components/DirectJoinConcurrencyControl";
 import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
 import { OrderReactionAccessCard } from "../components/OrderReactionAccessCard";
 import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/MemberDeliveryRow";
@@ -282,13 +282,31 @@ function MonitorControlsExample() {
     <div className={`monitor-order-controls ${paired ? "is-paired" : "is-delay-only"}`}>
       <div className="monitor-control-panel">
         <div className="monitor-panel-heading"><span className="monitor-panel-icon" aria-hidden="true"><Timer className="h-4 w-4" /></span><div><p className="app-kicker">Delivery control</p><h2>{directly ? "Join threads" : "Join delay"}</h2></div></div>
-        {directly ? <DirectJoinConcurrencyControl value={threads} onSave={async value => { await new Promise(resolve => setTimeout(resolve, 500)); setThreads(value); toast.success("Sample join threads updated"); }} /> : <>
+        {directly ? <div className="join-thread-toolbar"><DirectJoinConcurrencyControl value={threads} onSave={async value => { await new Promise(resolve => setTimeout(resolve, 500)); setThreads(value); toast.success("Sample join threads updated"); }} /><Button type="button" variant="secondary" onClick={() => toast.success("Sample delivery paused")}><Pause className="h-4 w-4" />Pause</Button></div> : <>
         <CommunitySpeedProfileOptions value={profile} added={25} onChange={(value, seconds) => { setProfile(value); setDelay(String(seconds)); }} />
         <div className="monitor-delay-controls"><Input type="number" min={1} max={1200} aria-label="Sample delay in seconds" value={delay} onChange={(event) => setDelay(event.target.value)} /><Button type="button" variant="secondary" onClick={() => toast.success("Sample delay previewed")}><Timer className="h-4 w-4" />Apply custom</Button></div>
         </>}
       </div>
       {paired ? <ReactionExample /> : null}
     </div>
+  </div>;
+}
+
+function JoinThreadsExample() {
+  const [threads, setThreads] = useState(3);
+  const [state, setState] = useState("ready");
+  const disabled = state === "disabled";
+  async function save(value: number) {
+    await new Promise(resolve => setTimeout(resolve, 700));
+    if (state === "error") throw new Error("Join threads could not be saved. Try again.");
+    setThreads(value);
+  }
+  const pause = <Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={() => toast.success("Sample delivery paused")}><Pause className="h-4 w-4" />Pause</Button>;
+  return <div className="ui-ref-stack">
+    <FilterDropdown label="Join threads preview state" value={state} onChange={setState} options={[{ value: "ready", label: "Ready" }, { value: "disabled", label: "Disabled" }, { value: "error", label: "Save error" }]} />
+    <div className="community-speed-profile-field"><div className="community-speed-profile-copy"><span className="boost-order-label">Join threads</span><small>Members processed at the same time.</small></div><JoinThreadOptions value={threads} disabled={disabled} onChange={setThreads} /></div>
+    <section className="lookup-delay-control lookup-thread-control"><div className="lookup-delay-heading"><p className="app-kicker">Join threads</p></div><div className="join-thread-toolbar"><DirectJoinConcurrencyControl value={threads} disabled={disabled} onSave={save} />{pause}</div></section>
+    <div className="monitor-control-panel"><div className="monitor-panel-heading"><span className="monitor-panel-icon"><Timer className="h-4 w-4" aria-hidden="true" /></span><div><p className="app-kicker">Delivery control</p><h2>Join threads</h2></div></div><div className="join-thread-toolbar"><DirectJoinConcurrencyControl value={threads} disabled={disabled} onSave={save} />{pause}</div></div>
   </div>;
 }
 
@@ -663,6 +681,7 @@ export default function UiKitPage() {
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
           <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} />'}><BoostServiceExample /></Example>
           <Example title="Directly join services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} />'}><DirectJoinServiceExample /></Example>
+          <Example title="Join threads" source="src/components/DirectJoinConcurrencyControl.tsx · src/index.css" code={'<JoinThreadOptions value={threads} onChange={setThreads} />\n<DirectJoinConcurrencyControl value={order.directJoinConcurrency} onSave={saveThreads} />\n// Five preset boxes; saves on selection. Shared creation, admin and Monitor pattern.'}><JoinThreadsExample /></Example>
           <Example title="Rotating duration" source="src/components/RotatingDurationField.tsx · shared/rotating-duration.mjs" code={'{pool === "rotating" ? <RotatingDurationField value={days} onChange={setDays} disabled={creating} /> : null}\n// Render inside community-category-choice is-expanded, directly after the Rotating service-option.\n// Reuses the Members category amount drawer and stock-duration-filter.\n// Four adjacent boxes: 7 / 14 / 30 / Custom. The fourth box is the numeric Input itself. Default 30.'}><RotatingDurationExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>
             <BoostStockLoadingExample />

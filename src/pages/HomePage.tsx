@@ -169,6 +169,7 @@ import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { ProxyRoutingEditor } from "../components/ProxyRoutingEditor";
 import { OrderReactionOption } from "../components/OrderReactionOption";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
+import { JoinThreadOptions } from "../components/DirectJoinConcurrencyControl";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
 import { copyBoostBypassInviteMessage } from "../lib/boost-invite-message";
@@ -3980,8 +3981,8 @@ export default function HomePage() {
 
                             {form.communityJoinMethod === "directly" ? <div className="community-speed-profile-field">
                               <div className="community-speed-profile-copy"><span className="boost-order-label">Join threads</span><small>Members processed at the same time.</small></div>
-                              <Input aria-label="Join threads" type="number" min={1} max={5} step={1} disabled={creating} value={form.directJoinConcurrency}
-                                onChange={event => setForm(current => ({ ...current, directJoinConcurrency: Math.min(5, Math.max(1, Number(event.target.value) || 1)) }))} />
+                              <JoinThreadOptions value={form.directJoinConcurrency} disabled={creating}
+                                onChange={directJoinConcurrency => setForm(current => ({ ...current, directJoinConcurrency }))} />
                             </div> : <div className="community-speed-profile-field">
                               <div className="community-speed-profile-copy">
                                 <span className="boost-order-label">Delivery speed</span>

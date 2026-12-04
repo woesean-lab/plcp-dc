@@ -713,20 +713,20 @@ export default function PublicOrderPage() {
           <p className="app-kicker">Delivery control</p>
           <h2>{isDirectlyOrder ? "Join threads" : "Join delay"}</h2>
         </div>
-        {isDirectlyOrder ? <strong className="monitor-current-delay">{directJoinConcurrency(status?.directJoinConcurrency)}</strong> : currentDelay !== 0 ? (
+        {!isDirectlyOrder && currentDelay !== 0 ? (
           <strong className="monitor-current-delay">{speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : typeof currentDelay === "number" ? `${currentDelay}s` : "-"}</strong>
         ) : null}
       </div>
 
-      {isDirectlyOrder ? <>
+      {isDirectlyOrder ? <div className="join-thread-toolbar">
         <DirectJoinConcurrencyControl key={uniqid} value={status?.directJoinConcurrency} disabled={isInvitesPaused} onSave={async threads => {
           const updated = await updateDirectJoinConcurrency(uniqid, threads, "public");
           setStatus(current => current?.uniqid === updated.uniqid ? mergeOrderStatus(current, updated) : current); toast.success("Join threads updated.");
         }} />
-        <div className="monitor-delay-controls"><Button type="button" variant="secondary" disabled={isInvitesPaused || togglingDeliveryPause} onClick={() => void handleToggleDeliveryPause()}>
+        <Button type="button" variant="secondary" disabled={isInvitesPaused || togglingDeliveryPause} onClick={() => void handleToggleDeliveryPause()}>
           {isDeliveryPaused ? <Play className="h-4 w-4" aria-hidden="true" /> : <Pause className="h-4 w-4" aria-hidden="true" />}{togglingDeliveryPause ? "Updating..." : isDeliveryPaused ? "Resume" : "Pause"}
-        </Button></div>
-      </> : <>
+        </Button>
+      </div> : <>
       {isCommunityOrder ? (
         <CommunitySpeedProfileOptions value={speedProfile} added={membersAdded} disabled={isInvitesPaused || updatingDelay || delayUpdateCooldown > 0}
           onChange={profile => void handleUpdateDelay(profile)} />

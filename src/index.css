@@ -6903,6 +6903,53 @@
   opacity: .55;
 }
 
+/* Join threads reuses the existing preset card appearance with five columns. */
+.join-thread-options {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: 100%;
+  max-width: 380px;
+  margin-top: 0;
+}
+
+.join-thread-options button {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  text-align: center;
+}
+
+.join-thread-options button strong {
+  margin: 0;
+  color: inherit;
+  font-size: 14px;
+}
+
+.join-thread-control {
+  flex: 1 1 240px;
+  min-width: 0;
+  max-width: 380px;
+}
+
+.join-thread-control > [role="alert"] { margin: 8px 0 0; }
+
+.join-thread-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+
+.lookup-delay-control.lookup-thread-control {
+  gap: 16px;
+  min-width: 0;
+}
+
+.lookup-thread-control > .lookup-delay-heading { flex: 0 0 160px; }
+.lookup-thread-control > .join-thread-toolbar { flex: 1 1 380px; }
+.monitor-panel-heading + .join-thread-toolbar { margin-top: 14px; }
+
 .monitor-speed-profile-options button > span {
   display: grid;
   min-width: 0;
