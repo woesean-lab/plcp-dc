@@ -15,6 +15,9 @@ import { registerEldoradoIntegrationSettings } from "./eldorado-integration-sett
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client, extractSalta7AccountToken, extractLegacySalta7AccountToken } from "./salta7.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
+import { runCommunityDirectWorkers } from "./community-direct-workers.mjs";
+import { createDirectConcurrencyHandler } from "./community-direct-concurrency.mjs";
+import { directJoinConcurrency, parseDirectJoinConcurrency } from "../shared/community-direct-concurrency.mjs";
 import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
@@ -7658,6 +7661,7 @@ function getCommunityBotUnavailableStatus(result) {
 
 async function runCommunityOrder(order, members, config) {
   const joinMethod = getCommunityOrderJoinMethod(order);
+  let directWorkersStopped = false;
   const savedResults = Array.isArray(order.communityResults) ? order.communityResults : [];
   const results = savedResults.length
     ? savedResults.map((result) => ({ ...result }))
@@ -7740,8 +7744,9 @@ async function runCommunityOrder(order, members, config) {
         details: deliveryPaused ? "Delivery paused." : details,
         delay: Number.isFinite(latestDelay) && latestDelay >= 0 ? latestDelay : order.delay,
         speedProfile: latestSpeedProfile,
-        activeDelay: terminalStatusRequested ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
-        nextMemberAt: terminalStatusRequested ? null : currentPayload.nextMemberAt ?? payload.nextMemberAt ?? null,
+        ...(joinMethod === "directly" ? { directJoinConcurrency: directJoinConcurrency(currentPayload.directJoinConcurrency ?? order.directJoinConcurrency), delay: 0 } : {}),
+        activeDelay: terminalStatusRequested || joinMethod === "directly" ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
+        nextMemberAt: terminalStatusRequested || joinMethod === "directly" ? null : currentPayload.nextMemberAt ?? payload.nextMemberAt ?? null,
         communityResults: mergedResults,
         ...(Array.isArray(payload.categoryAllocations) ? {
           categoryAllocations: payload.categoryAllocations.map((allocation) => ({
@@ -7791,7 +7796,7 @@ async function runCommunityOrder(order, members, config) {
     for (let remainingIndex = startIndex; remainingIndex < members.length; remainingIndex += 1) {
       const remainingMember = members[remainingIndex];
       const queuedIndex = results.findIndex((result) => result?.discordUserId === remainingMember.discord_user_id);
-      if (queuedIndex < 0) continue;
+      if (queuedIndex < 0 || !["queued", "joining", "replacing"].includes(String(results[queuedIndex]?.state).toLowerCase())) continue;
       results[queuedIndex] = {
         ...results[queuedIndex],
         state: "queued",
@@ -7879,12 +7884,12 @@ async function runCommunityOrder(order, members, config) {
     return true;
   }
 
-  if (members.length && order.nextMemberAt) {
+  if (joinMethod !== "directly" && members.length && order.nextMemberAt) {
     const resumedPatternIndex = Math.max(0, added - 1);
     if (!await waitForNextCommunityMember(resumedPatternIndex, 0, order.nextMemberAt)) return;
   }
 
-  for (let index = 0; index < members.length; index += 1) {
+  async function deliverMember(index) {
     const member = members[index];
     const missingBotStatus = joinMethod === "directly" ? null : await detectMissingCommunityBot();
     if (missingBotStatus) {
@@ -8007,6 +8012,7 @@ async function runCommunityOrder(order, members, config) {
     }
 
     if (botPauseIssue) {
+      directWorkersStopped = true;
       await pauseForCommunityBotIssue(index, botPauseIssue);
       return;
     }
@@ -8062,9 +8068,21 @@ async function runCommunityOrder(order, members, config) {
        WHERE discord_user_id = $1 AND guild_id = $2`,
       [member.discord_user_id, config.guildId, memberShouldBeInactive, memberShouldBeInactive ? `Delivery failed: ${details}` : null]
     );
-    if (!await saveCommunityProgress({ ...order, added, status: "PROCESS", details: `${added}/${order.amount} members delivered.`, communityResults: results })) return;
+    return await saveCommunityProgress({ ...order, added, status: "PROCESS", details: `${added}/${order.amount} members delivered.`, communityResults: results });
+  }
 
-    if (index < members.length - 1 && !await waitForNextCommunityMember(index, index + 1)) return;
+  if (joinMethod === "directly") {
+    const completed = await runCommunityDirectWorkers({ count: members.length, run: deliverMember,
+      control: async () => {
+        const current = (await pool.query("SELECT payload->>'status' AS status, payload->>'directJoinConcurrency' AS direct_join_concurrency FROM tracked_orders WHERE uniqid=$1", [order.uniqid])).rows[0];
+        return { active: !directWorkersStopped && String(current?.status).toUpperCase() === "PROCESS", concurrency: directJoinConcurrency(current?.direct_join_concurrency == null ? order.directJoinConcurrency : Number(current.direct_join_concurrency)) };
+      } });
+    if (!completed) return;
+  } else {
+    for (let index = 0; index < members.length; index++) {
+      if (!await deliverMember(index)) return;
+      if (index < members.length - 1 && !await waitForNextCommunityMember(index, index + 1)) return;
+    }
   }
 
   const status = added >= order.amount ? "COMPLETED" : added > 0 ? "PARTIAL" : "ERROR";
@@ -12265,14 +12283,16 @@ async function createCommunityOrder(req, res, next) {
   try {
     if (req.body?.autoReplace !== undefined && typeof req.body.autoReplace !== "boolean") return res.status(400).json({ message: "Auto-replace must be enabled or disabled." });
     const amount = Number.parseInt(req.body?.amount, 10);
-    const delay = Number.parseInt(req.body?.delay, 10);
-    const speedProfile = normalizeCommunitySpeedProfile(req.body?.speedProfile);
     const joinMethod = normalizeCommunityJoinMethod(req.body?.joinMethod, "create_invite");
+    const delay = joinMethod === "directly" ? 0 : Number.parseInt(req.body?.delay, 10);
+    const speedProfile = joinMethod === "directly" ? "custom" : normalizeCommunitySpeedProfile(req.body?.speedProfile);
+    const directThreads = parseDirectJoinConcurrency(req.body?.directJoinConcurrency);
+    if (directThreads === null || (joinMethod !== "directly" && req.body?.directJoinConcurrency !== undefined)) return res.status(400).json({ message: "Join threads must be from 1 to 5 and are available only for Directly." });
     const directJoinProvider = req.body?.directJoinProvider === undefined ? "salta7" : req.body.directJoinProvider;
     if (joinMethod === "directly" && !["dcord", "salta7"].includes(directJoinProvider)) return res.status(400).json({ message: "Choose Dcord or Salta7 for Directly delivery." });
     if (joinMethod === "directly") await (directJoinProvider === "dcord" ? loadDcordApiKey() : loadSalta7ApiKey());
     const service = String(req.body?.service ?? "");
-    if (!isCommunityServiceType(service) || !Number.isInteger(amount) || amount <= 0 || !Number.isInteger(delay) || delay < 1 || delay > 1200) {
+    if (!isCommunityServiceType(service) || !Number.isInteger(amount) || amount <= 0 || !Number.isInteger(delay) || delay < (joinMethod === "directly" ? 0 : 1) || delay > 1200) {
       return res.status(400).json({ message: "A valid Members 2 mode, member amount and delay are required." });
     }
     const uniqid = req.integrationOrderId || createCommunityOrderId();
@@ -12432,7 +12452,7 @@ async function createCommunityOrder(req, res, next) {
       delay,
       speedProfile,
       joinMethod,
-      ...(joinMethod === "directly" ? { directJoinProvider } : {}),
+      ...(joinMethod === "directly" ? { directJoinProvider, directJoinConcurrency: directThreads } : {}),
       isEldoradoSale: req.body?.isEldoradoSale !== false,
       createdAt: createdAt.toISOString(),
       expiredAt: categoryAllocations.every((allocation) => allocation.isPeriodic)
@@ -12490,6 +12510,7 @@ async function createCommunityOrder(req, res, next) {
       durationMonths: order.durationMonths,
       joinMethod: order.joinMethod,
       directJoinProvider: order.directJoinProvider,
+      directJoinConcurrency: order.directJoinConcurrency,
       createdAt: order.createdAt,
       expiredAt: order.expiredAt
     });
@@ -13537,6 +13558,7 @@ app.post("/api/community/orders/:uniqid/delay", requireSession, async (req, res,
       `UPDATE tracked_orders
        SET payload = jsonb_set(jsonb_set(payload, '{delay}', to_jsonb($2::int)), '{speedProfile}', to_jsonb($3::text)), updated_at = NOW()
        WHERE uniqid = $1 AND payload->>'provider' = 'community' AND payload->>'status' IN ('WAITING', 'PROCESS', 'PAUSED')
+         AND COALESCE(payload->>'joinMethod','') <> 'directly'
        RETURNING payload`,
       [uniqid, delay, requestedSpeedProfile]
     );
@@ -14868,6 +14890,7 @@ app.post("/api/public/orders/:uniqid/delay", async (req, res, next) => {
     const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [uniqid]);
     const trackedPayload = tracked.rows[0]?.payload;
     if (trackedPayload?.provider === "community") {
+      if (trackedPayload.joinMethod === "directly") return res.status(409).json({ message: "Directly uses Join threads instead of delay." });
       const updated = await pool.query(
         `UPDATE tracked_orders
          SET payload = jsonb_set(jsonb_set(payload, '{delay}', to_jsonb($2::int)), '{speedProfile}', to_jsonb($3::text)), updated_at = NOW()
@@ -14956,6 +14979,8 @@ app.get("/api/admin/config", requireSession, async (_req, res, next) => {
 });
 
 registerRocketRoutes(app, { requireSession, service: rocketService });
+app.post("/api/community/orders/:uniqid/direct-concurrency", requireSession, createDirectConcurrencyHandler({ pool }));
+app.post("/api/public/orders/:uniqid/direct-concurrency", createDirectConcurrencyHandler({ pool, sanitize: sanitizePublicCommunityOrder }));
 
 app.put("/api/salta7/config", requireSession, async (req, res, next) => {
   try {

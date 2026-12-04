@@ -28,6 +28,9 @@ import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/Member
 import { MemberDeliveryPanel } from "../components/MemberDeliveryPanel";
 import { useMemberLogOrder } from "../lib/use-member-log-order";
 import type { CommunityDeliveryTransferPreview, OrderStatusResponse } from "../types";
+import { DirectJoinConcurrencyControl } from "../components/DirectJoinConcurrencyControl";
+import { directJoinConcurrency } from "../../shared/community-direct-concurrency.mjs";
+import { updateDirectJoinConcurrency } from "../lib/integration";
 
 const AUTO_REFRESH_SECONDS = 10;
 const DELAY_UPDATE_COOLDOWN_SECONDS = 60;
@@ -392,6 +395,7 @@ export default function PublicOrderPage() {
   const serviceType = seed.service ?? statusService ?? status?.type;
   const isBoostOrder = status?.provider === "dcord" || isBoostService(serviceType);
   const isCommunityOrder = status?.provider === "community";
+  const isDirectlyOrder = isCommunityOrder && status?.joinMethod === "directly";
   const showEldoradoPromotion = status
     ? status.isEldoradoSale !== false
     : seed.isEldoradoSale === true;
@@ -409,7 +413,7 @@ export default function PublicOrderPage() {
   const speedProfile = typeof status?.speedProfile === "string" ? status.speedProfile : "custom";
   const speedPattern = getCommunitySpeedPattern(speedProfile, membersAdded);
   const balancedActiveDelay = typeof status?.activeDelay === "number" ? status.activeDelay : speedPattern?.[0];
-  const estimatedCompletionSeconds = !isBoostOrder ? getCommunityDeliveryEstimateSeconds(speedProfile, currentDelay, totalMembers, membersAdded) : undefined;
+  const estimatedCompletionSeconds = !isBoostOrder && !isDirectlyOrder ? getCommunityDeliveryEstimateSeconds(speedProfile, currentDelay, totalMembers, membersAdded) : undefined;
   const createdAt = parseTimestamp(status?.createdAt ?? status?.created_at) ?? parseTimestamp(seed.createdAt);
   const expiredAt = parseTimestamp(getOrderSupportExpiration(status) ?? undefined);
   const supportExpired = expiredAt !== undefined && expiredAt <= supportClock;
@@ -707,13 +711,22 @@ export default function PublicOrderPage() {
         <span className="monitor-panel-icon"><Timer className="h-4 w-4" aria-hidden="true" /></span>
         <div>
           <p className="app-kicker">Delivery control</p>
-          <h2>Join delay</h2>
+          <h2>{isDirectlyOrder ? "Join threads" : "Join delay"}</h2>
         </div>
-        {currentDelay !== 0 ? (
+        {isDirectlyOrder ? <strong className="monitor-current-delay">{directJoinConcurrency(status?.directJoinConcurrency)}</strong> : currentDelay !== 0 ? (
           <strong className="monitor-current-delay">{speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : typeof currentDelay === "number" ? `${currentDelay}s` : "-"}</strong>
         ) : null}
       </div>
 
+      {isDirectlyOrder ? <>
+        <DirectJoinConcurrencyControl key={uniqid} value={status?.directJoinConcurrency} disabled={isInvitesPaused} onSave={async threads => {
+          const updated = await updateDirectJoinConcurrency(uniqid, threads, "public");
+          setStatus(current => current?.uniqid === updated.uniqid ? mergeOrderStatus(current, updated) : current); toast.success("Join threads updated.");
+        }} />
+        <div className="monitor-delay-controls"><Button type="button" variant="secondary" disabled={isInvitesPaused || togglingDeliveryPause} onClick={() => void handleToggleDeliveryPause()}>
+          {isDeliveryPaused ? <Play className="h-4 w-4" aria-hidden="true" /> : <Pause className="h-4 w-4" aria-hidden="true" />}{togglingDeliveryPause ? "Updating..." : isDeliveryPaused ? "Resume" : "Pause"}
+        </Button></div>
+      </> : <>
       {isCommunityOrder ? (
         <CommunitySpeedProfileOptions value={speedProfile} added={membersAdded} disabled={isInvitesPaused || updatingDelay || delayUpdateCooldown > 0}
           onChange={profile => void handleUpdateDelay(profile)} />
@@ -764,6 +777,7 @@ export default function PublicOrderPage() {
           Time between member joins.
         </p>
       </div>
+      </>}
     </div>
   ) : null;
 
@@ -1001,8 +1015,8 @@ export default function PublicOrderPage() {
                 </div>
                 <div className="monitor-live-progress-foot">
                   <span><Activity className="h-3.5 w-3.5" /> {isCompleted ? "Everything has been delivered" : `${formatNumber(membersRemaining)} remaining`}</span>
-                  {isBoostOrder || currentDelay !== 0 ? (
-                    <span><Timer className="h-3.5 w-3.5" /> {isBoostOrder ? boostDuration : speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : typeof currentDelay === "number" ? `${currentDelay}s delay` : "Live updates"}</span>
+                  {isDirectlyOrder || isBoostOrder || currentDelay !== 0 ? (
+                    <span><Timer className="h-3.5 w-3.5" /> {isDirectlyOrder ? `${directJoinConcurrency(status?.directJoinConcurrency)} join threads` : isBoostOrder ? boostDuration : speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : typeof currentDelay === "number" ? `${currentDelay}s delay` : "Live updates"}</span>
                   ) : null}
                 </div>
               </section>

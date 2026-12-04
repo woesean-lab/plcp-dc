@@ -5,6 +5,8 @@ import vm from "node:vm";
 import ts from "typescript";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createSalta7Client } from "./salta7.mjs";
+import { runCommunityDirectWorkers } from "./community-direct-workers.mjs";
+import { directJoinConcurrency } from "../shared/community-direct-concurrency.mjs";
 
 const runtime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
 const user = "234567890123456789", guild = "345678901234567890";
@@ -229,7 +231,7 @@ test("real delivery skips a confirmed account failure but retains every reservat
       if (sql.includes("SET payload = $2::jsonb")) order = JSON.parse(params[1]);
       return { rows: [], rowCount: 1 };
     };
-    const scope = { Error, pool: { query, connect: async () => ({ query, release() {} }) },
+    const scope = { Error, runCommunityDirectWorkers, directJoinConcurrency, pool: { query, connect: async () => ({ query, release() {} }) },
       getCommunityOrderJoinMethod: () => "directly", normalizeCommunitySpeedProfile: () => "safe", getCommunitySpeedDelay: () => 0,
       communityMemberPresenceCache: new Map(), updateCommunityMemberServerMembershipCache() {}, createCommunityBotInvite: () => null,
       communityJoinMethodUsesAccountToken: () => true, isCommunityAccountTokenInvalid: error => error.accountTokenInvalid === true,

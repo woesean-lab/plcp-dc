@@ -21,6 +21,7 @@ import { BoostServiceField, type BoostServiceChoice } from "../components/BoostS
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { RotatingDurationField } from "../components/RotatingDurationField";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { DirectJoinConcurrencyControl } from "../components/DirectJoinConcurrencyControl";
 import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
 import { OrderReactionAccessCard } from "../components/OrderReactionAccessCard";
 import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/MemberDeliveryRow";
@@ -268,18 +269,23 @@ function MembersList() {
 
 function MonitorControlsExample() {
   const [paired, setPaired] = useState(false);
+  const [directly, setDirectly] = useState(false);
+  const [threads, setThreads] = useState(5);
   const [delay, setDelay] = useState("700");
   const [profile, setProfile] = useState<CommunitySpeedProfile>("safe");
   return <div className="ui-ref-stack">
+    <div className="ui-ref-row"><Switch checked={directly} onCheckedChange={setDirectly} aria-label="Preview Directly join threads" /><span>Directly</span></div>
     <div className="stock-duration-filter" role="group" aria-label="Monitor controls layout">
       <button type="button" className={!paired ? "is-active" : ""} aria-pressed={!paired} onClick={() => setPaired(false)}>Without reactions</button>
       <button type="button" className={paired ? "is-active" : ""} aria-pressed={paired} onClick={() => setPaired(true)}>With reactions</button>
     </div>
     <div className={`monitor-order-controls ${paired ? "is-paired" : "is-delay-only"}`}>
       <div className="monitor-control-panel">
-        <div className="monitor-panel-heading"><span className="monitor-panel-icon" aria-hidden="true"><Timer className="h-4 w-4" /></span><div><p className="app-kicker">Delivery control</p><h2>Join delay</h2></div></div>
+        <div className="monitor-panel-heading"><span className="monitor-panel-icon" aria-hidden="true"><Timer className="h-4 w-4" /></span><div><p className="app-kicker">Delivery control</p><h2>{directly ? "Join threads" : "Join delay"}</h2></div></div>
+        {directly ? <DirectJoinConcurrencyControl value={threads} onSave={async value => { await new Promise(resolve => setTimeout(resolve, 500)); setThreads(value); toast.success("Sample join threads updated"); }} /> : <>
         <CommunitySpeedProfileOptions value={profile} added={25} onChange={(value, seconds) => { setProfile(value); setDelay(String(seconds)); }} />
         <div className="monitor-delay-controls"><Input type="number" min={1} max={1200} aria-label="Sample delay in seconds" value={delay} onChange={(event) => setDelay(event.target.value)} /><Button type="button" variant="secondary" onClick={() => toast.success("Sample delay previewed")}><Timer className="h-4 w-4" />Apply custom</Button></div>
+        </>}
       </div>
       {paired ? <ReactionExample /> : null}
     </div>
