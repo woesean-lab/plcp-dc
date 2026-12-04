@@ -34,6 +34,7 @@ export function BotSyncRouteDetails({ job }: { job: BotSyncJob }) {
       <div className="bot-sync-route-list"><PaginatedList items={history} label="Sync connection pages">{items => items.map((item, index) => <article key={`${item.userId}:${item.updatedAt}:${index}`}>
         <div><strong>{item.userId}</strong><Badge variant={item.status === "failed" ? "destructive" : item.status === "succeeded" ? "success" : "secondary"}>{outcomes[item.status]}</Badge></div>
         <span>{modes[item.mode]} · {address(item)}</span>
+        {item.failure ? <span>{item.failure.message}</span> : null}
         <small>{source(item)}{source(item) ? " · " : ""}<time dateTime={item.updatedAt}>{new Date(item.updatedAt).toLocaleTimeString()}</time></small>
       </article>)}</PaginatedList></div>
     </details> : null}

@@ -89,6 +89,39 @@ test("429 pauses without consuming an account; a resumed job continues and count
   assert.equal(job.status, "completed"); assert.equal(job.failed, 1); assert.equal(job.succeeded, 1);
 }));
 
+test("pause cause survives reopening, reaches background notifications and stays in route history after resume", options, () => fixture(async ({ api, controller, add, setBehavior, db }) => {
+  await add(0); await api.start(bot);
+  setBehavior(async config => {
+    await config.onSyncRoute({ mode: "refresh", transport: "proxy", source: "linked", proxyUrl: "socks5://private-user:private-password@proxy.example:1080/private?token=private-token" });
+    throw Object.assign(Error("private access-token refresh-token client-secret"), { oauthRefreshTransient: true, cause: Object.assign(Error("private credentials"), { code: "ECONNRESET" }) });
+  });
+  await api.tick();
+  const paused = await controller().latest(bot);
+  assert.equal(paused.status, "paused");
+  assert.equal(paused.processed, 0);
+  assert.equal(paused.failed, 0);
+  assert.equal(paused.pauseReason.code, "ECONNRESET");
+  assert.match(paused.details, /OAuth token refresh.*ECONNRESET/);
+  assert.deepEqual(paused.route.failure, paused.pauseReason);
+  assert.deepEqual(paused.routes[0].failure, paused.pauseReason);
+  const notification = (await controller().notifications()).find(job => job.id === paused.id);
+  assert.deepEqual(notification.pauseReason, paused.pauseReason);
+  assert.equal(notification.details, paused.details);
+  assert.doesNotMatch(JSON.stringify(paused) + JSON.stringify(notification), /private|password|access-token|refresh-token|client-secret/);
+  const payload = (await db.query("SELECT payload FROM community_bot_sync_jobs WHERE id=$1", [paused.id])).rows[0].payload;
+  assert.doesNotMatch(JSON.stringify(payload), /private|password|access-token|refresh-token|client-secret/);
+  const resumed = await controller().resume(bot);
+  assert.equal(resumed.pauseReason, undefined);
+  assert.equal(resumed.details, undefined);
+  setBehavior(async config => { await config.onSyncRoute({ mode: "refresh", transport: "server" }); });
+  await controller().tick();
+  const completed = await controller().latest(bot);
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.pauseReason, undefined);
+  assert.equal(completed.route.failure, undefined);
+  assert.equal(completed.routes[1].failure.code, "ECONNRESET");
+}));
+
 test("retry failed preserves every failed ID beyond the 25 public details and excludes successful accounts", options, () => fixture(async ({ api, add, setBehavior, calls }) => {
   for (let index = 0; index < 28; index++) await add(index);
   await api.start(bot);

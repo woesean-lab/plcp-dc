@@ -714,7 +714,7 @@ async function requestDiscordThroughProxy(pathname, proxyUrl, init = {}) {
         });
       });
     });
-    request.setTimeout(15_000, () => request.destroy(new Error("Discord proxy request timed out.")));
+    request.setTimeout(15_000, () => request.destroy(Object.assign(new Error("Discord proxy request timed out."), { code: "ETIMEDOUT" })));
     request.on("error", (error) => {
       recordDiscordOnlinerProxyHealth(normalizedProxyUrl, false);
       reject(error);
@@ -5285,8 +5285,8 @@ async function exchangeCommunityOAuthRefreshToken(config, refreshToken, member =
     };
     if (proxyUrl) {
       try { return await requestDiscordThroughProxy("oauth2/token", proxyUrl, options); }
-      catch {
-        throw Object.assign(new Error("OAuth refresh could not connect through the account's saved proxy. Check the proxy before resuming."), { oauthRefreshTransient: true });
+      catch (cause) {
+        throw Object.assign(new Error("OAuth refresh could not connect through the account's saved proxy. Check the proxy before resuming."), { oauthRefreshTransient: true, syncStage: "oauth_refresh", cause });
       }
     }
     const response = await fetch(`${discordApiBase}/oauth2/token`, options);
@@ -5301,6 +5301,11 @@ async function exchangeCommunityOAuthRefreshToken(config, refreshToken, member =
   if (!response.ok) {
     const message = String(payload?.error_description ?? payload?.message ?? payload?.error ?? "Discord rejected the OAuth refresh request.").trim();
     const error = new Error(`OAuth refresh failed (HTTP ${response.status}): ${message}`);
+    error.statusCode = response.status;
+    error.syncHttpStatus = response.status;
+    error.syncStage = "oauth_refresh";
+    error.syncDiscordCode = payload?.code ?? payload?.error;
+    error.syncRetryAfterSeconds = payload?.retry_after ?? (typeof response.headers?.get === "function" ? response.headers.get("retry-after") : response.headers?.["retry-after"]);
     error.oauthRefreshInvalid = response.status === 400 && String(payload?.error ?? "").toLowerCase() === "invalid_grant";
     error.oauthRefreshTransient = response.status === 429 || response.status >= 500;
     throw error;
@@ -5311,6 +5316,8 @@ async function exchangeCommunityOAuthRefreshToken(config, refreshToken, member =
   if (accessToken.length < 20 || nextRefreshToken.length < 20 || !Number.isFinite(expiresIn) || expiresIn <= 0) {
     const error = new Error("Discord returned an incomplete OAuth refresh response.");
     error.oauthRefreshTransient = true;
+    error.syncStage = "oauth_refresh";
+    error.syncInvalidResponse = true;
     throw error;
   }
   return {
@@ -5339,6 +5346,10 @@ async function exchangeCommunityOAuthAuthorizationCode(config, code, redirectUri
   if (!response.ok) {
     const message = String(payload?.error_description ?? payload?.message ?? payload?.error ?? "Discord rejected the OAuth code exchange.").trim();
     const error = new Error(`OAuth token exchange failed (HTTP ${response.status}): ${message}`);
+    error.syncHttpStatus = response.status;
+    error.syncStage = "oauth_exchange";
+    error.syncDiscordCode = payload?.code ?? payload?.error;
+    error.syncRetryAfterSeconds = payload?.retry_after ?? (typeof response.headers?.get === "function" ? response.headers.get("retry-after") : response.headers?.["retry-after"]);
     error.statusCode = response.status >= 500 ? 502 : 409;
     throw error;
   }

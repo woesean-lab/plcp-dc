@@ -40,7 +40,8 @@ export async function authorizeCommunityStockAccount({ config, accountToken, pro
       const status = authorization.response.status;
       const message = String(authorization.payload?.message ?? authorization.payload?.error_description ?? "Discord rejected the application authorization.").trim();
       throw Object.assign(new Error(status === 401 ? "Discord rejected this account token." : status === 429 ? "Discord is rate limiting OAuth authorizations. Try again shortly."
-        : "Discord OAuth authorization failed (HTTP " + status + "): " + message), { statusCode: status === 429 ? 429 : status >= 500 ? 502 : 409 });
+        : "Discord OAuth authorization failed (HTTP " + status + "): " + message), { statusCode: status === 429 ? 429 : status >= 500 ? 502 : 409,
+        syncStage: "authorization", syncHttpStatus: status, syncDiscordCode: authorization.payload?.code, syncRetryAfterSeconds: authorization.payload?.retry_after });
     }
     let code = "";
     try { code = new URL(String(authorization.payload?.location ?? ""), redirectUri).searchParams.get("code") ?? ""; } catch {}

@@ -31,3 +31,15 @@ test("connection details distinguish selected proxy endpoints, server refresh an
   assert.ok(cached.includes("No Discord request"));
   assert.ok(render().includes("Earlier requests were not recorded"));
 });
+
+test("paused sync shows its recorded reason and preserves each attempt's cause after resuming", () => {
+  const failure = { userId: "123456789012345681", message: "OAuth token refresh paused: Proxy connection failed (ECONNRESET). Check the account proxy." };
+  const route = { userId: failure.userId, mode: "refresh", transport: "proxy", source: "linked", endpoint: "proxy.example:1080", status: "paused", updatedAt: "2026-12-04T03:00:00Z", failure };
+  const paused = render({ status: "paused", failed: 0, errors: [], details: failure.message, pauseReason: failure, route, routes: [route] });
+  assert.equal(paused.match(/ECONNRESET/g)?.length, 2);
+  assert.equal(paused.includes("Resume to capture a fresh result"), false);
+  assert.ok(render({ status: "paused" }).includes("Resume to capture a fresh result"));
+  const resumed = render({ route: { ...route, status: "running", failure: undefined }, routes: [route] });
+  assert.ok(resumed.includes("ECONNRESET"));
+  assert.equal(resumed.includes("Resume to capture a fresh result"), false);
+});

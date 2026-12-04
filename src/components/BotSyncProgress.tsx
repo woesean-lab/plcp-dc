@@ -47,6 +47,7 @@ export function BotSyncProgress({ job, categoryName }: { job: BotSyncJob; catego
     <div className="monitor-live-progress-track" role="progressbar" aria-label="Account sync" aria-valuenow={Math.min(Math.max(0, job.processed), Math.max(1, job.total))} aria-valuemin={0} aria-valuemax={Math.max(1, job.total)}><span style={{ width: `${percent}%` }} /></div>
     <div className="bot-sync-outcomes"><span><CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /><strong>{job.succeeded.toLocaleString("en-US")}</strong> synced</span><span data-failed={job.failed > 0}><TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" /><strong>{job.failed.toLocaleString("en-US")}</strong> failed</span><span>{Math.max(0, job.total - job.processed).toLocaleString("en-US")} remaining</span></div>
     {job.stopping ? <p className="settings-field-note" role="status">Stopping after the current account. No further accounts will start; the final result appears here.</p> : job.details ? <p className="settings-field-note" role={job.status === "paused" ? "status" : undefined}>{job.details}</p> : null}
+    {job.status === "paused" && !job.pauseReason ? <p className="settings-field-note">Detailed diagnostics were not recorded for this earlier pause. Resume to capture a fresh result.</p> : null}
     </div>
     <BotSyncRouteDetails job={job} />
     {job.failed > 0 ? <details className="app-panel-soft bot-sync-errors">

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { estimateBotSyncRemaining, recordBotSyncTiming } from "./community-bot-sync-timing.mjs";
-import { describeBotSyncRoute } from "./community-sync-route.mjs";
+import { describeBotSyncRoute, describeBotSyncPause } from "./community-sync-route.mjs";
 
 export const BOT_SYNC_STORAGE_SQL = `CREATE TABLE IF NOT EXISTS community_bot_sync_jobs (
   id TEXT PRIMARY KEY, client_id TEXT NOT NULL, payload JSONB NOT NULL, status TEXT NOT NULL,
@@ -107,7 +107,7 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
     const result = await pool.query(`SELECT jobs.id,jobs.client_id,jobs.status,jobs.legacy,jobs.updated_at,jobs.worker_token,jobs.lease_until,
       COALESCE(bots.name,CASE WHEN payload->>'isDefault'='true' THEN 'Default bot' ELSE 'Bot '||jobs.client_id END) AS bot_name,
       jsonb_build_object('total',payload->'total','processed',payload->'processed','succeeded',payload->'succeeded',
-        'failed',payload->'failed','details',payload->'details','categoryId',payload->'categoryId','categoryName',payload->'categoryName',
+        'failed',payload->'failed','details',payload->'details','pauseReason',payload->'pauseReason','categoryId',payload->'categoryId','categoryName',payload->'categoryName',
         'timingSamplesMs',payload->'timingSamplesMs','lastProgressAt',payload->'lastProgressAt') AS payload
       FROM (SELECT DISTINCT ON (client_id) * FROM (
         SELECT id,client_id,status,payload,created_at,updated_at,worker_token,lease_until,FALSE AS legacy FROM community_bot_sync_jobs
@@ -155,7 +155,7 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
       if (summary.missingProxyCount) throw fail(`${summary.missingProxyCount} ${summary.missingProxyCount === 1 ? "account has" : "accounts have"} no proxy. Add the missing proxies in this sync window before resuming.`);
     }
     if (current?.legacy && current.status === "paused") return { ...await legacy.resume(clientId), legacy: true };
-    const result = await pool.query("UPDATE community_bot_sync_jobs SET status='queued',payload=(payload-'details') || jsonb_build_object('lastProgressAt',NOW()),updated_at=NOW() WHERE client_id=$1 AND status='paused' RETURNING *", [clientId]);
+    const result = await pool.query("UPDATE community_bot_sync_jobs SET status='queued',payload=(payload-'details'-'pauseReason') || jsonb_build_object('lastProgressAt',NOW()),updated_at=NOW() WHERE client_id=$1 AND status='paused' RETURNING *", [clientId]);
     if (!result.rows.length) throw fail("No paused sync was found.");
     return safe(result.rows[0]);
   }
@@ -204,14 +204,16 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
         progress.succeeded++;
       } catch (error) {
         if (error.statusCode === 429 || error.oauthRefreshTransient || error.syncConfigurationInvalid || error.statusCode >= 500) {
-          status = "paused"; progress.details = error.syncConfigurationInvalid ? "The bot or stock configuration is unavailable or changed. Review it before resuming." : "Authorization is temporarily unavailable. Wait before resuming.";
+          status = "paused";
+          progress.pauseReason = describeBotSyncPause(error, route, userId);
+          progress.details = progress.pauseReason.message;
         } else {
           progress.failed++; progress.failedIds.push(userId);
           if (progress.errors.length < 25) progress.errors.push({ userId, message: String(error.message || "Authorization failed.").slice(0, 300) });
         }
       }
       if (route) {
-        progress.route = { ...route, status: status === "paused" ? "paused" : progress.failedIds.includes(userId) ? "failed" : "succeeded", updatedAt: new Date().toISOString() };
+        progress.route = { ...route, status: status === "paused" ? "paused" : progress.failedIds.includes(userId) ? "failed" : "succeeded", updatedAt: new Date().toISOString(), ...(status === "paused" ? { failure: progress.pauseReason } : {}) };
         progress.routes = [progress.route, ...(progress.routes ?? [])].slice(0, 25);
       } else delete progress.route;
       if (status !== "paused") { progress.processed++; recordBotSyncTiming(progress, accountStartedAt); }

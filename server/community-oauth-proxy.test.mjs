@@ -101,11 +101,28 @@ test("proxy connection failure never retries directly, authorizes elsewhere or p
     const f = fixture({ failProxy: true });
     await assert.rejects(f.scope.sync({ ...f.settings, isDefault }, f.member), error => {
       assert.equal(error.oauthRefreshTransient, true);
+      assert.equal(error.syncStage, "oauth_refresh");
+      assert.match(error.cause.message, /Connection failed/);
       assert.doesNotMatch(error.message, /private-user|private-pass/);
       return true;
     });
     assert.deepEqual(f.events, ["route", "oauth2/token"]);
     assert.equal(f.grants.length, 0);
+  }
+});
+
+test("a rate limited or unavailable refresh preserves exact HTTP and safe diagnostic facts", async () => {
+  for (const status of [429, 502, 503]) {
+    const response = () => ({ response: { ok: false, status }, payload: { error: "temporarily_unavailable", retry_after: 17 } });
+    const f = fixture({ responses: [response(), response()] });
+    await assert.rejects(f.scope.refresh(f.settings, "old-refresh", f.member), error => {
+      assert.equal(error.syncStage, "oauth_refresh");
+      assert.equal(error.syncHttpStatus, status);
+      assert.equal(error.statusCode, status);
+      assert.equal(error.syncDiscordCode, "temporarily_unavailable");
+      assert.equal(error.syncRetryAfterSeconds, 17);
+      return true;
+    });
   }
 });
 

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { describeBotSyncPause } from "./community-sync-route.mjs";
 
 export const BOT_AUTHORIZATION_STORAGE_SQL = `CREATE TABLE IF NOT EXISTS community_bot_authorization_jobs (
   id TEXT PRIMARY KEY,
@@ -49,7 +50,7 @@ export function createBotAuthorizations({ pool, getConfig, loadBot, token, encry
     } catch (error) { if (error.code === "23505") throw fail("This bot already has an authorization job. Resume or finish it first.", 409); throw error; }
   }
   async function resume(clientId) {
-    const saved = await pool.query("UPDATE community_bot_authorization_jobs SET status='queued', payload=payload-'details', updated_at=NOW() WHERE client_id=$1 AND status='paused' RETURNING *", [clientId]);
+    const saved = await pool.query("UPDATE community_bot_authorization_jobs SET status='queued', payload=payload-'details'-'pauseReason', updated_at=NOW() WHERE client_id=$1 AND status='paused' RETURNING *", [clientId]);
     if (!saved.rowCount) throw fail("No paused authorization job found.", 409);
     return safe(saved.rows[0]);
   }
@@ -84,7 +85,8 @@ export function createBotAuthorizations({ pool, getConfig, loadBot, token, encry
       } catch (error) {
         if (error.statusCode === 429 || error.oauthRefreshTransient) {
           status = "paused";
-          progress.details = "Discord limited authorizations. Wait before resuming this job.";
+          progress.pauseReason = describeBotSyncPause(error, null, userId);
+          progress.details = progress.pauseReason.message;
         } else {
           progress.failed++;
           if (progress.errors.length < 25) progress.errors.push({ userId, message: error.message || "Authorization failed." });
