@@ -52,7 +52,8 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
     loadCommunityUnavailableUserIds: async () => [], communityJoinMethodUsesAccountToken: () => false,
     interleaveCommunityMembers: groups => groups.flat(),
     async processCommunityOrder(order, members, config) { calls.push({ sql: "PROCESS", order, members, config }); },
-    saveTrackedOrderPayload: async () => {}, loadDcordApiKey: async () => {}
+    saveTrackedOrderPayload: async () => {}, loadDcordApiKey: async () => { throw new Error("Directly must not use Dcord"); },
+    loadSalta7ApiKey: async () => { calls.push({ sql: "SALTA_KEY" }); }
   };
   vm.runInNewContext(`${code("createCommunityOrder")};this.create = createCommunityOrder;`, scope);
   const res = { statusCode: 200, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } };
@@ -79,7 +80,7 @@ test("Members status reflects live Settings rather than the legacy order flag", 
     app: { get: (_path, _auth, callback) => { handler = callback; } }, requireSession() {},
     pool: { query: async () => ({ rows: [{ payload: order }] }) },
     recoverCommunityGuildRestrictionOrder: identity, activateWaitingCommunityOrder: identity,
-    reconcileCommunityPendingJoinResults: identity, hydrateCommunityOrderAvatars: identity, hydrateCommunityOrderCategories: identity,
+    reconcileCommunityPendingJoinResults: identity, hydrateCommunityOrderAvatars: identity, hydrateCommunityOrderCategories: identity, hydrateCommunityTransferOrigin: identity,
     readAutoReplaceSettings: async () => ({ members, boosts: 3 }), getCustomerReactionSummary: () => ({})
   };
   const route = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
@@ -188,6 +189,7 @@ test("Directly never acquires a bot or creates a bot reservation", async () => {
   const { calls, req, run, res } = fixture(); delete req.body.newBot; req.body.joinMethod = "directly";
   await run();
   assert.ok(!calls.some(call => call.sql === "ACQUIRE_POOL" || call.sql === "RELEASE_POOL" || call.sql === "SAVE_BOT"));
+  assert.equal(calls.filter(call => call.sql === "SALTA_KEY").length, 1);
   assert.equal(res.statusCode, 200);
 });
 

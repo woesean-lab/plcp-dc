@@ -14,6 +14,7 @@ import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceR
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client, extractSalta7AccountToken, extractLegacySalta7AccountToken } from "./salta7.mjs";
+import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { createPublicBoostHumanizer, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
@@ -5623,6 +5624,7 @@ async function loadSalta7ApiKey() {
 }
 
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
+const communityDirectJoin = createCommunityDirectJoin({ pool, client: salta7Client, decrypt: decryptCredential });
 const salta7Humanizer = createSalta7Humanizer({
   client: salta7Client, jobs: humanizerJobs, enabledFields: normalizeHumanizerEnabledFields,
   // Recognize both email:password and email;password exports before optional 2FA.
@@ -7264,7 +7266,7 @@ async function submitCommunityJoinRequest(config, inviteValue, member) {
   return { ...application, alreadyMember: false };
 }
 
-async function joinCommunityDirectly(config, inviteValue, member) {
+async function joinCommunityDirectly(config, inviteValue, member, orderId) {
   const inviteCode = extractDiscordInviteCode(inviteValue);
   if (!inviteCode) {
     const error = new Error("Directly requires a valid Discord invite link.");
@@ -7277,37 +7279,7 @@ async function joinCommunityDirectly(config, inviteValue, member) {
     throw error;
   }
 
-  const accountToken = decryptCredential(member.encrypted_account_token);
-  const onlinerConfig = await getDiscordOnlinerConfig();
-  const onlinerAccount = onlinerConfig.accounts.find((account) =>
-    String(account.discordUserId ?? "") === String(member.discord_user_id)
-  ) ?? onlinerConfig.accounts.find((account) => account.botToken === accountToken);
-  const proxyUrl = normalizeDiscordOnlinerProxyUrl(onlinerAccount?.proxyUrl);
-  if (!proxyUrl) {
-    const error = new Error("Directly requires this account to have an assigned Onliner proxy.");
-    error.discordDirectJoin = true;
-    throw error;
-  }
-
-  const result = await runDcordBoostToken(accountToken, inviteValue, {
-    boost: false,
-    proxy: normalizeDcordProxyForDcord(proxyUrl)
-  });
-  const message = String(result?.boostMessage ?? "").trim();
-  if (result?.success === true && result?.joinStatus === "joined") {
-    return { alreadyMember: false, pendingScreening: false, dcordTaskId: result.dcordTaskId };
-  }
-  if (/already.{0,20}(member|guild|server)|(?:member|guild|server).{0,20}already/i.test(message)) {
-    return { alreadyMember: true, pendingScreening: false, dcordTaskId: result?.dcordTaskId };
-  }
-
-  const error = new Error(message || "Dcord could not join this account to the server.");
-  error.statusCode = Number.isFinite(result?.httpStatus) ? result.httpStatus : undefined;
-  error.accountTokenInvalid = /invalid token|unauthorized|authentication|unknown user/i.test(message)
-    || Number(result?.httpStatus) === 401;
-  error.dcordJoin = true;
-  error.dcordTaskId = result?.dcordTaskId;
-  throw error;
+  return communityDirectJoin({ orderId, guildId: config.guildId, invite: inviteCode, member });
 }
 
 function getDiscordRequestFailureDetails(label, result) {
@@ -7930,7 +7902,7 @@ async function runCommunityOrder(order, members, config) {
     let memberAuthorizationInvalid = false;
     try {
       if (joinMethod === "directly") {
-        const directJoin = await joinCommunityDirectly(config, order.serverInvite, member);
+        const directJoin = await joinCommunityDirectly(config, order.serverInvite, member, order.uniqid);
         if (directJoin.alreadyMember) {
           state = "already_member";
           details = "User was already in the server.";
@@ -7938,7 +7910,7 @@ async function runCommunityOrder(order, members, config) {
           state = "joined";
           details = directJoin.pendingScreening
             ? "Member joined directly and is pending Discord's server-rules screening."
-            : "Member joined through the Dcord Join API with its assigned Onliner proxy.";
+            : "Member joined through the Salta7 Join API.";
           added += 1;
         }
       } else if (joinMethod === "experimental_join") {
@@ -8001,6 +7973,10 @@ async function runCommunityOrder(order, members, config) {
       }
     } catch (error) {
       details = error instanceof Error ? error.message : details;
+      if (joinMethod === "directly" && error?.directJoinDeferred) {
+        botPauseIssue = { status: "PAUSED", waitingCode: error.directJoinWaitingCode || "salta7_join_pending",
+          details, memberDetails: details };
+      }
       if (config.orderBotId && error?.statusCode === 429) {
         botPauseIssue = { status: "PAUSED", waitingCode: "order_bot_authorization_rate_limited",
           details: "Discord is limiting order bot authorizations. Wait before resuming delivery.", memberDetails: "Waiting to authorize the order bot." };
@@ -8136,7 +8112,7 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
   let memberAuthorizationInvalid = false;
   try {
     if (normalizedJoinMethod === "directly") {
-      const directJoin = await joinCommunityDirectly(config, serverInvite, member);
+      const directJoin = await joinCommunityDirectly(config, serverInvite, member, orderId);
       if (directJoin.alreadyMember) {
         state = "already_member";
         details = "Replacement user was already in the server.";
@@ -8144,7 +8120,7 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
         state = "joined";
         details = directJoin.pendingScreening
           ? "Replacement member joined directly and is pending Discord's server-rules screening."
-          : "Replacement member joined through the Dcord Join API with its assigned Onliner proxy.";
+          : "Replacement member joined through the Salta7 Join API.";
       }
     } else if (normalizedJoinMethod === "experimental_join") {
       if (config.orderBotId) await loadCommunityAccessToken(member, config);
@@ -8203,6 +8179,10 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
     }
   } catch (error) {
     details = error instanceof Error ? error.message : details;
+    if (normalizedJoinMethod === "directly" && error?.directJoinDeferred) {
+      botPauseIssue = { status: "PAUSED", waitingCode: error.directJoinWaitingCode || "salta7_join_pending",
+        details, memberDetails: details };
+    }
     if (config.orderBotId && error?.statusCode === 429) {
       botPauseIssue = { status: "PAUSED", waitingCode: "order_bot_authorization_rate_limited",
         details: "Discord is limiting order bot authorizations. Wait before resuming delivery.", memberDetails: "Waiting to authorize the order bot." };
@@ -8236,7 +8216,8 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
     await client.query("BEGIN");
     const tracked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [orderId]);
     const order = tracked.rows[0]?.payload;
-    if (!order || order.provider !== "community" || !Array.isArray(order.communityResults)) {
+    if (!order || order.provider !== "community" || !Array.isArray(order.communityResults)
+      || ["CANCELLED", "TERMINATED"].includes(String(order.status ?? "").toUpperCase())) {
       await client.query("ROLLBACK");
       return;
     }
@@ -9272,6 +9253,7 @@ async function initializeDatabase() {
   await pool.query(BOT_POOL_STORAGE_SQL);
   await pool.query(BOT_AUTHORIZATION_STORAGE_SQL);
   await pool.query(BOT_SYNC_STORAGE_SQL);
+  await pool.query(COMMUNITY_DIRECT_JOIN_STORAGE_SQL);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS community_order_worker_leases (
       order_id TEXT PRIMARY KEY,
@@ -12202,7 +12184,7 @@ app.get("/api/community/availability", requireSession, async (req, res, next) =>
     if (!enabledJoinMethods.includes(joinMethod)) {
       return res.status(409).json({ message: "This join method is disabled for the selected category." });
     }
-    if (joinMethod === "directly") await loadDcordApiKey();
+    if (joinMethod === "directly") await loadSalta7ApiKey();
     const inviteValue = String(req.query?.invite ?? "").trim();
     if (!isDiscordGuildId(inviteValue) && !extractDiscordInviteCode(inviteValue)) {
       return res.status(400).json({ message: "A valid Discord server ID or invite is required." });
@@ -12268,7 +12250,7 @@ async function createCommunityOrder(req, res, next) {
     const delay = Number.parseInt(req.body?.delay, 10);
     const speedProfile = normalizeCommunitySpeedProfile(req.body?.speedProfile);
     const joinMethod = normalizeCommunityJoinMethod(req.body?.joinMethod, "create_invite");
-    if (joinMethod === "directly") await loadDcordApiKey();
+    if (joinMethod === "directly") await loadSalta7ApiKey();
     const service = String(req.body?.service ?? "");
     if (!isCommunityServiceType(service) || !Number.isInteger(amount) || amount <= 0 || !Number.isInteger(delay) || delay < 1 || delay > 1200) {
       return res.status(400).json({ message: "A valid Members 2 mode, member amount and delay are required." });

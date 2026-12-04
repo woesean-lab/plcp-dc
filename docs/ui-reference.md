@@ -97,6 +97,8 @@ Members delivery lists keep Failed and Blocked deliveries last in both admin and
 
 ## UI copy
 
+Directly member delivery uses Salta7 Join API with our Members Stock account tokens and the existing Salta7 key in Settings. It requires no assigned Onliner proxy or delivery bot. Keep the existing join-method option cards, icon and interaction states; the category editor uses the same service wording. UI Kit's Assigned order bot example previews the Directly label. Accepted task IDs stay server-side and are reused after pause, restart or replacement recovery. Unconfirmed submissions pause delivery and retain the assigned account rather than submitting or replacing it again; confirmed per-account failures continue to the next member.
+
 Boost service offers Dcord and Salta7 for regular stock; Rotating supports Salta7 only. Keep the existing two-column layout on desktop and the single-column layout on narrow screens. UI Kit includes the Rotating selection and disabled provider state.
 
 Describe what a feature is or does in one short sentence. Use plain, factual wording without recommendations, walkthroughs or implementation details. Keep required limits, input formats and destructive consequences concise. Do not repeat headings or nearby labels.

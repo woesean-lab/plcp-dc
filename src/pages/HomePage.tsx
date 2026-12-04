@@ -805,7 +805,8 @@ export default function HomePage() {
   const selectedCommunityAmount = selectedCommunityAllocations.reduce((total, allocation) => total + allocation.amount, 0);
   const selectedCommunityReady = selectedCommunityCategory?.summary.ready ?? 0;
   const selectedCommunityOrderLimit = availabilityMaximum ?? selectedCommunityReady;
-  const selectedApiConfigured = selectedIsBoost ? (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured) : Boolean(communityStatus?.configured);
+  const selectedApiConfigured = selectedIsBoost ? (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured)
+    : Boolean(communityStatus?.configured) && (effectiveCommunityJoinMethod !== "directly" || salta7Configured);
   const selectedCanCreate = selectedApiConfigured && (
     !selectedIsCommunity || (
       Boolean(form.serverId.trim()) &&
@@ -3943,7 +3944,7 @@ export default function HomePage() {
                                   onClick={() => setForm((current) => ({ ...current, communityJoinMethod: "directly" }))}
                                 >
                                   <UserPlus className="h-4 w-4" aria-hidden="true" />
-                                  <span><strong>Directly</strong><small>Dcord Join API · No bot required</small></span>
+                                  <span><strong>Directly</strong><small>Salta7 Join API · No bot required</small></span>
                                   {form.communityJoinMethod === "directly" ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
                                 </button>
                               </div>
@@ -3962,7 +3963,7 @@ export default function HomePage() {
                               {form.communityJoinMethod === "directly" ? (
                                 <p className="community-experimental-join-note">
                                   <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Proxy-based member delivery without the bot.
+                                  Joins your stock accounts through Salta7 without a bot.
                                 </p>
                               ) : null}
                             </div>
@@ -4072,7 +4073,8 @@ export default function HomePage() {
                     <Button asChild variant="secondary" className="max-sm:w-full">
                       <Link to="/console?tab=settings">
                         <Settings2 className="h-4 w-4" aria-hidden="true" />
-                        Configure {selectedIsBoost ? form.boostProvider === "salta7" ? "Salta7" : "Dcord" : "Members bot"}
+                        Configure {selectedIsBoost ? form.boostProvider === "salta7" ? "Salta7" : "Dcord"
+                          : communityStatus?.configured && effectiveCommunityJoinMethod === "directly" ? "Salta7" : "Members bot"}
                       </Link>
                     </Button>
                   ) : null}
@@ -4993,7 +4995,7 @@ export default function HomePage() {
                   {([
                     { key: "create_invite", label: "Create Invite", detail: "Bot creates and uses an invite", icon: Bot },
                     { key: "experimental_join", label: "Experimental Join", detail: "Apply to Join approval flow", icon: ListChecks },
-                    { key: "directly", label: "Directly", detail: "Dcord API without the bot", icon: UserPlus }
+                    { key: "directly", label: "Directly", detail: "Salta7 Join API without the bot", icon: UserPlus }
                   ] as const).map((option) => {
                     const enabled = communityCategoryDraft.joinMethods.includes(option.key);
                     const Icon = option.icon;

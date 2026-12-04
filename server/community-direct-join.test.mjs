@@ -1,0 +1,192 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
+import { createSalta7Client } from "./salta7.mjs";
+
+const runtime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
+const user = "234567890123456789", guild = "345678901234567890";
+const token = "A".repeat(24) + ".abcdef." + "B".repeat(30);
+const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const code = name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(ast);
+
+test("Salta Directly persists jobs, recovers safely and keeps account failures separate from provider failures", { skip: !fs.existsSync(runtime) }, async t => {
+  const { PGlite } = await import(runtime.href);
+  const db = new PGlite();
+  await db.exec(COMMUNITY_DIRECT_JOIN_STORAGE_SQL);
+  await db.exec("CREATE TABLE tracked_orders (uniqid TEXT PRIMARY KEY, payload JSONB)");
+  const pool = { query: async (...args) => { const result = await db.query(...args); return { ...result, rowCount: result.affectedRows ?? result.rows.length }; } };
+  async function fixture(options = {}) {
+    await db.exec("TRUNCATE tracked_orders, community_direct_join_tasks");
+    const order = { uniqid: "order", provider: "community", status: "PROCESS", serverId: guild, joinMethod: "directly",
+      communityResults: [{ discordUserId: user, state: "joining" }] };
+    const saveOrder = () => db.query("INSERT INTO tracked_orders VALUES ($1,$2::jsonb) ON CONFLICT (uniqid) DO UPDATE SET payload=$2::jsonb", [order.uniqid, JSON.stringify(order)]);
+    await saveOrder();
+    let time = 0;
+    const calls = [];
+    const client = createSalta7Client({ loadKey: async () => "private-api-key", now: () => time, sleep: async ms => { time += ms; }, pollMs: 1, maxWaitMs: 2,
+      fetch: async (url, init) => {
+        calls.push({ path: url.pathname, ...init });
+        if (options.fetch) return options.fetch(url, init);
+        if (url.pathname === "/task/create") return Response.json({ job_id: "salta-job" });
+        if (url.pathname === "/task/status") return Response.json({ job_id: "salta-job", total: 1, status: options.running ? "running" : "completed" });
+        return Response.json({ job_id: "salta-job", items: [{ line: token, status: options.itemStatus || "joined" }] });
+      } });
+    const member = { discord_user_id: user, encrypted_account_token: "encrypted" };
+    const input = { orderId: order.uniqid, guildId: guild, invite: "invite-code", member };
+    const makeJoin = () => createCommunityDirectJoin({ pool, client, decrypt: () => `person@example.com:password:${token}:2FA` });
+    return { order, saveOrder, calls, input, makeJoin, options, join: makeJoin(), posts: () => calls.filter(call => call.method === "POST") };
+  }
+  try {
+    await t.test("uses our bare token with Join, no proxy, quantity, bot or boost fields; saved completion is replayed without another POST", async () => {
+      const f = await fixture();
+      assert.deepEqual(await f.join(f.input), { alreadyMember: false, pendingScreening: false });
+      assert.deepEqual(JSON.parse(f.posts()[0].body), { tool: "join", invite: "invite-code", tokens: [token] });
+      assert.deepEqual(await f.makeJoin()(f.input), { alreadyMember: false, pendingScreening: false });
+      assert.equal(f.posts().length, 1);
+      const tasks = (await db.query("SELECT * FROM community_direct_join_tasks")).rows;
+      assert.equal(tasks[0].job_id, "salta-job");
+      for (const secret of [token, "password", "person@example.com", "private-api-key"]) assert.ok(!JSON.stringify(tasks).includes(secret));
+    });
+    await t.test("already_in is not counted as a newly delivered member", async () => {
+      const f = await fixture({ itemStatus: "already_in" });
+      assert.equal((await f.join(f.input)).alreadyMember, true);
+    });
+    await t.test("accepted pending tasks resume after a new worker is created using GET only", async () => {
+      const f = await fixture({ running: true });
+      await assert.rejects(f.join(f.input), error => error.directJoinDeferred);
+      f.options.running = false;
+      assert.equal((await f.makeJoin()(f.input)).alreadyMember, false);
+      assert.equal(f.posts().length, 1);
+    });
+    await t.test("unconfirmed submissions and an interrupted submission intent never POST twice", async () => {
+      const f = await fixture({ fetch: async () => { throw new Error("lost connection"); } });
+      await assert.rejects(f.join(f.input), error => error.directJoinDeferred);
+      await assert.rejects(f.makeJoin()(f.input), error => error.directJoinDeferred);
+      assert.equal(f.posts().length, 1);
+      await db.query("UPDATE community_direct_join_tasks SET state='submitting'");
+      await assert.rejects(f.makeJoin()(f.input), error => error.directJoinDeferred);
+      assert.equal(f.posts().length, 1);
+    });
+    await t.test("provider key/balance/capacity rejection defers without disabling the account; resume can try after configuration is fixed", async () => {
+      for (const status of [401, 403, 429, 503]) {
+        const options = { fetch: async () => Response.json({ detail: "Temporarily rejected" }, { status }) };
+        const f = await fixture(options);
+        await assert.rejects(f.join(f.input), error => error.directJoinDeferred && !error.accountTokenInvalid);
+        options.fetch = null;
+        assert.equal((await f.makeJoin()(f.input)).alreadyMember, false);
+        assert.equal(f.posts().length, 2);
+      }
+    });
+    await t.test("confirmed per-account failures settle, and only an explicit retry creates a fresh attempt", async () => {
+      const f = await fixture({ itemStatus: "invalid" });
+      await assert.rejects(f.join(f.input), error => error.accountTokenInvalid && !error.directJoinDeferred);
+      await assert.rejects(f.makeJoin()(f.input), error => error.accountTokenInvalid);
+      assert.equal(f.posts().length, 1);
+      f.order.communityResults[0].retryAttempt = 1; await f.saveOrder();
+      await assert.rejects(f.makeJoin()(f.input), error => error.accountTokenInvalid);
+      assert.equal(f.posts().length, 2);
+    });
+    await t.test("server restrictions retain the account and permit a fresh task when delivery resumes", async () => {
+      const f = await fixture({ itemStatus: "invites_paused" });
+      await assert.rejects(f.join(f.input), error => error.directJoinDeferred && error.directJoinWaitingCode === "salta7_join_server_blocked");
+      f.options.itemStatus = "joined";
+      assert.equal((await f.makeJoin()(f.input)).alreadyMember, false);
+      assert.equal(f.posts().length, 2);
+    });
+    await t.test("paused/cancelled/stale member work cannot submit a new task", async () => {
+      const f = await fixture();
+      for (const status of ["PAUSED", "CANCELLED"]) {
+        f.order.status = status; await f.saveOrder();
+        await assert.rejects(f.join(f.input), error => error.directJoinDeferred);
+      }
+      f.order.status = "PROCESS"; f.order.communityResults[0].state = "joined"; await f.saveOrder();
+      await assert.rejects(f.join(f.input), error => error.directJoinDeferred);
+      assert.equal(f.calls.length, 0);
+    });
+    await t.test("parallel workers claim one submission and a second worker cannot steal it", async () => {
+      let release, reached;
+      const gate = new Promise(resolve => { release = resolve; });
+      const entered = new Promise(resolve => { reached = resolve; });
+      const f = await fixture({ fetch: async url => {
+        if (url.pathname === "/task/create") { reached(); await gate; return Response.json({ job_id: "salta-job" }); }
+        if (url.pathname === "/task/status") return Response.json({ job_id: "salta-job", total: 1, status: "completed" });
+        return Response.json({ job_id: "salta-job", items: [{ line: token, status: "joined" }] });
+      } });
+      const first = f.join(f.input); await entered;
+      await assert.rejects(f.makeJoin()(f.input), error => error.directJoinDeferred);
+      release(); await first;
+      assert.equal(f.posts().length, 1);
+    });
+  } finally { await db.close(); }
+});
+
+test("replacement defers an uncertain Directly join without releasing or invalidating its stock account", async () => {
+  let saved;
+  const order = { uniqid: "order", provider: "community", joinMethod: "directly", status: "PROCESS", amount: 1,
+    communityResults: [{ discordUserId: user, state: "replacing" }] };
+  const query = async (sql, params) => {
+    if (sql.startsWith("SELECT payload")) return { rows: [{ payload: order }] };
+    if (sql.startsWith("UPDATE tracked_orders")) saved = JSON.parse(params[1]);
+    assert.ok(!sql.includes("UPDATE community_oauth_joins"));
+    return { rows: [] };
+  };
+  const scope = { Error, pool: { query, connect: async () => ({ query, release() {} }) }, normalizeCommunityJoinMethod: value => value,
+    joinCommunityDirectly: async (...args) => { assert.equal(args[3], "order"); throw Object.assign(new Error("Waiting for Salta7"), { directJoinDeferred: true }); },
+    communityJoinMethodUsesAccountToken: () => true, isCommunityAccountTokenInvalid: () => false,
+    getCommunityOrderJoinMethod: () => "directly", createCommunityBotInvite: () => null };
+  vm.runInNewContext(`${code("processCommunityReplacement")}; this.run = processCommunityReplacement;`, scope);
+  await scope.run("order", 0, { discord_user_id: user }, { guildId: guild }, "directly", "invite");
+  assert.equal(saved.status, "PAUSED"); assert.equal(saved.waitingCode, "salta7_join_pending");
+  assert.equal(saved.communityResults[0].state, "queued");
+  assert.equal(saved.communityResults[0].authorizationStatus, undefined);
+});
+
+test("Directly wrapper uses Salta without reading Onliner proxies or calling Dcord", async () => {
+  let input;
+  const run = vm.runInNewContext(`(${code("joinCommunityDirectly")})`, {
+    extractDiscordInviteCode: () => "code", communityDirectJoin: async value => { input = value; return { alreadyMember: false }; }
+  });
+  await run({ guildId: guild }, "discord.gg/code", { encrypted_account_token: "encrypted" }, "order");
+  assert.equal(input.orderId, "order"); assert.equal(input.guildId, guild); assert.equal(input.invite, "code");
+});
+
+test("real delivery skips a confirmed account failure but retains every reservation when a Salta task is uncertain", async () => {
+  for (const uncertain of [false, true]) {
+    let order = { uniqid: "order", provider: "community", status: "PROCESS", serverId: guild, joinMethod: "directly", amount: 2, delay: 1,
+      communityResults: [{ discordUserId: user, state: "queued" }, { discordUserId: "next-member", state: "queued" }] };
+    const stockUpdates = [], attempts = [];
+    const query = async (sql, params = []) => {
+      if (sql.startsWith("SELECT payload FROM")) return { rows: [{ payload: structuredClone(order) }], rowCount: 1 };
+      if (sql.startsWith("SELECT payload->>")) return { rows: [{ status: order.status, delay: "1", added: order.added, speed_profile: "safe" }], rowCount: 1 };
+      if (sql.includes("UPDATE community_oauth_joins")) stockUpdates.push(params);
+      if (sql.includes("SET payload = $2::jsonb")) order = JSON.parse(params[1]);
+      return { rows: [], rowCount: 1 };
+    };
+    const scope = { Error, pool: { query, connect: async () => ({ query, release() {} }) },
+      getCommunityOrderJoinMethod: () => "directly", normalizeCommunitySpeedProfile: () => "safe", getCommunitySpeedDelay: () => 0,
+      communityMemberPresenceCache: new Map(), updateCommunityMemberServerMembershipCache() {}, createCommunityBotInvite: () => null,
+      communityJoinMethodUsesAccountToken: () => true, isCommunityAccountTokenInvalid: error => error.accountTokenInvalid === true,
+      joinCommunityDirectly: async (_config, _invite, member, orderId) => {
+        assert.equal(orderId, "order"); attempts.push(member.discord_user_id);
+        if (member.discord_user_id === user) throw Object.assign(new Error(uncertain ? "Waiting for Salta7" : "Salta7: invalid."),
+          uncertain ? { directJoinDeferred: true } : { accountTokenInvalid: true });
+        return { alreadyMember: false };
+      } };
+    vm.runInNewContext(`${code("resetCommunityResultVerification")}\n${code("runCommunityOrder")};this.run=runCommunityOrder;`, scope);
+    await scope.run(structuredClone(order), [{ discord_user_id: user }, { discord_user_id: "next-member" }], { guildId: guild });
+    if (uncertain) {
+      assert.equal(order.status, "PAUSED"); assert.equal(order.waitingCode, "salta7_join_pending");
+      assert.ok(order.communityResults.every(result => result.state === "queued"));
+      assert.equal(stockUpdates.length, 0); assert.deepEqual(attempts, [user]);
+    } else {
+      assert.equal(order.status, "PARTIAL"); assert.equal(order.added, 1);
+      assert.deepEqual(order.communityResults.map(result => result.state), ["failed", "joined"]);
+      assert.equal(stockUpdates[0][2], true); assert.equal(stockUpdates[1][2], false);
+      assert.deepEqual(attempts, [user, "next-member"]);
+    }
+  }
+});

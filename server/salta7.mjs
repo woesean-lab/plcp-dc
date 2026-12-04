@@ -112,6 +112,7 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
               slots: count, boostCount: count, boost: count > 0, boosted: count >= 2,
               boostMessage: `Salta7: ${/^[a-z_]{1,40}$/.test(status) ? status.replaceAll("_", " ") : "task finished"}${tool === "boost" ? ` · ${count}/2 boosts` : ""}.`,
               serverBlocked: ["invites_paused", "guild_limited", "invalid_invite", "invite_expired"].includes(status),
+              ...(tool === "join" ? { providerStatus: /^[a-z_]{1,40}$/.test(status) ? status : "failed", alreadyMember: status === "already_in" } : {}),
               dcordTaskId: jobId, dcordTaskStatus: state, taskPending: false, transportUncertain: false };
           }
         } catch { /* Recheck the accepted job; never recreate it on a polling error. */ }
