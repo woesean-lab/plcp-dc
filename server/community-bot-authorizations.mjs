@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { describeBotSyncPause } from "./community-sync-route.mjs";
+import { describeBotSyncFailure } from "./community-sync-route.mjs";
 
 export const BOT_AUTHORIZATION_STORAGE_SQL = `CREATE TABLE IF NOT EXISTS community_bot_authorization_jobs (
   id TEXT PRIMARY KEY,
@@ -83,14 +83,12 @@ export function createBotAuthorizations({ pool, getConfig, loadBot, token, encry
         await token(config, members.rows[0]);
         progress.succeeded++;
       } catch (error) {
-        if (error.statusCode === 429 || error.oauthRefreshTransient) {
-          status = "paused";
-          progress.pauseReason = describeBotSyncPause(error, null, userId);
-          progress.details = progress.pauseReason.message;
-        } else {
-          progress.failed++;
-          if (progress.errors.length < 25) progress.errors.push({ userId, message: error.message || "Authorization failed." });
-        }
+        progress.failed++;
+        const message = error.statusCode === 429 || error.oauthRefreshTransient || error.statusCode >= 500
+          ? describeBotSyncFailure(error, null, userId).message : error.message || "Authorization failed.";
+        if (progress.errors.length < 25) progress.errors.push({ userId, message });
+        delete progress.pauseReason;
+        delete progress.details;
       }
       if (status !== "paused") progress.processed++;
       if (progress.processed >= progress.total) status = "completed";

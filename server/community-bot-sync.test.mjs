@@ -76,50 +76,43 @@ test("default bot uses the same durable sync and considers only its shared grant
   assert.equal((await api.latest(shared)).succeeded, 2);
 }));
 
-test("429 pauses without consuming an account; a resumed job continues and counts independent failures", options, () => fixture(async ({ api, add, setBehavior }) => {
-  await add(0); await add(1);
-  await api.start(bot);
+test("429 is recorded as a failed account and the same sync continues without Resume", options, () => fixture(async ({ api, add, setBehavior, calls }) => {
+  await add(0); await add(1); await add(2); await api.start(bot);
   setBehavior(async () => { throw Object.assign(Error("Rate limited"), { statusCode: 429 }); });
   await api.tick();
-  assert.equal((await api.latest(bot)).status, "paused"); assert.equal((await api.latest(bot)).processed, 0);
-  await api.resume(bot);
+  const first = await api.latest(bot);
+  assert.equal(first.status, "queued"); assert.equal(first.processed, 1); assert.equal(first.failed, 1);
+  assert.match(first.errors[0].message, /HTTP 429.*skipped/);
   setBehavior(async () => { throw Error("Account unavailable"); }); await api.tick();
   setBehavior(async () => {}); await api.tick();
   const job = await api.latest(bot);
-  assert.equal(job.status, "completed"); assert.equal(job.failed, 1); assert.equal(job.succeeded, 1);
+  assert.equal(job.status, "completed"); assert.equal(job.failed, 2); assert.equal(job.succeeded, 1);
+  assert.deepEqual(calls.map(call => call.userId), ids.slice(0, 3));
 }));
 
-test("pause cause survives reopening, reaches background notifications and stays in route history after resume", options, () => fixture(async ({ api, controller, add, setBehavior, db }) => {
-  await add(0); await api.start(bot);
+test("skipped proxy errors survive reopening and stay in route history while the next account succeeds", options, () => fixture(async ({ api, controller, add, setBehavior, db }) => {
+  await add(0); await add(1); await api.start(bot);
   setBehavior(async config => {
     await config.onSyncRoute({ mode: "refresh", transport: "proxy", source: "linked", proxyUrl: "socks5://private-user:private-password@proxy.example:1080/private?token=private-token" });
     throw Object.assign(Error("private access-token refresh-token client-secret"), { oauthRefreshTransient: true, cause: Object.assign(Error("private credentials"), { code: "ECONNRESET" }) });
   });
   await api.tick();
-  const paused = await controller().latest(bot);
-  assert.equal(paused.status, "paused");
-  assert.equal(paused.processed, 0);
-  assert.equal(paused.failed, 0);
-  assert.equal(paused.pauseReason.code, "ECONNRESET");
-  assert.match(paused.details, /OAuth token refresh.*ECONNRESET/);
-  assert.deepEqual(paused.route.failure, paused.pauseReason);
-  assert.deepEqual(paused.routes[0].failure, paused.pauseReason);
-  const notification = (await controller().notifications()).find(job => job.id === paused.id);
-  assert.deepEqual(notification.pauseReason, paused.pauseReason);
-  assert.equal(notification.details, paused.details);
-  assert.doesNotMatch(JSON.stringify(paused) + JSON.stringify(notification), /private|password|access-token|refresh-token|client-secret/);
-  const payload = (await db.query("SELECT payload FROM community_bot_sync_jobs WHERE id=$1", [paused.id])).rows[0].payload;
+  const failed = await controller().latest(bot);
+  assert.equal(failed.status, "queued"); assert.equal(failed.processed, 1); assert.equal(failed.failed, 1);
+  assert.equal(failed.pauseReason, undefined); assert.equal(failed.details, undefined);
+  assert.equal(failed.route.status, "failed"); assert.equal(failed.route.failure.code, "ECONNRESET");
+  assert.match(failed.errors[0].message, /OAuth token refresh failed:.*ECONNRESET.*skipped/);
+  assert.deepEqual(failed.routes[0].failure, failed.route.failure);
+  const notification = (await controller().notifications()).find(job => job.id === failed.id);
+  assert.equal(notification.status, "queued"); assert.equal(notification.failed, 1);
+  assert.doesNotMatch(JSON.stringify(failed) + JSON.stringify(notification), /private|password|access-token|refresh-token|client-secret/);
+  const payload = (await db.query("SELECT payload FROM community_bot_sync_jobs WHERE id=$1", [failed.id])).rows[0].payload;
   assert.doesNotMatch(JSON.stringify(payload), /private|password|access-token|refresh-token|client-secret/);
-  const resumed = await controller().resume(bot);
-  assert.equal(resumed.pauseReason, undefined);
-  assert.equal(resumed.details, undefined);
   setBehavior(async config => { await config.onSyncRoute({ mode: "refresh", transport: "server" }); });
   await controller().tick();
   const completed = await controller().latest(bot);
-  assert.equal(completed.status, "completed");
-  assert.equal(completed.pauseReason, undefined);
-  assert.equal(completed.route.failure, undefined);
-  assert.equal(completed.routes[1].failure.code, "ECONNRESET");
+  assert.equal(completed.status, "completed"); assert.equal(completed.succeeded, 1); assert.equal(completed.failed, 1);
+  assert.equal(completed.route.failure, undefined); assert.equal(completed.routes[1].failure.code, "ECONNRESET");
 }));
 
 test("retry failed preserves every failed ID beyond the 25 public details and excludes successful accounts", options, () => fixture(async ({ api, add, setBehavior, calls }) => {
@@ -134,6 +127,38 @@ test("retry failed preserves every failed ID beyond the 25 public details and ex
   for (let index = 0; index < 27; index++) await api.tick();
   assert.equal((await api.latest(bot)).succeeded, 27);
   assert.ok(!calls.slice(28).some(call => call.userId === ids[27]));
+}));
+
+test("502, 503, proxy timeout, transient refresh and 429 each skip exactly one account and remain retryable", options, () => fixture(async ({ api, add, setBehavior, calls }) => {
+  for (let i = 0; i < 6; i++) await add(i);
+  const errors = [
+    { statusCode: 502, syncErrorSource: "proxy_connect", syncProxyTunnelStatus: 502 },
+    { statusCode: 503 },
+    { oauthRefreshTransient: true, cause: Object.assign(Error("private proxy secret"), { code: "ETIMEDOUT" }) },
+    { oauthRefreshTransient: true },
+    { statusCode: 429 }
+  ];
+  setBehavior(async (config, member) => {
+    await config.onSyncRoute({ mode: "refresh", transport: "proxy", proxyUrl: "http://u:p@proxy.example:8080" });
+    const index = ids.indexOf(member.discord_user_id);
+    if (index < errors.length) throw Object.assign(Error("private credentials"), errors[index]);
+  });
+  await api.start(bot);
+  for (let i = 0; i < 6; i++) {
+    await api.tick();
+    assert.equal((await api.latest(bot)).processed, i + 1);
+    assert.notEqual((await api.latest(bot)).status, "paused");
+  }
+  const done = await api.latest(bot);
+  assert.equal(done.status, "completed"); assert.equal(done.failed, 5); assert.equal(done.succeeded, 1);
+  assert.equal(done.errors.length, 5);
+  assert.deepEqual(calls.map(call => call.userId), ids.slice(0, 6));
+  assert.doesNotMatch(JSON.stringify(done), /private credentials|private proxy secret|u:p/);
+  setBehavior(async () => {});
+  assert.equal((await api.start(bot, { retryFailed: true })).total, 5);
+  for (let i = 0; i < 5; i++) await api.tick();
+  assert.equal((await api.latest(bot)).succeeded, 5);
+  assert.deepEqual(calls.slice(6).map(call => call.userId), ids.slice(0, 5));
 }));
 
 test("cancel keeps in-flight results and does not start more accounts or overlap a replacement job", options, () => fixture(async ({ api, controller, add, setBehavior, calls }) => {
@@ -170,13 +195,13 @@ test("expired worker leases recover after restart and a stale worker cannot over
   assert.equal(job.failed, 1); assert.equal(job.succeeded, 0); assert.equal(job.processed, 1);
 }));
 
-test("configuration changes and transient failures pause without consuming the remaining stock", options, () => fixture(async ({ api, add, setConfig, setBehavior }) => {
+test("configuration changes remain paused, while account transport failures are counted and skipped", options, () => fixture(async ({ api, add, setConfig, setBehavior }) => {
   await add(0); await api.start(bot);
   setConfig({ configured: true, clientId: shared, guildId: other }); await api.tick();
   assert.equal((await api.latest(bot)).status, "paused"); assert.equal((await api.latest(bot)).processed, 0);
   setConfig({ configured: true, clientId: shared, guildId: guild }); await api.resume(bot);
   setBehavior(async () => { throw Object.assign(Error("Temporary refresh failure"), { oauthRefreshTransient: true }); }); await api.tick();
-  assert.equal((await api.latest(bot)).status, "paused"); assert.equal((await api.latest(bot)).failed, 0);
+  assert.equal((await api.latest(bot)).status, "completed"); assert.equal((await api.latest(bot)).failed, 1); assert.equal((await api.latest(bot)).processed, 1);
 }));
 
 test("existing paused category jobs remain visible and controllable from the sync API", options, () => fixture(async ({ api, add, db }) => {
@@ -239,7 +264,7 @@ test("invalid, deleted or other-guild categories cannot preview or create a job;
 test("paused category jobs resume in their original scope and retries cannot switch to another category", options, () => fixture(async ({ api, add, setBehavior, calls }) => {
   await add(0, "new"); await add(1, "online");
   await api.start(bot, { categoryId: "new" });
-  setBehavior(async () => { throw Object.assign(Error("Limited"), { statusCode: 429 }); }); await api.tick();
+  setBehavior(async () => { throw Object.assign(Error("Bot configuration unavailable"), { syncConfigurationInvalid: true }); }); await api.tick();
   const paused = await api.latest(bot); assert.equal(paused.status, "paused"); assert.equal(paused.categoryId, "new");
   await assert.rejects(api.start(bot, { categoryId: "online" }), error => error.statusCode === 409);
   await api.resume(bot); setBehavior(async () => { throw Error("Failed account"); }); await api.tick();
@@ -310,14 +335,13 @@ test("connection routes are visible before Discord work and survive completion w
   const feed = await api.notifications(); assert.equal(feed[0].route, undefined, "account diagnostics stay out of global notifications");
 }));
 
-test("route history is capped and paused refresh can finish with a different authorization route", options, () => fixture(async ({ api, add, setBehavior }) => {
+test("route history is capped and failed refresh does not prevent the next authorization route", options, () => fixture(async ({ api, add, setBehavior }) => {
   for (let index = 0; index < 28; index++) await add(index);
   await api.start(bot);
   setBehavior(async settings => { await settings.onSyncRoute({ mode: "refresh", transport: "server" }); throw Object.assign(Error("Limited"), { statusCode: 429 }); });
   await api.tick();
   const paused = await api.latest(bot);
-  assert.equal(paused.route.mode, "refresh"); assert.equal(paused.route.status, "paused"); assert.equal(paused.processed, 0);
-  await api.resume(bot);
+  assert.equal(paused.route.mode, "refresh"); assert.equal(paused.route.status, "failed"); assert.equal(paused.processed, 1); assert.equal(paused.failed, 1);
   setBehavior(async settings => { await settings.onSyncRoute({ mode: "authorization", transport: "proxy", source: "linked", proxyUrl: "socks5://u:p@proxy.example:1080" }); });
   for (let index = 0; index < 28; index++) await api.tick();
   const done = await api.latest(bot);

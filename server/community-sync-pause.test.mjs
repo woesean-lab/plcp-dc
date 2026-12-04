@@ -1,10 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { describeBotSyncPause } from "./community-sync-route.mjs";
+import { describeBotSyncPause, describeBotSyncFailure } from "./community-sync-route.mjs";
 
 const route = { mode: "refresh", transport: "proxy" };
 const user = "123456789012345678";
 const now = new Date("2026-12-04T03:00:00Z");
+
+test("skipped account diagnostics retain the cause without instructing a paused job to Resume", () => {
+  const result = describeBotSyncFailure({ statusCode: 502, syncErrorSource: "proxy_connect", syncProxyTunnelStatus: 502 }, route, user, now);
+  assert.equal(result.kind, "proxy_gateway");
+  assert.equal(result.httpStatus, 502);
+  assert.match(result.message, /failed:.*CONNECT.*skipped.*next account/);
+  assert.doesNotMatch(result.message, /paused:|before resuming|Wait before/);
+});
 
 test("pause diagnostics distinguish proxy network failures, HTTP errors and retry delays", () => {
   for (const [code, kind] of [["ETIMEDOUT", "timeout"], ["ECONNRESET", "connection"], ["ECONNREFUSED", "connection"], ["ENOTFOUND", "dns"], ["EAI_AGAIN", "dns"], ["CERT_HAS_EXPIRED", "connection"]]) {
@@ -31,7 +39,7 @@ test("pause diagnostics distinguish proxy network failures, HTTP errors and retr
 
 test("untrusted response and exception data cannot enter persisted diagnostics", () => {
   const result = describeBotSyncPause({ message: "Authorization: Bearer access-secret; client_secret=secret; refresh_token=refresh-secret; password=private", stack: "stack-secret",
-    syncStage: "https://secret", syncDiscordCode: "code-secret", syncHttpStatus: "bad-secret", syncRetryAfterSeconds: Infinity,
+    syncStage: "https://secret", syncErrorSource: "source-secret", syncProxyTunnelStatus: "status-secret", syncDiscordCode: "code-secret", syncHttpStatus: "bad-secret", syncRetryAfterSeconds: Infinity,
     cause: { code: "password-secret", message: "user:pass@host" } }, route, user, now);
   assert.equal(result.kind, "unknown");
   assert.equal(result.code, undefined);

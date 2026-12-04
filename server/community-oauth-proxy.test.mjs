@@ -126,6 +126,15 @@ test("a rate limited or unavailable refresh preserves exact HTTP and safe diagno
   }
 });
 
+test("OAuth refresh carries proxy CONNECT origin through to pause diagnostics", async () => {
+  const f = fixture({ responses: [{ response: { ok: false, status: 502, syncErrorSource: "proxy_connect", syncProxyTunnelStatus: 502 }, payload: {} }] });
+  await assert.rejects(f.scope.refresh(f.settings, "old-refresh", f.member), error => {
+    assert.equal(error.syncErrorSource, "proxy_connect");
+    assert.equal(error.syncProxyTunnelStatus, 502);
+    return true;
+  });
+});
+
 test("an existing Sync job cannot refresh a proxy-less account through the server", async () => {
   const f = fixture({ savedProxy: null });
   await assert.rejects(f.scope.sync(f.settings, f.member), /no proxy.*sync window/);

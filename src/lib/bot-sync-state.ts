@@ -25,6 +25,6 @@ export function describeBotSyncError(message: string): { type: BotSyncErrorType;
   if (/verify your account|verification required|40002/i.test(message)) return { type: "verification", title: "Verification required", detail: "Discord requires account verification before this authorization can continue." };
   if (/code 4004|token.*(?:invalid|rejected)|rejected.*token|HTTP 401/i.test(message)) return { type: "credentials", title: "Authentication failed", detail: "Discord rejected the saved account credentials." };
   if (/timed? out|socket|proxy|gateway.*(?:closed|rejected)|ECONN/i.test(message)) return { type: "connection", title: "Connection failed", detail: "The account connection did not complete. Review the technical details before retrying." };
-  if (/429|rate.?limit/i.test(message)) return { type: "rate_limit", title: "Rate limited", detail: "Discord requested a pause before more requests." };
+  if (/429|rate.?limit/i.test(message)) return { type: "rate_limit", title: "Rate limited", detail: "Discord rate limited this account's request. Sync continues with the next account." };
   return { type: "other", title: "Authorization failed", detail: "This account could not be synced. Review the technical details." };
 }

@@ -680,6 +680,8 @@ async function requestDiscordThroughProxy(pathname, proxyUrl, init = {}) {
   };
 
   return new Promise((resolve, reject) => {
+    let proxyTunnelStatus;
+    let proxyConnected = false;
     const request = https.request(target, {
       method: init.method ?? "GET",
       headers,
@@ -697,7 +699,7 @@ async function requestDiscordThroughProxy(pathname, proxyUrl, init = {}) {
       });
       response.on("end", () => {
         const status = Number(response.statusCode) || 0;
-        recordDiscordOnlinerProxyHealth(normalizedProxyUrl, status !== 407);
+        recordDiscordOnlinerProxyHealth(normalizedProxyUrl, proxyTunnelStatus ? proxyTunnelStatus === 200 : status !== 407);
         const raw = Buffer.concat(chunks).toString("utf8");
         let payload = null;
         if (raw) {
@@ -708,15 +710,27 @@ async function requestDiscordThroughProxy(pathname, proxyUrl, init = {}) {
           }
         }
         resolve({
-          response: { status, ok: status >= 200 && status < 300, headers: response.headers },
+          response: { status, ok: status >= 200 && status < 300, headers: response.headers,
+            syncErrorSource: proxyTunnelStatus && proxyTunnelStatus !== 200 ? "proxy_connect"
+              : response.socket?.encrypted === true && response.socket?.authorized === true ? "discord_response" : "unknown",
+            ...(proxyTunnelStatus ? { syncProxyTunnelStatus: proxyTunnelStatus } : {}) },
           payload,
           rawText: raw
         });
       });
     });
+    request.on("proxyConnect", result => {
+      const status = Number(result?.statusCode);
+      if (Number.isInteger(status) && status >= 100 && status <= 599) proxyTunnelStatus = status;
+    });
+    request.on("proxy", () => { proxyConnected = true; });
     request.setTimeout(15_000, () => request.destroy(Object.assign(new Error("Discord proxy request timed out."), { code: "ETIMEDOUT" })));
     request.on("error", (error) => {
       recordDiscordOnlinerProxyHealth(normalizedProxyUrl, false);
+      error.syncErrorSource = proxyTunnelStatus && proxyTunnelStatus !== 200 ? "proxy_connect"
+        : proxyTunnelStatus === 200 || proxyConnected ? "tunnel_connection" : "proxy_connection";
+      if (proxyTunnelStatus) error.syncProxyTunnelStatus = proxyTunnelStatus;
+      if (proxyTunnelStatus && proxyTunnelStatus !== 200) error.syncHttpStatus = proxyTunnelStatus;
       reject(error);
     });
     if (body != null) request.write(body);
@@ -5286,7 +5300,8 @@ async function exchangeCommunityOAuthRefreshToken(config, refreshToken, member =
     if (proxyUrl) {
       try { return await requestDiscordThroughProxy("oauth2/token", proxyUrl, options); }
       catch (cause) {
-        throw Object.assign(new Error("OAuth refresh could not connect through the account's saved proxy. Check the proxy before resuming."), { oauthRefreshTransient: true, syncStage: "oauth_refresh", cause });
+        throw Object.assign(new Error("OAuth refresh could not connect through the account's saved proxy. Check the proxy before resuming."), { oauthRefreshTransient: true, syncStage: "oauth_refresh", cause,
+          syncErrorSource: cause?.syncErrorSource, syncHttpStatus: cause?.syncHttpStatus, syncProxyTunnelStatus: cause?.syncProxyTunnelStatus });
       }
     }
     const response = await fetch(`${discordApiBase}/oauth2/token`, options);
@@ -5303,6 +5318,8 @@ async function exchangeCommunityOAuthRefreshToken(config, refreshToken, member =
     const error = new Error(`OAuth refresh failed (HTTP ${response.status}): ${message}`);
     error.statusCode = response.status;
     error.syncHttpStatus = response.status;
+    error.syncErrorSource = response.syncErrorSource;
+    error.syncProxyTunnelStatus = response.syncProxyTunnelStatus;
     error.syncStage = "oauth_refresh";
     error.syncDiscordCode = payload?.code ?? payload?.error;
     error.syncRetryAfterSeconds = payload?.retry_after ?? (typeof response.headers?.get === "function" ? response.headers.get("retry-after") : response.headers?.["retry-after"]);
@@ -5347,6 +5364,8 @@ async function exchangeCommunityOAuthAuthorizationCode(config, code, redirectUri
     const message = String(payload?.error_description ?? payload?.message ?? payload?.error ?? "Discord rejected the OAuth code exchange.").trim();
     const error = new Error(`OAuth token exchange failed (HTTP ${response.status}): ${message}`);
     error.syncHttpStatus = response.status;
+    error.syncErrorSource = response.syncErrorSource;
+    error.syncProxyTunnelStatus = response.syncProxyTunnelStatus;
     error.syncStage = "oauth_exchange";
     error.syncDiscordCode = payload?.code ?? payload?.error;
     error.syncRetryAfterSeconds = payload?.retry_after ?? (typeof response.headers?.get === "function" ? response.headers.get("retry-after") : response.headers?.["retry-after"]);

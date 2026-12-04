@@ -56,19 +56,18 @@ test("selected accounts are category-scoped and invalid selection saves no job",
   assert.equal((await api.start(bot,{categoryId:"offline",discordUserIds:[two]},"url")).total,1);
 }));
 
-test("429 pauses without consuming the member, then resume continues; failures are counted independently", options, () => fixture(async ({api,setBehavior})=>{
+test("legacy 429 failure advances to the next account without pausing or resuming", options, () => fixture(async ({api,setBehavior,authorized})=>{
   await api.start(bot,{categoryId:"offline"},"url");
   setBehavior(async()=>{throw Object.assign(new Error("limited"),{statusCode:429});});
   await api.tick();
-  assert.equal((await api.latest(bot)).status,"paused");
-  assert.equal((await api.latest(bot)).processed,0);
-  await api.resume(bot);
-  setBehavior(async()=>{throw Error("Account unavailable");});
-  await api.tick();
+  assert.equal((await api.latest(bot)).status,"queued");
+  assert.equal((await api.latest(bot)).processed,1);
   assert.equal((await api.latest(bot)).failed,1);
+  assert.match((await api.latest(bot)).errors[0].message,/HTTP 429.*skipped/);
   setBehavior(async()=>{}); await api.tick();
   const job = await api.latest(bot);
   assert.equal(job.status,"completed"); assert.equal(job.succeeded,1); assert.equal(job.failed,1);
+  assert.deepEqual(authorized,[[bot,one],[bot,two]]);
 }));
 
 test("cancelled jobs do not start additional account work", options, () => fixture(async ({api,authorized})=>{

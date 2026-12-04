@@ -16,7 +16,7 @@ export function describeBotSyncRoute(input, userId, now = new Date()) {
 
 // Persist facts from a fixed vocabulary, never raw exceptions, response bodies,
 // request URLs, headers, tokens or proxy credentials.
-export function describeBotSyncPause(error, route, userId, now = new Date()) {
+export function describeBotSyncPause(error, route, userId, now = new Date(), outcome = "paused") {
   const networkCodes = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE",
     "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "ERR_TLS_CERT_ALTNAME_INVALID", "CERT_HAS_EXPIRED",
     "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "PROXY_AUTH_FAILED", "PROXY_HANDSHAKE_FAILED",
@@ -43,8 +43,15 @@ export function describeBotSyncPause(error, route, userId, now = new Date()) {
     : route?.mode === "refresh" ? "oauth_refresh" : route?.mode === "authorization" ? "authorization" : "unknown";
   const stageLabel = { oauth_refresh: "OAuth token refresh", oauth_identity: "OAuth permission check", oauth_exchange: "OAuth code exchange", authorization: "OAuth authorization", unknown: "Authorization" }[stage];
   const transport = route?.transport === "proxy" ? "proxy" : route?.transport === "server" ? "server" : "none";
+  const source = ["proxy_connect", "proxy_connection", "tunnel_connection", "discord_response"].includes(error?.syncErrorSource) ? error.syncErrorSource : "unknown";
+  const tunnelStatus = Number(error?.syncProxyTunnelStatus);
+  const proxyTunnelStatus = Number.isInteger(tunnelStatus) && tunnelStatus >= 100 && tunnelStatus <= 599 ? tunnelStatus : undefined;
   let kind = "unknown", reason = "The request could not be completed; no recognized HTTP or network code was returned.";
   if (error?.syncConfigurationInvalid) { kind = "configuration"; reason = "The bot or stock configuration is unavailable or changed."; }
+  else if (source === "proxy_connect") { kind = httpStatus === 407 ? "proxy_auth" : "proxy_gateway"; reason = httpStatus === 407 ? "The proxy rejected authentication before connecting to Discord." : "The proxy rejected the CONNECT tunnel. The OAuth request did not reach Discord."; }
+  else if (source === "discord_response" && httpStatus >= 500) { kind = "upstream"; reason = "The Discord HTTPS endpoint returned an error after the proxy tunnel was established."; }
+  else if (source === "proxy_connection") { kind = "connection"; reason = "The proxy connection failed before a tunnel to Discord was established."; }
+  else if (source === "tunnel_connection") { kind = "connection"; reason = "The connection failed after the proxy tunnel was established, before a verified HTTPS response."; }
   else if (httpStatus === 429) { kind = "rate_limit"; reason = "Discord rate limited the request."; }
   else if (httpStatus === 407 || code === "PROXY_AUTH_FAILED") { kind = "proxy_auth"; reason = "The proxy rejected authentication."; }
   else if (networkCode?.includes("TIMEOUT") || networkCode === "ETIMEDOUT") { kind = "timeout"; reason = `${transport === "proxy" ? "The account's proxy request" : "The request"} timed out.`; }
@@ -54,9 +61,16 @@ export function describeBotSyncPause(error, route, userId, now = new Date()) {
   else if (httpStatus || code) { kind = "oauth"; reason = "The OAuth request was rejected."; }
   else if (error?.syncInvalidResponse) { kind = "oauth"; reason = "Discord returned an incomplete OAuth response."; }
   const facts = [httpStatus ? `HTTP ${httpStatus}` : "", code || ""].filter(Boolean).join(" · ");
-  const advice = kind === "rate_limit" ? retryAfterSeconds ? `Retry after ${retryAfterSeconds}s.` : "Wait before resuming."
-    : transport === "proxy" && ["proxy_auth", "timeout", "dns", "connection"].includes(kind) ? "Check the account's proxy before resuming." : "Review the connection before resuming.";
+  const advice = outcome === "failed" ? "This account was skipped; sync will continue with the next account."
+    : kind === "rate_limit" ? retryAfterSeconds ? `Retry after ${retryAfterSeconds}s.` : "Wait before resuming."
+    : source === "discord_response" && httpStatus >= 500 ? "Retry later; the proxy tunnel was established."
+    : transport === "proxy" && ["proxy_gateway", "proxy_auth", "timeout", "dns", "connection"].includes(kind) ? "Check the account's proxy before resuming." : "Review the connection before resuming.";
   return { userId, kind, stage, transport, ...(httpStatus ? { httpStatus } : {}), ...(code ? { code } : {}),
+    source, ...(proxyTunnelStatus ? { proxyTunnelStatus } : {}),
     ...(retryAfterSeconds ? { retryAfterSeconds } : {}), recordedAt: now.toISOString(),
-    message: `${stageLabel} paused: ${reason}${facts ? ` (${facts})` : ""} ${advice}` };
+    message: `${stageLabel} ${outcome === "failed" ? "failed" : "paused"}: ${reason}${facts ? ` (${facts})` : ""} ${advice}` };
+}
+
+export function describeBotSyncFailure(error, route, userId, now = new Date()) {
+  return describeBotSyncPause(error, route, userId, now, "failed");
 }

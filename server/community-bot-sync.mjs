@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { estimateBotSyncRemaining, recordBotSyncTiming } from "./community-bot-sync-timing.mjs";
-import { describeBotSyncRoute, describeBotSyncPause } from "./community-sync-route.mjs";
+import { describeBotSyncRoute, describeBotSyncPause, describeBotSyncFailure } from "./community-sync-route.mjs";
 
 export const BOT_SYNC_STORAGE_SQL = `CREATE TABLE IF NOT EXISTS community_bot_sync_jobs (
   id TEXT PRIMARY KEY, client_id TEXT NOT NULL, payload JSONB NOT NULL, status TEXT NOT NULL,
@@ -191,6 +191,7 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
         if (!saved.rows.length) throw Object.assign(new Error("This sync worker no longer owns the account."), { syncConfigurationInvalid: true });
       };
       let status = "queued";
+      let accountFailure = null;
       try {
         let config;
         try {
@@ -203,17 +204,22 @@ export function createBotSync({ pool, getConfig, loadBot, decrypt, synchronize, 
         await synchronize({ ...config, redirectUri: progress.redirectUri, onSyncRoute }, member);
         progress.succeeded++;
       } catch (error) {
-        if (error.statusCode === 429 || error.oauthRefreshTransient || error.syncConfigurationInvalid || error.statusCode >= 500) {
+        if (error.syncConfigurationInvalid) {
           status = "paused";
           progress.pauseReason = describeBotSyncPause(error, route, userId);
           progress.details = progress.pauseReason.message;
         } else {
           progress.failed++; progress.failedIds.push(userId);
-          if (progress.errors.length < 25) progress.errors.push({ userId, message: String(error.message || "Authorization failed.").slice(0, 300) });
+          accountFailure = describeBotSyncFailure(error, route, userId);
+          const message = error.statusCode === 429 || error.oauthRefreshTransient || error.statusCode >= 500
+            ? accountFailure.message : String(error.message || "Authorization failed.").slice(0, 300);
+          if (progress.errors.length < 25) progress.errors.push({ userId, message });
+          delete progress.pauseReason;
+          delete progress.details;
         }
       }
       if (route) {
-        progress.route = { ...route, status: status === "paused" ? "paused" : progress.failedIds.includes(userId) ? "failed" : "succeeded", updatedAt: new Date().toISOString(), ...(status === "paused" ? { failure: progress.pauseReason } : {}) };
+        progress.route = { ...route, status: status === "paused" ? "paused" : progress.failedIds.includes(userId) ? "failed" : "succeeded", updatedAt: new Date().toISOString(), ...(status === "paused" ? { failure: progress.pauseReason } : accountFailure ? { failure: accountFailure } : {}) };
         progress.routes = [progress.route, ...(progress.routes ?? [])].slice(0, 25);
       } else delete progress.route;
       if (status !== "paused") { progress.processed++; recordBotSyncTiming(progress, accountStartedAt); }
