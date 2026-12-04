@@ -52,8 +52,8 @@ function fixture({ screening = "closed", validationError } = {}) {
 }
 
 const members = { ...payload, kind: 'members', amount: 1500, settings: { service: 'COMMUNITY-OFFLINE', categoryId: 'offline' } };
-test('Members integration forwards the selected Directly provider without silently changing it', async () => {
-  for (const directJoinProvider of ['pulcip', 'salta7']) {
+test('Members integration forwards the selected Directly service', async () => {
+  for (const directJoinProvider of ['salta7', 'dcord']) {
     const f = fixture();
     await f.call('POST', '/orders', { ...members, settings: { ...members.settings, joinMethod: 'directly', directJoinProvider } });
     assert.equal(f.creationRequest.body.directJoinProvider, directJoinProvider);

@@ -8,7 +8,7 @@ export type BoostDuration = 1 | 3;
 export type BoostStockPool = "regular" | "rotating";
 export type BoostProvider = "dcord" | "salta7";
 export type CommunityJoinMethod = "create_invite" | "experimental_join" | "directly";
-export type CommunityDirectProvider = "pulcip" | "salta7";
+export type CommunityDirectProvider = "salta7" | "dcord";
 
 export type CommunityMemberResult = {
   index: number;

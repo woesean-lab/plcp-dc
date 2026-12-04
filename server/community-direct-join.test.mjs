@@ -5,7 +5,6 @@ import vm from "node:vm";
 import ts from "typescript";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createSalta7Client } from "./salta7.mjs";
-import { communityDirectProvider } from "../shared/community-direct-providers.mjs";
 
 const runtime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
 const user = "234567890123456789", guild = "345678901234567890";
@@ -38,7 +37,7 @@ test("Salta Directly persists jobs, recovers safely and keeps account failures s
       } });
     const member = { discord_user_id: user, encrypted_account_token: "encrypted" };
     const input = { orderId: order.uniqid, guildId: guild, invite: "invite-code", member };
-    const makeJoin = () => createCommunityDirectJoin({ pool, client, decrypt: () => `person@example.com:password:${token}:2FA` });
+    const makeJoin = () => createCommunityDirectJoin({ pool, client, decrypt: () => `person@example.com:password:${token}:2FA`, dcordClient: options.dcordClient, loadDcordProxy: options.loadDcordProxy });
     return { order, saveOrder, calls, input, makeJoin, options, join: makeJoin(), posts: () => calls.filter(call => call.method === "POST") };
   }
   try {
@@ -122,6 +121,67 @@ test("Salta Directly persists jobs, recovers safely and keeps account failures s
       release(); await first;
       assert.equal(f.posts().length, 1);
     });
+    await t.test("Dcord uses its assigned proxy, persists the accepted task and resumes without creating another job", async () => {
+      const requests = []; let proxies = 0;
+      const f = await fixture({ loadDcordProxy: async () => { proxies++; return "assigned-proxy"; },
+        dcordClient: { run: async (accountToken, invite, options) => {
+          assert.equal(accountToken, token); assert.equal(invite, "invite-code"); assert.equal(options.boost, false);
+          requests.push(options);
+          if (!options.existingTaskId) {
+            assert.equal(options.proxy, "assigned-proxy"); await options.onTaskCreated("dcord-job");
+            return { status: "verifying", taskPending: true, transportUncertain: true, dcordTaskId: "dcord-job" };
+          }
+          assert.equal(options.existingTaskId, "dcord-job"); assert.equal(options.proxy, undefined);
+          return { status: "joined", success: true, joinStatus: "joined", dcordTaskId: "dcord-job" };
+        } } });
+      f.order.directJoinProvider = "dcord"; await f.saveOrder();
+      await assert.rejects(f.join(f.input), error => error.directJoinWaitingCode === "dcord_join_pending");
+      assert.deepEqual(await f.makeJoin()(f.input), { alreadyMember: false, pendingScreening: false });
+      assert.equal(requests.length, 2); assert.equal(proxies, 1); assert.equal(f.calls.length, 0);
+      const stored = (await db.query("SELECT * FROM community_direct_join_tasks")).rows[0];
+      assert.equal(stored.delivery_provider, "dcord"); assert.equal(stored.job_id, "dcord-job");
+      assert.ok(!JSON.stringify(stored).includes("assigned-proxy"));
+    });
+    await t.test("an existing provider task cannot be polled or recreated through the other service", async () => {
+      const f = await fixture({ running: true, dcordClient: { run: async () => assert.fail("Must not switch provider") } });
+      await assert.rejects(f.join(f.input), error => error.directJoinDeferred);
+      f.order.directJoinProvider = "dcord"; await f.saveOrder();
+      await assert.rejects(f.makeJoin()(f.input), error => error.directJoinWaitingCode === "direct_join_provider_mismatch");
+      assert.equal(f.posts().length, 1);
+    });
+    await t.test("a missing Dcord proxy cannot submit or strand a submission intent", async () => {
+      let ready = false;
+      const f = await fixture({ loadDcordProxy: async () => { if (!ready) throw Error("Missing assigned proxy"); return "proxy"; },
+        dcordClient: { run: async (_token, _invite, options) => { await options.onTaskCreated("job"); return { status: "joined", success: true, joinStatus: "joined", dcordTaskId: "job" }; } } });
+      f.order.directJoinProvider = "dcord"; await f.saveOrder();
+      await assert.rejects(f.join(f.input), /Missing assigned proxy/);
+      assert.equal((await db.query("SELECT * FROM community_direct_join_tasks")).rows.length, 0);
+      ready = true;
+      assert.equal((await f.makeJoin()(f.input)).alreadyMember, false); assert.equal(f.calls.length, 0);
+    });
+    await t.test("removed Pulcip history prevents duplicate delivery, while confirmed failures can use Salta", async () => {
+      for (const state of ["failed", "completed", "submitted"]) {
+        const f = await fixture();
+        await db.exec(`CREATE TABLE IF NOT EXISTS community_pulcip_join_tasks (
+          order_id TEXT, guild_id TEXT, discord_user_id TEXT, attempt TEXT, state TEXT, result JSONB, updated_at TIMESTAMPTZ DEFAULT NOW());
+          TRUNCATE community_pulcip_join_tasks`);
+        f.order.directJoinProvider = "pulcip"; await f.saveOrder();
+        await db.query("INSERT INTO community_pulcip_join_tasks (order_id,guild_id,discord_user_id,attempt,state,result) VALUES ($1,$2,$3,'0:0',$4,$5::jsonb)",
+          ["order", guild, user, state, JSON.stringify(state === "completed" ? { alreadyMember: false, pendingScreening: true } : { message: "Earlier rejection" })]);
+        if (state === "submitted") {
+          await assert.rejects(f.join(f.input), error => error.directJoinDeferred && error.directJoinWaitingCode === "legacy_join_unconfirmed");
+          f.order.communityResults[0].retryAttempt = 1; await f.saveOrder();
+          await assert.rejects(f.makeJoin()(f.input), error => error.directJoinDeferred);
+          assert.equal(f.calls.length, 0);
+        } else if (state === "completed") {
+          assert.deepEqual(await f.join(f.input), { alreadyMember: false, pendingScreening: true });
+          assert.equal(f.calls.length, 0);
+        } else {
+          assert.deepEqual(await f.join(f.input), { alreadyMember: false, pendingScreening: false });
+          assert.equal(f.posts().length, 1);
+        }
+      }
+    });
   } finally { await db.close(); }
 });
 
@@ -146,19 +206,15 @@ test("replacement defers an uncertain Directly join without releasing or invalid
   assert.equal(saved.communityResults[0].authorizationStatus, undefined);
 });
 
-test("Directly dispatcher keeps the saved provider for both new and legacy orders without falling back", async () => {
-  for (const provider of [undefined, "salta7", "pulcip"]) {
-    const calls = [];
-    const run = vm.runInNewContext(`(${code("joinCommunityDirectly")})`, {
-      pool: { query: async () => ({ rows: [{ payload: { directJoinProvider: provider } }] }) }, communityDirectProvider,
-      extractDiscordInviteCode: () => "code",
-      communityDirectJoin: async value => { calls.push(["salta7", value]); return { alreadyMember: false }; },
-      communityPulcipJoin: async value => { calls.push(["pulcip", value]); return { alreadyMember: false }; }
-    });
-    const result = await run({ guildId: guild }, "discord.gg/code", { encrypted_account_token: "encrypted" }, "order");
-    assert.equal(calls.length, 1); assert.equal(calls[0][0], provider || "salta7"); assert.equal(result.provider, provider || "salta7");
-    assert.equal(calls[0][1].orderId, "order"); assert.equal(calls[0][1].guildId, guild); assert.equal(calls[0][1].invite, "code");
-  }
+test("Directly uses Salta without any Gateway, Onliner or removed provider dependency", async () => {
+  const calls = [];
+  const run = vm.runInNewContext(`(${code("joinCommunityDirectly")})`, {
+    extractDiscordInviteCode: () => "code",
+    communityDirectJoin: async value => { calls.push(value); return { alreadyMember: false }; }
+  });
+  await run({ guildId: guild }, "discord.gg/code", { encrypted_account_token: "encrypted" }, "order");
+  assert.equal(calls.length, 1); assert.equal(calls[0].orderId, "order");
+  assert.equal(calls[0].guildId, guild); assert.equal(calls[0].invite, "code");
 });
 
 test("real delivery skips a confirmed account failure but retains every reservation when a Salta task is uncertain", async () => {

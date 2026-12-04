@@ -25,8 +25,8 @@ const original = (overrides = {}) => ({
 });
 const destination = { serverInfo: { guildId: '987654321098765432', guildName: 'New server' }, inviteValue: 'https://discord.gg/new', config: { clientId: 'bot', botToken: 'test-secret', orderBotId: 'source' } };
 
-test('remaining Directly delivery retains its selected provider', () => {
-  for (const directJoinProvider of ['pulcip', 'salta7']) {
+test('remaining Directly delivery retains its Dcord or Salta7 service', () => {
+  for (const directJoinProvider of ['salta7', 'dcord']) {
     const plan = planCommunityDeliveryTransfer(original({ joinMethod: 'directly', directJoinProvider }), destination, 'next', now, ['INVITES PAUSED']);
     assert.equal(plan.order.directJoinProvider, directJoinProvider);
     assert.equal(plan.order.joinMethod, 'directly');

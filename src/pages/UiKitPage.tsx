@@ -18,8 +18,6 @@ import { ReactionPanel, REACTION_MIXED_VALUE, type ReactionPanelRequest } from "
 import { OrderReactionOption } from "../components/OrderReactionOption";
 import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDialog";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
-import { CommunityDirectProviderField } from "../components/CommunityDirectProviderField";
-import type { CommunityDirectProvider } from "../../shared/community-direct-providers.mjs";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { RotatingDurationField } from "../components/RotatingDurationField";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
@@ -437,9 +435,9 @@ function BoostServiceExample() {
 }
 
 function DirectJoinServiceExample() {
-  const [provider, setProvider] = useState<CommunityDirectProvider>("pulcip");
+  const [provider, setProvider] = useState<BoostServiceChoice>("salta7");
   const [disabled, setDisabled] = useState(false);
-  return <div className="ui-ref-stack"><div className="ui-ref-row"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled join services" /><span>Disabled</span></div><CommunityDirectProviderField value={provider} onChange={setProvider} disabled={disabled} /></div>;
+  return <div className="ui-ref-stack"><div className="ui-ref-row"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled join services" /><span>Disabled</span></div><BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} /></div>;
 }
 
 function RotatingDurationExample() {
@@ -553,7 +551,7 @@ function OrderBotFieldExample() {
     <div className="settings-field-grid"><label className="settings-field"><span className="field-label">Sample bot name</span><Input aria-label="Sample bot name" value={name} onChange={event => setName(event.target.value)} /></label><FilterDropdown label="Sample bot assignment" value={assignment} onChange={setAssignment} options={[{ value: "automatic", label: "Automatic assignment" }, { value: "custom", label: "Custom bot" }, { value: "unnamed", label: "Assigned, name unavailable" }, { value: "none", label: "No bot assignment" }, { value: "directly", label: "Directly, no bot" }]} /></div>
     <div><span className="field-label">Admin order</span><div className="lookup-order-labels"><OrderStatusIndicator status="PROCESS" /><span className="lookup-service-name"><small>Service</small><strong>OAuth Online</strong><code>COMMUNITY-OFFLINE</code></span><OrderBotField order={order} /><span className="lookup-join-method" data-join-method={order.joinMethod}><small>Join method</small><strong><Bot className="h-3.5 w-3.5" />{order.joinMethod === "directly" ? "Directly" : "Create Invite"}</strong></span></div></div>
     <div><span className="field-label">Public Monitor</span><div className="monitor-order-labels"><OrderStatusIndicator status="PROCESS" /><span className="lookup-service-name"><small>Service</small><strong>OAuth Online</strong></span><OrderBotField order={order} /></div></div>
-    {assignment === "directly" ? <p className="community-experimental-join-note"><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />Pulcip or Salta7 · No bot required</p> : null}
+    {assignment === "directly" ? <p className="community-experimental-join-note"><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />Dcord or Salta7 · No bot required</p> : null}
   </div>;
 }
 
@@ -658,7 +656,7 @@ export default function UiKitPage() {
         {visible("fields") ? <Section id="fields">
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
           <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} />'}><BoostServiceExample /></Example>
-          <Example title="Directly join services" source="src/components/CommunityDirectProviderField.tsx" code={'<CommunityDirectProviderField value={provider} onChange={setProvider} disabled={disabled} />'}><DirectJoinServiceExample /></Example>
+          <Example title="Directly join services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} />'}><DirectJoinServiceExample /></Example>
           <Example title="Rotating duration" source="src/components/RotatingDurationField.tsx · shared/rotating-duration.mjs" code={'{pool === "rotating" ? <RotatingDurationField value={days} onChange={setDays} disabled={creating} /> : null}\n// Render inside community-category-choice is-expanded, directly after the Rotating service-option.\n// Reuses the Members category amount drawer and stock-duration-filter.\n// Four adjacent boxes: 7 / 14 / 30 / Custom. The fourth box is the numeric Input itself. Default 30.'}><RotatingDurationExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>
             <BoostStockLoadingExample />

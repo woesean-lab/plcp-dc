@@ -169,8 +169,6 @@ import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { ProxyRoutingEditor } from "../components/ProxyRoutingEditor";
 import { OrderReactionOption } from "../components/OrderReactionOption";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
-import { CommunityDirectProviderField } from "../components/CommunityDirectProviderField";
-import { communityDirectProviderName, type CommunityDirectProvider } from "../../shared/community-direct-providers.mjs";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
 import { copyBoostBypassInviteMessage } from "../lib/boost-invite-message";
@@ -196,7 +194,7 @@ const EMPTY_FORM = {
   communityCustomDelay: 1,
   communitySpeedProfile: "custom" as "safe" | "balanced" | "balanced2" | "fast" | "custom",
   communityJoinMethod: "create_invite" as CommunityJoinMethod,
-  directJoinProvider: "pulcip" as CommunityDirectProvider,
+  directJoinProvider: "salta7" as BoostServiceChoice,
   isEldoradoSale: true
 };
 
@@ -809,7 +807,7 @@ export default function HomePage() {
   const selectedCommunityReady = selectedCommunityCategory?.summary.ready ?? 0;
   const selectedCommunityOrderLimit = availabilityMaximum ?? selectedCommunityReady;
   const selectedApiConfigured = selectedIsBoost ? (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured)
-    : Boolean(communityStatus?.configured) && (effectiveCommunityJoinMethod !== "directly" || form.directJoinProvider === "pulcip" || salta7Configured);
+    : Boolean(communityStatus?.configured) && (effectiveCommunityJoinMethod !== "directly" || (form.directJoinProvider === "dcord" ? dcordConfigured : salta7Configured));
   const selectedCanCreate = selectedApiConfigured && (
     !selectedIsCommunity || (
       Boolean(form.serverId.trim()) &&
@@ -3951,7 +3949,7 @@ export default function HomePage() {
                                   onClick={() => setForm((current) => ({ ...current, communityJoinMethod: "directly" }))}
                                 >
                                   <UserPlus className="h-4 w-4" aria-hidden="true" />
-                                  <span><strong>Directly</strong><small>Pulcip or Salta7 · No bot required</small></span>
+                                  <span><strong>Directly</strong><small>Dcord or Salta7 · No bot required</small></span>
                                   {form.communityJoinMethod === "directly" ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
                                 </button>
                               </div>
@@ -3970,12 +3968,12 @@ export default function HomePage() {
                               {form.communityJoinMethod === "directly" ? (
                                 <p className="community-experimental-join-note">
                                   <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                                  {form.directJoinProvider === "pulcip" ? "Uses the account's Onliner Gateway and assigned proxy." : "Joins your stock accounts through Salta7 without a bot."}
+                                  {form.directJoinProvider === "dcord" ? "Uses Dcord Join API with the account's assigned Onliner proxy." : "Joins your stock accounts through Salta7 without a bot."}
                                 </p>
                               ) : null}
                             </div>
 
-                            {form.communityJoinMethod === "directly" ? <CommunityDirectProviderField value={form.directJoinProvider} disabled={creating} onChange={directJoinProvider => setForm(current => ({ ...current, directJoinProvider }))} /> : null}
+                            {form.communityJoinMethod === "directly" ? <BoostServiceField purpose="join" value={form.directJoinProvider} disabled={creating} onChange={directJoinProvider => setForm(current => ({ ...current, directJoinProvider }))} /> : null}
 
                             <div className="community-speed-profile-field">
                               <div className="community-speed-profile-copy">
@@ -4083,7 +4081,7 @@ export default function HomePage() {
                       <Link to="/console?tab=settings">
                         <Settings2 className="h-4 w-4" aria-hidden="true" />
                         Configure {selectedIsBoost ? form.boostProvider === "salta7" ? "Salta7" : "Dcord"
-                          : communityStatus?.configured && effectiveCommunityJoinMethod === "directly" ? "Salta7" : "Members bot"}
+                          : communityStatus?.configured && effectiveCommunityJoinMethod === "directly" ? form.directJoinProvider === "dcord" ? "Dcord" : "Salta7" : "Members bot"}
                       </Link>
                     </Button>
                   ) : null}
@@ -5004,7 +5002,7 @@ export default function HomePage() {
                   {([
                     { key: "create_invite", label: "Create Invite", detail: "Bot creates and uses an invite", icon: Bot },
                     { key: "experimental_join", label: "Experimental Join", detail: "Apply to Join approval flow", icon: ListChecks },
-                    { key: "directly", label: "Directly", detail: "Pulcip or Salta7 without a bot", icon: UserPlus }
+                    { key: "directly", label: "Directly", detail: "Dcord or Salta7 without a bot", icon: UserPlus }
                   ] as const).map((option) => {
                     const enabled = communityCategoryDraft.joinMethods.includes(option.key);
                     const Icon = option.icon;
@@ -5162,7 +5160,7 @@ export default function HomePage() {
                   {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{orderConfirmationPayload.boostProvider === "salta7" ? "Salta7" : "Dcord"}</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && orderConfirmationPayload.joinMethod !== "directly" ? <span><Bot className="h-3.5 w-3.5" />Automatic bot assignment</span> : null}
                   {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider !== "salta7" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}
-                  {isCommunityService(orderConfirmationPayload.service) ? <span><ListChecks className="h-3.5 w-3.5" />{orderConfirmationPayload.joinMethod === "experimental_join" ? "Experimental Join" : orderConfirmationPayload.joinMethod === "directly" ? `Directly · ${communityDirectProviderName(orderConfirmationPayload)}` : "Create Invite"}</span> : null}
+                  {isCommunityService(orderConfirmationPayload.service) ? <span><ListChecks className="h-3.5 w-3.5" />{orderConfirmationPayload.joinMethod === "experimental_join" ? "Experimental Join" : orderConfirmationPayload.joinMethod === "directly" ? `Directly · ${orderConfirmationPayload.directJoinProvider === "dcord" ? "Dcord" : "Salta7"}` : "Create Invite"}</span> : null}
                   {orderConfirmationPayload.delay ? <span><Timer className="h-3.5 w-3.5" />{orderConfirmationPayload.speedProfile === "balanced2" ? `${getCommunitySpeedLabel(orderConfirmationPayload.speedProfile)} · ${getCommunitySpeedRange(orderConfirmationPayload.speedProfile)}` : `${orderConfirmationPayload.delay}s delay`}</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && (orderConfirmationPayload.categoryAllocations?.some((allocation) => communityCategories.find((category) => category.id === allocation.categoryId)?.isPeriodic) || communityCategories.find((category) => category.id === orderConfirmationPayload.categoryId)?.isPeriodic) && orderConfirmationPayload.durationMonths ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.durationMonths} month support</span> : null}
                   {orderConfirmationPayload.reactionLimit ? <span><Sparkles className="h-3.5 w-3.5" />{orderConfirmationPayload.amount} first day · {orderConfirmationPayload.reactionLimit} / day after</span> : null}

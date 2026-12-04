@@ -15,8 +15,7 @@ import { registerEldoradoIntegrationSettings } from "./eldorado-integration-sett
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client, extractSalta7AccountToken, extractLegacySalta7AccountToken } from "./salta7.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
-import { createCommunityPulcipJoin, COMMUNITY_PULCIP_JOIN_STORAGE_SQL } from "./community-pulcip-join.mjs";
-import { parseCommunityDirectProvider, communityDirectProvider } from "../shared/community-direct-providers.mjs";
+import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { createPublicBoostHumanizer, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
@@ -5626,9 +5625,8 @@ async function loadSalta7ApiKey() {
 }
 
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
-const communityDirectJoin = createCommunityDirectJoin({ pool, client: salta7Client, decrypt: decryptCredential });
-const communityPulcipJoin = createCommunityPulcipJoin({ pool, loadAccount: loadCommunityPulcipAccount,
-  withGatewaySession: runWithHumanizerGatewaySession, send: sendHumanizerDiscordRequest, failureDetails: discordFailureDetails });
+const communityDirectJoin = createCommunityDirectJoin({ pool, client: salta7Client, decrypt: decryptCredential,
+  dcordClient: createCommunityDcordJoinClient({ run: runDcordBoostToken, loadKey: loadDcordApiKey }), loadDcordProxy: loadCommunityDcordJoinProxy });
 const salta7Humanizer = createSalta7Humanizer({
   client: salta7Client, jobs: humanizerJobs, enabledFields: normalizeHumanizerEnabledFields,
   // Recognize both email:password and email;password exports before optional 2FA.
@@ -7270,15 +7268,15 @@ async function submitCommunityJoinRequest(config, inviteValue, member) {
   return { ...application, alreadyMember: false };
 }
 
-async function loadCommunityPulcipAccount(member) {
-  const token = member?.encrypted_account_token ? extractSalta7AccountToken(decryptCredential(member.encrypted_account_token)) : "";
-  if (!token) throw Object.assign(new Error("This stock account has no valid saved user token for Pulcip."), { accountTokenInvalid: true });
+async function loadCommunityDcordJoinProxy(member, token) {
   const onliner = await getDiscordOnlinerConfig();
   const account = onliner.accounts.find(item => String(item.discordUserId ?? "") === String(member.discord_user_id))
     ?? onliner.accounts.find(item => item.botToken === token);
   const proxyUrl = normalizeDiscordOnlinerProxyUrl(account?.proxyUrl);
-  if (!proxyUrl) throw new Error("Pulcip requires this account to have an assigned Onliner proxy.");
-  return { id: String(member.discord_user_id), token, proxyUrl, onlinerAccountId: account?.id ?? null };
+  if (!proxyUrl) throw new Error("Dcord Join requires this account to have an assigned Onliner proxy.");
+  const proxy = normalizeDcordProxyForDcord(proxyUrl);
+  if (!proxy) throw new Error("The assigned proxy format is not supported by Dcord Join.");
+  return proxy;
 }
 
 async function joinCommunityDirectly(config, inviteValue, member, orderId) {
@@ -7294,11 +7292,7 @@ async function joinCommunityDirectly(config, inviteValue, member, orderId) {
     throw error;
   }
 
-  const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [orderId]);
-  const provider = communityDirectProvider(tracked.rows[0]?.payload);
-  const input = { orderId, guildId: config.guildId, invite: inviteCode, member };
-  const result = await (provider === "pulcip" ? communityPulcipJoin(input) : communityDirectJoin(input));
-  return { ...result, provider };
+  return communityDirectJoin({ orderId, guildId: config.guildId, invite: inviteCode, member });
 }
 
 function getDiscordRequestFailureDetails(label, result) {
@@ -7929,7 +7923,7 @@ async function runCommunityOrder(order, members, config) {
           state = "joined";
           details = directJoin.pendingScreening
             ? "Member joined directly and is pending Discord's server-rules screening."
-            : directJoin.provider === "pulcip" ? "Member joined through Pulcip's Onliner Gateway." : "Member joined through the Salta7 Join API.";
+            : `Member joined through the ${order.directJoinProvider === "dcord" ? "Dcord" : "Salta7"} Join API.`;
           added += 1;
         }
       } else if (joinMethod === "experimental_join") {
@@ -8139,7 +8133,7 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
         state = "joined";
         details = directJoin.pendingScreening
           ? "Replacement member joined directly and is pending Discord's server-rules screening."
-          : directJoin.provider === "pulcip" ? "Replacement member joined through Pulcip's Onliner Gateway." : "Replacement member joined through the Salta7 Join API.";
+          : "Replacement member joined through the selected Directly Join API.";
       }
     } else if (normalizedJoinMethod === "experimental_join") {
       if (config.orderBotId) await loadCommunityAccessToken(member, config);
@@ -8336,14 +8330,16 @@ function normalizeDcordJoinResult(result, token) {
     : rawBoostMessage;
   const boostState = String(result?.boost_status ?? result?.boostStatus ?? "").trim().toLowerCase();
   const joinState = String(result?.join_status ?? result?.joinStatus ?? result?.status ?? "").trim().toLowerCase();
+  const alreadyMember = ["already_in", "already_member"].includes(joinState);
   const fullyBoosted = result?.boost === true || result?.boosted === true || boostState === "boosted" || boostMessage.toLowerCase().includes("boosted");
   const boostCount = fullyBoosted ? 2 : getDcordSuccessfulBoostCount(result, boostMessage);
   const boosted = boostCount >= 2;
   const partiallyBoosted = boostCount === 1;
-  const joined = result?.success === true || result?.joined === true || ["ok", "joined", "completed", "success"].includes(joinState);
+  const joined = alreadyMember || result?.success === true || result?.joined === true || ["ok", "joined", "completed", "success"].includes(joinState);
   return {
     token: redactToken(token),
     success: joined || boostCount > 0,
+    ...(alreadyMember ? { alreadyMember: true } : {}),
     status: boosted ? "joined + boosted" : partiallyBoosted ? "partial" : membershipScreeningBlocked ? "blocked" : joined ? "joined" : typeof result?.status === "string" ? result.status : "unknown",
     joinStatus: joined || boostCount > 0 ? "joined" : "failed",
     boostStatus: boosted ? "boosted" : partiallyBoosted ? "partial" : membershipScreeningBlocked ? "blocked" : joined ? (boostState || "failed") : "waiting",
@@ -8576,7 +8572,8 @@ async function runDcordBoostToken(token, invite, options = {}) {
           cache: "no-store"
         });
         lastStatus = getDcordTaskStatus(payload) || lastStatus;
-        if (["completed", "failed"].includes(lastStatus)) return normalizeDcordTaskResult(payload, token, taskId);
+        const taskMatches = !options.verifyTaskIdentity || getDcordTaskId(payload) === taskId;
+        if (taskMatches && ["completed", "failed"].includes(lastStatus)) return normalizeDcordTaskResult(payload, token, taskId);
       } catch {
         // Keep polling the same task; creating a duplicate task would risk double delivery.
       }
@@ -9273,7 +9270,6 @@ async function initializeDatabase() {
   await pool.query(BOT_AUTHORIZATION_STORAGE_SQL);
   await pool.query(BOT_SYNC_STORAGE_SQL);
   await pool.query(COMMUNITY_DIRECT_JOIN_STORAGE_SQL);
-  await pool.query(COMMUNITY_PULCIP_JOIN_STORAGE_SQL);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS community_order_worker_leases (
       order_id TEXT PRIMARY KEY,
@@ -12204,9 +12200,9 @@ app.get("/api/community/availability", requireSession, async (req, res, next) =>
     if (!enabledJoinMethods.includes(joinMethod)) {
       return res.status(409).json({ message: "This join method is disabled for the selected category." });
     }
-    const directJoinProvider = parseCommunityDirectProvider(req.query?.directJoinProvider);
-    if (joinMethod === "directly" && !directJoinProvider) return res.status(400).json({ message: "Choose Pulcip or Salta7 for Directly delivery." });
-    if (joinMethod === "directly" && directJoinProvider === "salta7") await loadSalta7ApiKey();
+    const directJoinProvider = req.query?.directJoinProvider ?? "salta7";
+    if (joinMethod === "directly" && !["dcord", "salta7"].includes(directJoinProvider)) return res.status(400).json({ message: "Choose Dcord or Salta7 for Directly delivery." });
+    if (joinMethod === "directly") await (directJoinProvider === "dcord" ? loadDcordApiKey() : loadSalta7ApiKey());
     const inviteValue = String(req.query?.invite ?? "").trim();
     if (!isDiscordGuildId(inviteValue) && !extractDiscordInviteCode(inviteValue)) {
       return res.status(400).json({ message: "A valid Discord server ID or invite is required." });
@@ -12272,9 +12268,9 @@ async function createCommunityOrder(req, res, next) {
     const delay = Number.parseInt(req.body?.delay, 10);
     const speedProfile = normalizeCommunitySpeedProfile(req.body?.speedProfile);
     const joinMethod = normalizeCommunityJoinMethod(req.body?.joinMethod, "create_invite");
-    const directJoinProvider = parseCommunityDirectProvider(req.body?.directJoinProvider);
-    if (joinMethod === "directly" && !directJoinProvider) return res.status(400).json({ message: "Choose Pulcip or Salta7 for Directly delivery." });
-    if (joinMethod === "directly" && directJoinProvider === "salta7") await loadSalta7ApiKey();
+    const directJoinProvider = req.body?.directJoinProvider === undefined ? "salta7" : req.body.directJoinProvider;
+    if (joinMethod === "directly" && !["dcord", "salta7"].includes(directJoinProvider)) return res.status(400).json({ message: "Choose Dcord or Salta7 for Directly delivery." });
+    if (joinMethod === "directly") await (directJoinProvider === "dcord" ? loadDcordApiKey() : loadSalta7ApiKey());
     const service = String(req.body?.service ?? "");
     if (!isCommunityServiceType(service) || !Number.isInteger(amount) || amount <= 0 || !Number.isInteger(delay) || delay < 1 || delay > 1200) {
       return res.status(400).json({ message: "A valid Members 2 mode, member amount and delay are required." });
