@@ -1617,7 +1617,7 @@ export default function OrderPage() {
                       <span className="public-token-result-index">{String(index + 1).padStart(2, "0")}</span>
                       <span className="public-token-result-main">
                         <span className="public-token-result-title">
-                          <strong>{item.token}</strong>
+                          <strong>{item.token.replace(/^recovered\|\s*/i, "")}</strong>
                           {humanizerState ? (
                             <StatusField label="Humanizer" state={humanizerState} value={humanizerState === "success" ? "Humanized" : humanizerState === "partial" ? "Partial" : humanizerState === "running" ? "Humanizing" : humanizerState === "failed" ? "Failed" : "Waiting"} details={humanizerResult?.error || humanizerResult?.changed.join(", ")} icon={<Sparkles className={humanizerState === "running" ? "animate-pulse" : ""} aria-hidden="true" />} />
                           ) : null}
