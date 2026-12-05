@@ -1,19 +1,21 @@
 import { useRef, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, UserRound, Users } from "lucide-react";
 import { DIRECT_JOIN_MAX_WORKERS, directJoinConcurrency, parseDirectJoinConcurrency } from "../../shared/community-direct-concurrency.mjs";
 
-export function JoinThreadOptions({ value, disabled = false, pending = null, onChange }: {
+export function JoinThreadOptions({ value, disabled = false, pending = null, creation = false, onChange }: {
   value?: number;
   disabled?: boolean;
   pending?: number | null;
+  creation?: boolean;
   onChange: (threads: number) => void;
 }) {
   const selected = pending ?? directJoinConcurrency(value);
-  return <div className="community-order-month-options join-thread-options" role="group" aria-label="Join threads" aria-busy={pending !== null}>
+  return <div className={`${creation ? "community-speed-profile-options" : "monitor-speed-profile-options"} join-thread-options`} role="group" aria-label="Join threads" aria-busy={pending !== null}>
     {Array.from({ length: DIRECT_JOIN_MAX_WORKERS }, (_, index) => index + 1).map(threads => <button key={threads} type="button"
       className={selected === threads ? "is-selected" : ""} aria-pressed={selected === threads} aria-label={`${threads} join ${threads === 1 ? "thread" : "threads"}`}
       disabled={disabled || pending !== null} onClick={() => onChange(threads)}>
-      {pending === threads ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : threads}
+      {pending === threads ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : threads === 1 ? <UserRound className="h-4 w-4" aria-hidden="true" /> : <Users className="h-4 w-4" aria-hidden="true" />}
+      <span className={creation ? "community-speed-option-copy" : undefined}><strong>{threads} {threads === 1 ? "thread" : "threads"}</strong><small>{threads === 1 ? "Sequential joins" : "Parallel joins"}</small></span>
     </button>)}
   </div>;
 }

@@ -2415,7 +2415,8 @@
     color: var(--app-text-secondary);
   }
 
-  .community-speed-profile-options button:focus-visible {
+  .community-speed-profile-options button:focus-visible,
+  .monitor-speed-profile-options button:focus-visible {
     outline: 2px solid var(--app-accent-bright);
     outline-offset: 2px;
   }
@@ -6908,44 +6909,63 @@
   opacity: .55;
 }
 
-/* Join threads shares the compact Month segmented selector. */
+/* Join threads reuses the delivery-speed option cards and their states. */
+.community-speed-profile-field.join-thread-field { flex-wrap: wrap; }
+.join-thread-field > .join-thread-options { flex: 1 1 360px; }
+
 .join-thread-options {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  container: join-threads / inline-size;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
   width: 100%;
-  max-width: 240px;
+  min-width: 0;
 }
 
-.join-thread-options button {
-  display: grid;
-  place-items: center;
+.join-thread-options > button {
+  grid-column: span 10;
+}
+
+@container join-threads (min-width: 260px) {
+  .join-thread-options > button { grid-column: span 5; }
+  .join-thread-options > button:last-child { grid-column: 1 / -1; }
+}
+
+@container join-threads (min-width: 600px) {
+  .join-thread-options > button,
+  .join-thread-options > button:last-child { grid-column: span 2; }
 }
 
 .join-thread-control {
-  flex: 1 1 200px;
   min-width: 0;
-  max-width: 240px;
+  width: 100%;
 }
 
 .join-thread-control > [role="alert"] { margin: 8px 0 0; }
 
-.join-thread-toolbar {
+.monitor-delay-controls.join-thread-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-  width: 100%;
 }
 
-.lookup-delay-control.lookup-thread-control {
-  gap: 16px;
+.lookup-delay-control.has-speed-profiles.lookup-thread-control {
+  display: flex;
   min-width: 0;
 }
 
-.lookup-thread-control > .lookup-delay-heading { flex: 0 0 160px; }
-.lookup-thread-control > .join-thread-toolbar { flex: 1 1 380px; }
-.monitor-panel-heading + .join-thread-toolbar { margin-top: 14px; }
+.lookup-thread-control > .lookup-delay-heading { flex: 0 1 190px; }
+.lookup-thread-control > .join-thread-control { flex: 1 1 360px; }
+.lookup-thread-control > .lookup-delay-actions { flex-basis: 100%; }
+.lookup-thread-control .join-thread-options { margin: 0; }
+.monitor-thread-panel { container: monitor-threads / inline-size; }
+.monitor-thread-panel .monitor-current-delay { white-space: nowrap; }
+
+@container monitor-threads (max-width: 280px) {
+  .monitor-thread-panel > .monitor-panel-heading {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 6px;
+  }
+  .monitor-thread-panel .monitor-current-delay { grid-column: 2; }
+}
 
 .monitor-speed-profile-options button > span {
   display: grid;

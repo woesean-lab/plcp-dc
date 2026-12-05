@@ -3979,9 +3979,9 @@ export default function HomePage() {
 
                             {form.communityJoinMethod === "directly" ? <BoostServiceField purpose="join" value={form.directJoinProvider} disabled={creating} onChange={directJoinProvider => setForm(current => ({ ...current, directJoinProvider }))} /> : null}
 
-                            {form.communityJoinMethod === "directly" ? <div className="community-speed-profile-field">
+                            {form.communityJoinMethod === "directly" ? <div className="community-speed-profile-field join-thread-field">
                               <div className="community-speed-profile-copy"><span className="boost-order-label">Join threads</span><small>Members processed at the same time.</small></div>
-                              <JoinThreadOptions value={form.directJoinConcurrency} disabled={creating}
+                              <JoinThreadOptions creation value={form.directJoinConcurrency} disabled={creating}
                                 onChange={directJoinConcurrency => setForm(current => ({ ...current, directJoinConcurrency }))} />
                             </div> : <div className="community-speed-profile-field">
                               <div className="community-speed-profile-copy">
