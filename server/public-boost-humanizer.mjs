@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { sanitizeHumanizerAvatar, validateHumanizerAvatar } from "./humanizer-avatar.mjs";
+import { createHumanizerAvatarRateLimit } from "./humanizer-avatar-rate-limit.mjs";
 
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode, expose: true }); };
 const settled = row => ["success", "partial", "failed"].includes(row?.state) && !row.taskPending && !row.transportUncertain;
@@ -75,7 +76,8 @@ export function customHumanizerPackage(input) {
   return { id: null, name: "Custom profile", payload };
 }
 
-export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey, run, verifyAssignments, enabledFields, jobs }) {
+export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey, run, verifyAssignments, enabledFields, jobs,
+  avatarRateLimit = createHumanizerAvatarRateLimit() }) {
   async function orderFor(req) {
     const id = String(req.params.uniqid ?? "").trim();
     if (!id || id.length > 160) fail("A valid order ID is required.");
@@ -100,12 +102,15 @@ export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey,
     } catch (error) { sendError(res, error); }
   }
   function sendError(res, error) {
-    const status = [400, 404, 409].includes(error.statusCode) ? error.statusCode : 503;
+    const status = [400, 404, 409, 429].includes(error.statusCode) ? error.statusCode : 503;
+    if (status === 429) res.set("Retry-After", String(error.retryAfter));
     res.status(status).set("Cache-Control", "no-store").json({ message: error.expose && status !== 503 ? error.message : "Profile customization is temporarily unavailable. Please try again." });
   }
   async function start(req, res) {
     try {
       const body = req.body;
+      const hasUpload = body?.custom?.avatar !== undefined && body.custom.avatar !== "";
+      if (hasUpload) avatarRateLimit(req);
       if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !["mode", "packageId", "custom", "retryFailed", "jobId", "tokenIndex"].includes(key))) fail("Choose a package or enter custom profile fields.");
       const order = await orderFor(req);
       const state = publicHumanizerState(order);
@@ -128,6 +133,8 @@ export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey,
         packageRow = (await pool.query("SELECT id, name, payload FROM humanizer_packages WHERE id = $1 LIMIT 1", [body.packageId])).rows[0];
       } else fail("Choose a package or custom profile.");
       if (!packageRow) fail("This profile package is no longer available.", 404);
+      // Saved custom retries and inline package images also incur image processing.
+      if (!hasUpload && packageRow.payload?.avatars?.some(item => item?.dataUrl)) avatarRateLimit(req);
       const tokens = await loadTokens(order.uniqid);
       if (!tokens.length) fail("There are no accounts available to customize.", 409);
       if (!retry && body.mode === "custom" && body.tokenIndex >= tokens.length) fail("Choose a valid account to customize.");

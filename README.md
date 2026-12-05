@@ -170,6 +170,15 @@ HypeSquad ve avatarini degistirir. Avatar PNG/JPG/WEBP/GIF dosyasi olarak en faz
 Gorsel en fazla 4096x4096 piksel ve 100 karedir; toplam cozumlenmis piksel sayisi 32 MP ile sinirlidir.
 Sunucu Sharp ile gercek dosyayi cozer, en fazla 512x512 boyutunda metadata temizlenmis bir raster olarak yeniden kodlar; GIF animasyonu korunur.
 Islem suresi 5 saniye ve ayni anda cozumlenen gorsel sayisi 2 ile sinirlidir. SVG, bozuk dosya ve uzak avatar URL/asset girisi kabul edilmez.
+Monitor'de avatar iceren istekler IP basina kayan 60 saniyede 10 denemeyle sinirlidir;
+hatali yuklemeler ve kayitli avatarla Retry failed ayni butceyi kullanir. Limit asiminda
+gorsel islenmeden HTTP 429 ve saniye cinsinden `Retry-After` doner. Metin guncellemeleri
+ve durum/paket sorgulari bu limite dahil degildir. IPv4 ve IPv4-mapped IPv6 ayni sayaci,
+IPv6 adresleri /64 ag butcesini kullanir. IP, mevcut tek proxy guven ayariyla Express
+`req.ip` uzerinden okunur; dis proxy istemci IP'sini dogru iletmeli ve API'ye dogrudan
+erisim kapali olmalidir. Sayac web sureci bellegindedir; restartta sifirlanir ve ayri
+web replikalari arasinda paylasilmaz.
+Kontroller: `node --test server/humanizer-avatar-rate-limit.test.mjs server/public-boost-humanizer.test.mjs server/humanizer-avatar.test.mjs tools/humanizer-avatar-upload.test.mjs`.
 Diger hesaplara gorev gonderilmez; Retry failed ve kesinti sonrasi devam ayni
 hesap kapsaminda kalir. Public API gercek hesap bilgilerini, saglayici adini,
 yuklenen resim verisini ve ham servis hatalarini dondurmez.

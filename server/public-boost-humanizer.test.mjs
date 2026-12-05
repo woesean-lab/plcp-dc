@@ -6,6 +6,7 @@ import ts from "typescript";
 import { createPublicBoostHumanizer, customHumanizerPackage, publicHumanizerState, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { sanitizeHumanizerAvatar, validateHumanizerAvatar } from "./humanizer-avatar.mjs";
+import { createHumanizerAvatarRateLimit } from "./humanizer-avatar-rate-limit.mjs";
 
 const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const snapshotSource = ts.createSourceFile("index.mjs", fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -38,7 +39,7 @@ function fixture(options = {}) {
       return options.outcome?.(token) ?? { state: "success", changed: Object.keys(fields), taskPending: false };
     } }
   });
-  const api = createPublicBoostHumanizer({ pool, service, jobs, loadTokens: async () => ["first", "second"],
+  const api = createPublicBoostHumanizer({ pool, service, jobs, avatarRateLimit: options.avatarRateLimit, loadTokens: async () => ["first", "second"],
     loadKey: async () => { if (options.keyFailure) throw Error("private Salta7 key error"); },
     enabledFields: value => value ?? [], verifyAssignments: async (order, tokens) => { if (options.verifyAssignments) return options.verifyAssignments(order, tokens); if (options.reassigned) throw Object.assign(Error("Accounts no longer available."), { statusCode: 409, expose: true }); },
     run: (...args) => {
@@ -47,12 +48,52 @@ function fixture(options = {}) {
       runs.push(run); return run;
     }
   });
-  async function request(action, body) {
-    const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, set() { return this; }, json(data) { this.body = data; return this; } };
-    await api[action]({ params: { uniqid: "example-order" }, body }, res); return res;
+  async function request(action, body, ip = "192.0.2.1") {
+    const res = { statusCode: 200, headers: {}, status(code) { this.statusCode = code; return this; }, set(key, value) { this.headers[key] = value; return this; }, json(data) { this.body = data; return this; } };
+    await api[action]({ params: { uniqid: "example-order" }, body, ip }, res); return res;
   }
   return { request, read: () => stored, calls, finish: () => Promise.all(runs) };
 }
+
+test("invalid uploads consume the IP budget before lookup; 429 includes retry timing and starts no job", async () => {
+  let time = 0;
+  const api = fixture({ missing: true, avatarRateLimit: createHumanizerAvatarRateLimit({ limit: 1, now: () => time }) });
+  const input = { ...custom, custom: { avatar: "invalid" } };
+  assert.equal((await api.request("start", input)).statusCode, 404);
+  const blocked = await api.request("start", input);
+  assert.equal(blocked.statusCode, 429);
+  assert.equal(blocked.headers["Retry-After"], "60");
+  assert.equal(blocked.headers["Cache-Control"], "no-store");
+  assert.match(blocked.body.message, /60 seconds/);
+  assert.equal(api.calls.length, 0);
+  assert.equal(api.read().humanizerJobId, undefined);
+  assert.equal((await api.request("start", input, "192.0.2.2")).statusCode, 404);
+  time = 60_000;
+  assert.equal((await api.request("start", input)).statusCode, 404);
+});
+
+test("exhausted avatar budgets leave text updates and catalog reads available", async () => {
+  const api = fixture({ avatarRateLimit: createHumanizerAvatarRateLimit({ limit: 1 }) });
+  const input = { ...custom, custom: { avatar: "invalid" } };
+  assert.equal((await api.request("start", input)).statusCode, 400);
+  assert.equal((await api.request("start", input)).statusCode, 429);
+  assert.equal((await api.request("catalog")).statusCode, 200);
+  assert.equal((await api.request("start", custom)).statusCode, 202);
+  await api.finish();
+});
+
+test("a custom upload is counted once and saved-avatar retries share that same IP budget", async () => {
+  const api = fixture({ avatarRateLimit: createHumanizerAvatarRateLimit({ limit: 1 }),
+    outcome: () => ({ state: "failed", changed: [], taskPending: false }) });
+  assert.equal((await api.request("start", { ...custom, custom: { avatar } })).statusCode, 202);
+  await api.finish();
+  const retry = { retryFailed: true, jobId: api.read().humanizerJob.id };
+  const blocked = await api.request("start", retry);
+  assert.equal(blocked.statusCode, 429);
+  assert.equal(api.calls.length, 1);
+  assert.equal((await api.request("start", retry, "192.0.2.2")).statusCode, 202);
+  await api.finish();
+});
 
 test("public boost snapshots whitelist customer data and aggregate results without credentials, provider details or job internals", () => {
   const source = { ...order(), humanizerStatus: "partial", humanizerJobId: "app-job", humanizerPackageSnapshot: savedPackage,
