@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { parseDirectJoinConcurrency } from "../shared/community-direct-concurrency.mjs";
 
 const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -24,7 +23,7 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
   };
   const client = { query, release() { calls.push({ sql: "RELEASE" }); } };
   const scope = {
-    console, Date, parseDirectJoinConcurrency, pool: { query, connect: async () => client },
+    console, Date, pool: { query, connect: async () => client },
     getCommunityOAuthConfig: async () => ({ configured: true, guildId: stockId, clientId: "shared" }),
     loadCommunityBotSafe: async () => ({ name: "Armut" }),
     botOrderSettings: { read: async () => ({ defaultUseForNewOrders }) },
@@ -204,23 +203,6 @@ test("removed and unknown Directly providers are rejected before any stock or bo
   for (const directJoinProvider of ["pulcip", "other", null]) {
     const f = fixture(); delete f.req.body.newBot;
     f.req.body.joinMethod = "directly"; f.req.body.directJoinProvider = directJoinProvider;
-    await f.run(); assert.equal(f.res.statusCode, 400); assert.equal(f.calls.length, 0);
-  }
-});
-
-test("Directly creates 1–5 threads with zero delay, while bot-based methods reject the thread option", async () => {
-  for (const workers of [undefined, 1, 4, 5]) {
-    const f = fixture(); delete f.req.body.newBot;
-    f.req.body.joinMethod = "directly"; f.req.body.directJoinConcurrency = workers;
-    f.req.body.delay = "ignored for Directly";
-    await f.run(); assert.equal(f.res.statusCode, 200);
-    const order = f.calls.find(call => call.sql === "PROCESS").order;
-    assert.equal(order.directJoinConcurrency, workers ?? 1); assert.equal(order.delay, 0); assert.equal(order.speedProfile, "custom");
-    assert.equal(f.res.body.directJoinConcurrency, workers ?? 1);
-  }
-  for (const [joinMethod, directJoinConcurrency] of [["directly", 6], ["directly", 1.5], ["create_invite", 4], ["experimental_join", 4]]) {
-    const f = fixture(); delete f.req.body.newBot;
-    Object.assign(f.req.body, { joinMethod, directJoinConcurrency });
     await f.run(); assert.equal(f.res.statusCode, 400); assert.equal(f.calls.length, 0);
   }
 });

@@ -146,7 +146,6 @@ export interface CreateOrderPayload {
   speedProfile?: "safe" | "balanced" | "balanced2" | "fast" | "custom";
   joinMethod?: CommunityJoinMethod;
   directJoinProvider?: CommunityDirectProvider;
-  directJoinConcurrency?: number;
   isEldoradoSale?: boolean;
   reactionLimit?: number;
   humanizerPackageId?: string;
@@ -180,7 +179,6 @@ export interface CreateOrderResponse {
   durationMonths?: number | null;
   joinMethod?: CommunityJoinMethod;
   directJoinProvider?: CommunityDirectProvider;
-  directJoinConcurrency?: number;
   createdAt?: string;
   expiredAt?: string | null;
 }
@@ -295,7 +293,6 @@ export interface OrderStatusResponse {
   speedProfile?: "safe" | "balanced" | "balanced2" | "fast" | "custom";
   joinMethod?: CommunityJoinMethod;
   directJoinProvider?: CommunityDirectProvider;
-  directJoinConcurrency?: number;
   activeDelay?: number | null;
   nextMemberAt?: string | null;
   autoLeaveJob?: CommunityAutoLeaveJob | null;
@@ -336,7 +333,6 @@ export interface TrackedOrder {
   speedProfile?: "safe" | "balanced" | "balanced2" | "fast" | "custom";
   joinMethod?: CommunityJoinMethod;
   directJoinProvider?: CommunityDirectProvider;
-  directJoinConcurrency?: number;
   activeDelay?: number | null;
   nextMemberAt?: string | null;
   statusDelay?: number;

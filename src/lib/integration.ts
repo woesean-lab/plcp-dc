@@ -114,7 +114,7 @@ export function restartCommunityOrder(uniqid: string) {
   return requestJson<OrderStatusResponse>(`/api/community/orders/${encodeURIComponent(uniqid)}/restart`, { method: "POST" });
 }
 
-async function requestPublicOrderApi<T>(uniqid: string, action: "status" | "delay" | "direct-concurrency" | "community-restart" | "pause" | "resume" | "boost-pause" | "boost-resume" | "reaction-message" | "reaction-cancel" | "transfer-remaining" | "transfer-remaining/preview", init?: RequestInit) {
+async function requestPublicOrderApi<T>(uniqid: string, action: "status" | "delay" | "community-restart" | "pause" | "resume" | "boost-pause" | "boost-resume" | "reaction-message" | "reaction-cancel" | "transfer-remaining" | "transfer-remaining/preview", init?: RequestInit) {
   const response = await fetch(`/api/public/orders/${encodeURIComponent(uniqid)}/${action}`, {
     cache: "no-store",
     ...init
@@ -382,12 +382,6 @@ export async function updateOrderDelay(
     },
     body: JSON.stringify({ delay, ...(speedProfile ? { speedProfile } : {}) })
   });
-}
-
-export function updateDirectJoinConcurrency(uniqid: string, directJoinConcurrency: number, access: "admin" | "public" = "admin") {
-  const init = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ directJoinConcurrency }) };
-  return access === "public" ? requestPublicOrderApi<OrderStatusResponse>(uniqid, "direct-concurrency", init)
-    : requestJson<OrderStatusResponse>(`/api/community/orders/${encodeURIComponent(uniqid)}/direct-concurrency`, init);
 }
 
 export function extendCommunityOrderSupport(uniqid: string, months: number) {

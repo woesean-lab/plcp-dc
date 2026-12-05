@@ -55,10 +55,9 @@ const members = { ...payload, kind: 'members', amount: 1500, settings: { service
 test('Members integration forwards the selected Directly service', async () => {
   for (const directJoinProvider of ['salta7', 'dcord']) {
     const f = fixture();
-    await f.call('POST', '/orders', { ...members, settings: { ...members.settings, joinMethod: 'directly', directJoinProvider, directJoinConcurrency: 5 } });
+    await f.call('POST', '/orders', { ...members, settings: { ...members.settings, joinMethod: 'directly', directJoinProvider } });
     assert.equal(f.creationRequest.body.directJoinProvider, directJoinProvider);
     assert.equal(f.creationRequest.body.joinMethod, 'directly');
-    assert.equal(f.creationRequest.body.directJoinConcurrency, 5);
   }
 });
 test('1500 requested with 1000 available reports a definite shortage and resumes only the same claim', async () => {

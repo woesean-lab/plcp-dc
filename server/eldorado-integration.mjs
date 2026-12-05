@@ -1,7 +1,6 @@
 import { blockedMemberStock, readBlockedStock } from "./eldorado-stock-failure.mjs";
 import { BOOST_SERVICES } from "../shared/boost-providers.mjs";
 import { getCommunitySpeedDescription } from "../shared/community-speed.mjs";
-import { directJoinConcurrency } from "../shared/community-direct-concurrency.mjs";
 import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays } from "../shared/rotating-duration.mjs";
 import crypto from "node:crypto";
 import { ensureEldoradoIntegrationSettings, readEldoradoIntegrationSettings, integrationKeyMatches } from "./eldorado-integration-settings.mjs";
@@ -21,7 +20,7 @@ export function buildEldoradoDeliveryMessage(order, publicBase) {
   const permission = experimental ? "Manage Server, Kick Members, and Create Invite." : "Create Invite.";
   const instructions = order.botInvite ? ["Please add the Members bot to your Discord server so we can begin delivery.", "", `🔑 Required bot permissions: ${permission}`, "", experimental ? "These permissions are mandatory for Experimental Join and must remain enabled until delivery is complete." : "The bot uses Create Invite for this order. You can remove the bot after delivery is complete.", "", "🤖 Add Bot:", order.botInvite, ""] : order.joinMethod === "directly" ? [] : ["✅ The Members bot has already been added to your Discord server.", "", `🔑 Required bot permissions: ${permission}`, "Please keep the bot in the server until delivery is complete.", ""];
   const reactions = Number(order.reactionDailyLimit) > 0 ? ["", "✨ MESSAGE REACTIONS", `Daily limit: ${Number(order.reactionDailyLimit).toLocaleString("en-US")} reactions.`, "Open Reactions on your order monitor and paste a Discord message link to send reactions.", "Available during your support period. Resets daily at 00:00.", "Reactions become available after member delivery."] : [];
-  return [...instructions, "📊 Order Monitor:", url.toString(), "", "🛡️ CHECK MEMBERS & REPLACEMENT", "If you purchased Online Members, use Check Members during the guarantee period. Offline members can be replaced within the guarantee period.", ...reactions, "", order.joinMethod === "directly" ? `⚙️ Join threads: ${directJoinConcurrency(order.directJoinConcurrency)}` : `⚙️ Time between joins: ${getCommunitySpeedDescription(order.speedProfile, order.delay)}`, "Adjust it from the order monitor."].join("\n");
+  return [...instructions, "📊 Order Monitor:", url.toString(), "", "🛡️ CHECK MEMBERS & REPLACEMENT", "If you purchased Online Members, use Check Members during the guarantee period. Offline members can be replaced within the guarantee period.", ...reactions, "", `⚙️ Time between joins: ${getCommunitySpeedDescription(order.speedProfile, order.delay)}`, "Adjust it from the order monitor."].join("\n");
 }
 
 export function integrationRequestHash(body) {
@@ -105,7 +104,6 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       const body = kind === "members" ? {
         id: invite, amount, service: settings.service, categoryId: categoryAllocations?.[0]?.categoryId || settings.categoryId, categoryAllocations,
         delay: settings.delay, speedProfile: settings.speedProfile, joinMethod: settings.joinMethod, directJoinProvider: settings.directJoinProvider,
-        directJoinConcurrency: settings.directJoinConcurrency,
         durationMonths: settings.durationMonths, reactionLimit: settings.reactionLimit, isEldoradoSale: true,
         autoReplace: settings.autoReplace,
       } : {

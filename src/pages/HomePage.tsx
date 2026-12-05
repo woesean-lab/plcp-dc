@@ -169,7 +169,6 @@ import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { ProxyRoutingEditor } from "../components/ProxyRoutingEditor";
 import { OrderReactionOption } from "../components/OrderReactionOption";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
-import { JoinThreadOptions } from "../components/DirectJoinConcurrencyControl";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
 import { copyBoostBypassInviteMessage } from "../lib/boost-invite-message";
@@ -196,7 +195,6 @@ const EMPTY_FORM = {
   communitySpeedProfile: "custom" as "safe" | "balanced" | "balanced2" | "fast" | "custom",
   communityJoinMethod: "create_invite" as CommunityJoinMethod,
   directJoinProvider: "salta7" as BoostServiceChoice,
-  directJoinConcurrency: 1,
   isEldoradoSale: true
 };
 
@@ -3059,7 +3057,6 @@ export default function HomePage() {
       speedProfile: payloadIsCommunity ? payload.speedProfile : undefined,
       joinMethod: payloadIsCommunity ? payload.joinMethod : undefined,
       directJoinProvider: payloadIsCommunity ? created.directJoinProvider ?? payload.directJoinProvider : undefined,
-      directJoinConcurrency: payloadIsCommunity ? created.directJoinConcurrency ?? payload.directJoinConcurrency : undefined,
       isEldoradoSale: payload.isEldoradoSale,
       duration: payloadIsBoost ? payload.duration : undefined,
       boostStockPool: payloadIsBoost ? payload.boostStockPool : undefined,
@@ -3112,7 +3109,7 @@ export default function HomePage() {
       service: form.service,
       id: form.serverId.trim(),
       amount: form.amount,
-      delay: selectedIsBoost || (selectedIsCommunity && effectiveCommunityJoinMethod === "directly") ? undefined : form.delay,
+      delay: selectedIsBoost ? undefined : form.delay,
       duration: selectedIsBoost ? form.duration : undefined,
       boostStockPool: selectedIsBoost ? form.boostStockPool : undefined,
       rotatingDurationDays: selectedIsBoost && form.boostStockPool === "rotating" ? Number(form.rotatingDurationDays) : undefined,
@@ -3124,7 +3121,6 @@ export default function HomePage() {
       speedProfile: selectedIsCommunity ? form.communitySpeedProfile : undefined,
       joinMethod: selectedIsCommunity ? effectiveCommunityJoinMethod : undefined,
       directJoinProvider: selectedIsCommunity && effectiveCommunityJoinMethod === "directly" ? form.directJoinProvider : undefined,
-      directJoinConcurrency: selectedIsCommunity && effectiveCommunityJoinMethod === "directly" ? form.directJoinConcurrency : undefined,
       reactionLimit: selectedIsCommunity && selectedCommunityHasReactions && form.communityReactions ? form.communityReactionLimit : undefined,
       isEldoradoSale: form.isEldoradoSale
     };
@@ -3979,11 +3975,7 @@ export default function HomePage() {
 
                             {form.communityJoinMethod === "directly" ? <BoostServiceField purpose="join" value={form.directJoinProvider} disabled={creating} onChange={directJoinProvider => setForm(current => ({ ...current, directJoinProvider }))} /> : null}
 
-                            {form.communityJoinMethod === "directly" ? <div className="community-speed-profile-field join-thread-field">
-                              <div className="community-speed-profile-copy"><span className="boost-order-label">Join threads</span><small>Members processed at the same time.</small></div>
-                              <JoinThreadOptions creation value={form.directJoinConcurrency} disabled={creating}
-                                onChange={directJoinConcurrency => setForm(current => ({ ...current, directJoinConcurrency }))} />
-                            </div> : <div className="community-speed-profile-field">
+                            <div className="community-speed-profile-field">
                               <div className="community-speed-profile-copy">
                                 <span className="boost-order-label">Delivery speed</span>
                                 <small>Time between member joins.</small>
@@ -4010,7 +4002,7 @@ export default function HomePage() {
                                   </span>
                                 </label>
                               </CommunitySpeedProfileOptions>
-                            </div>}
+                            </div>
 
                           </>
                         ) : null}
@@ -5170,7 +5162,6 @@ export default function HomePage() {
                   {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider !== "salta7" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) ? <span><ListChecks className="h-3.5 w-3.5" />{orderConfirmationPayload.joinMethod === "experimental_join" ? "Experimental Join" : orderConfirmationPayload.joinMethod === "directly" ? `Directly · ${orderConfirmationPayload.directJoinProvider === "dcord" ? "Dcord" : "Salta7"}` : "Create Invite"}</span> : null}
                   {orderConfirmationPayload.delay ? <span><Timer className="h-3.5 w-3.5" />{orderConfirmationPayload.speedProfile === "balanced2" ? `${getCommunitySpeedLabel(orderConfirmationPayload.speedProfile)} · ${getCommunitySpeedRange(orderConfirmationPayload.speedProfile)}` : `${orderConfirmationPayload.delay}s delay`}</span> : null}
-                  {orderConfirmationPayload.joinMethod === "directly" ? <span><Users className="h-3.5 w-3.5" />{orderConfirmationPayload.directJoinConcurrency ?? 1} join threads</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && (orderConfirmationPayload.categoryAllocations?.some((allocation) => communityCategories.find((category) => category.id === allocation.categoryId)?.isPeriodic) || communityCategories.find((category) => category.id === orderConfirmationPayload.categoryId)?.isPeriodic) && orderConfirmationPayload.durationMonths ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.durationMonths} month support</span> : null}
                   {orderConfirmationPayload.reactionLimit ? <span><Sparkles className="h-3.5 w-3.5" />{orderConfirmationPayload.amount} first day · {orderConfirmationPayload.reactionLimit} / day after</span> : null}
                 </div>

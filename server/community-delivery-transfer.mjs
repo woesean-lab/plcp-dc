@@ -42,7 +42,7 @@ export function planCommunityDeliveryTransfer(order, destination, id, now = Date
     }))
   };
   for (const key of ['service', 'stockType', 'categoryId', 'categoryName', 'categoryIsPeriodic', 'categoryCheckReplacementEnabled',
-    'durationMonths', 'delay', 'speedProfile', 'joinMethod', 'directJoinProvider', 'directJoinConcurrency', 'experimentalJoin', 'botApplicationId', 'botName', 'poolBotId',
+    'durationMonths', 'delay', 'speedProfile', 'joinMethod', 'directJoinProvider', 'experimentalJoin', 'botApplicationId', 'botName', 'poolBotId',
     'customBot', 'automaticBot', 'oauthOnly', 'isEldoradoSale']) if (order[key] !== undefined) next[key] = order[key];
   next.categoryName = getCommunityCategoryName(allocations, order.categoryName);
   if (destination.inviteRestriction) next.inviteRestriction = destination.inviteRestriction;

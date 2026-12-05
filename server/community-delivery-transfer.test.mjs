@@ -27,10 +27,9 @@ const destination = { serverInfo: { guildId: '987654321098765432', guildName: 'N
 
 test('remaining Directly delivery retains its Dcord or Salta7 service', () => {
   for (const directJoinProvider of ['salta7', 'dcord']) {
-    const plan = planCommunityDeliveryTransfer(original({ joinMethod: 'directly', directJoinProvider, directJoinConcurrency: 5 }), destination, 'next', now, ['INVITES PAUSED']);
+    const plan = planCommunityDeliveryTransfer(original({ joinMethod: 'directly', directJoinProvider }), destination, 'next', now, ['INVITES PAUSED']);
     assert.equal(plan.order.directJoinProvider, directJoinProvider);
     assert.equal(plan.order.joinMethod, 'directly');
-    assert.equal(plan.order.directJoinConcurrency, 5);
   }
 });
 

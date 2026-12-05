@@ -4,9 +4,6 @@ import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { canRetrySalta7BoostResult } from "../../shared/boost-token-retry.mjs";
 import { communityInviteRestrictionSummary } from "../../shared/community-invite-restriction.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedDescription } from "../../shared/community-speed.mjs";
-import { DirectJoinConcurrencyControl } from "../components/DirectJoinConcurrencyControl";
-import { directJoinConcurrency } from "../../shared/community-direct-concurrency.mjs";
-import { updateDirectJoinConcurrency } from "../lib/integration";
 import { PaginatedList } from "../components/ListPagination";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -490,7 +487,7 @@ export default function OrderPage() {
   const speedProfile = typeof result?.speedProfile === "string" ? result.speedProfile : "custom";
   const speedPattern = getCommunitySpeedPattern(speedProfile, addedAmount);
   const balancedActiveDelay = typeof result?.activeDelay === "number" ? result.activeDelay : speedPattern?.[0];
-  const estimatedCompletionSeconds = joinMethod === "directly" ? undefined : getCommunityDeliveryEstimateSeconds(speedProfile, currentDelay, totalAmount, addedAmount);
+  const estimatedCompletionSeconds = getCommunityDeliveryEstimateSeconds(speedProfile, currentDelay, totalAmount, addedAmount);
   const expiration = getOrderSupportExpiration(result);
   const estimatedCompletion = isDcordProvider || terminal || isInvitesPaused || isDeliveryPaused
     ? null
@@ -580,7 +577,7 @@ export default function OrderPage() {
       ]
     : [
         { label: "Expiration", value: formatTime(expiration ?? undefined) },
-        { label: joinMethod === "directly" ? "Join threads" : "Join delay", value: joinMethod === "directly" ? String(directJoinConcurrency(result?.directJoinConcurrency)) : speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : formatDelay(result?.delay) }
+        { label: "Join delay", value: speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : formatDelay(result?.delay) }
       ];
 
   useEffect(() => {
@@ -1254,7 +1251,7 @@ export default function OrderPage() {
           "If you purchased Online Members, use Check Members during the guarantee period. Offline members can be replaced within the guarantee period.",
           ...(reactionInstructions.length ? ["", ...reactionInstructions] : []),
           "",
-          joinMethod === "directly" ? `⚙️ Join threads: ${directJoinConcurrency(result?.directJoinConcurrency)}` : `⚙️ Time between joins: ${deliveryTiming}`,
+          `⚙️ Time between joins: ${deliveryTiming}`,
           "Adjust it from the order monitor."
         ].join("\n")
       : [
@@ -1490,20 +1487,11 @@ export default function OrderPage() {
             ) : null}
 
             {!terminal && !isInvitesPaused && !isDcordProvider ? (
-              <section className={`lookup-delay-control ${joinMethod === "directly" ? "has-speed-profiles lookup-thread-control" : isCommunityProvider ? "has-speed-profiles" : ""}`}>
+              <section className={`lookup-delay-control ${isCommunityProvider ? "has-speed-profiles" : ""}`}>
                 <div className="lookup-delay-heading">
-                  <p className={labelClass}>{joinMethod === "directly" ? "Join threads" : "Join delay"}</p>
-                  <strong>{joinMethod === "directly" ? `${directJoinConcurrency(result.directJoinConcurrency)} ${directJoinConcurrency(result.directJoinConcurrency) === 1 ? "thread" : "threads"}` : speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : formatDelay(result.delay)}</strong>
+                  <p className={labelClass}>Join delay</p>
+                  <strong>{speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : formatDelay(result.delay)}</strong>
                 </div>
-                {joinMethod === "directly" ? <>
-                  <DirectJoinConcurrencyControl key={result.uniqid} value={result.directJoinConcurrency} onSave={async threads => {
-                    const updated = await updateDirectJoinConcurrency(result.uniqid, threads);
-                    setResult(current => current?.uniqid === updated.uniqid ? mergeOrderStatus(current, updated) : current); toast.success("Join threads updated.");
-                  }} />
-                  <div className="lookup-delay-actions"><Button type="button" variant="secondary" size="sm" disabled={togglingDeliveryPause} onClick={() => void handleToggleDeliveryPause()}>
-                    {isDeliveryPaused ? <Play className="h-4 w-4" aria-hidden="true" /> : <Pause className="h-4 w-4" aria-hidden="true" />}{togglingDeliveryPause ? "Updating..." : isDeliveryPaused ? "Resume" : "Pause"}
-                  </Button></div>
-                </> : <>
                 {isCommunityProvider ? (
                   <CommunitySpeedProfileOptions className="lookup-speed-profile-options" value={speedProfile} added={addedAmount} disabled={updatingDelay}
                     onChange={(profile, delay) => void handleUpdateDelay(delay, profile)} />
@@ -1539,7 +1527,6 @@ export default function OrderPage() {
                     {nextMemberActivityLabel} <strong>{nextMemberActivityValue}</strong>
                   </span>
                 ) : null}
-                </>}
               </section>
             ) : null}
           </div>
