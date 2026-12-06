@@ -63,7 +63,7 @@ function text(tree) {
   return [tree?.props?.children].flat(Infinity).map(child => child && typeof child === "object" ? text(child) : typeof child === "string" || typeof child === "number" ? String(child) : "").join(" ");
 }
 const job = (patch = {}) => ({ id: "new-run", status: "running", tokenIndex: null, total: 9, completed: 0, succeeded: 0, partial: 0, failed: 0, canRetry: false, skippedUsername: false, ...patch });
-const state = (current = null, running = false) => ({ available: true, canStart: !running, running, reason: null, job: current });
+const state = (current = null, running = false) => ({ available: true, canStart: !running && !(current?.total > 0 && current.succeeded === current.total), canStartAll: !running && !current?.succeeded, running, reason: null, job: current });
 const props = { state: state(), tokens: [], packages: [{ id: "pack", name: "Example", fields: ["bio"] }], onLoadPackages() {}, onApply() {} };
 const submitInput = { mode: "package", packageId: "pack", jobId: "" };
 
@@ -84,12 +84,15 @@ test("submitted form becomes processing, completion closes it and emits one resu
   assert.equal(calls.length, 1); assert.equal(api.notices.length, 1);
   assert.equal(api.notices[0].type, "success"); assert.match(api.notices[0].message, /9 updated/);
   view.flush(); assert.equal(api.notices.length, 1);
-  assert.equal(open(api, view).props.processing, false, "opening a fresh form does not reopen old progress");
+  const trigger = find(view.tree, node => node.type === "Button" && text(node).includes("Humanize all"));
+  assert.equal(trigger.props.disabled, true);
+  trigger.props.onClick(); view.flush();
+  assert.equal(find(view.tree, node => node.type === api.exports.MonitorHumanizerPanel), null);
 });
 
 test("fast completion is observed without a running poll, while an old completed job cannot close the form", () => {
   const api = fixture();
-  const old = job({ id: "old-run", status: "completed", completed: 9, succeeded: 9 });
+  const old = job({ id: "old-run", status: "completed", completed: 9, failed: 9 });
   const view = api.render(api.exports.MonitorHumanizerTokens, { ...props, state: state(old) });
   const panel = open(api, view); assert.equal(panel.props.processing, false);
   panel.props.onApply(submitInput); view.flush({ pending: true });
@@ -141,4 +144,38 @@ test("processing hides the editor and rejected submission restores the same cust
   panel.flush({ state: state(), error: "Submission rejected" });
   assert.equal(find(panel.tree, node => node.props?.["aria-label"] === "Display name").props.value, "Saved draft");
   assert.ok(text(panel.tree).includes("Submission rejected"));
+});
+
+test("used row buttons and their captions stay inert while untouched profiles and failed-only retry remain usable", () => {
+  const api = fixture(), calls = [];
+  const tokens = ["success", "partial", "failed", null].map((humanizerState, index) => ({ index, token: "***", provider: "***", joinStatus: "joined", boostStatus: "boosted", slots: 2, humanizerState }));
+  const current = job({ status: "completed", total: 4, completed: 3, succeeded: 1, partial: 1, failed: 1, canRetry: true });
+  const view = api.render(api.exports.MonitorHumanizerTokens, { ...props, tokens, state: state(current), onApply: input => calls.push(input) });
+  assert.equal(find(view.tree, node => node.type === "Button" && text(node).includes("Humanize all")).props.disabled, true);
+  const rows = find(view.tree, node => node.type === "PaginatedList").props.children(tokens);
+  for (const index of [0]) {
+    const label = `Custom humanize token ${index + 1}`;
+    assert.equal(find(rows, node => node.props?.["aria-label"] === label).props.disabled, true);
+    const caption = find(rows, node => node.props?.className === "monitor-token-custom-control" && find(node, button => button.props?.["aria-label"] === label));
+    caption.props.onClick(); view.flush();
+    assert.equal(find(view.tree, node => node.type === api.exports.MonitorHumanizerPanel), null);
+  }
+  assert.equal(find(rows, node => node.props?.["aria-label"] === "Custom humanize token 4").props.disabled, false);
+  assert.equal(find(rows, node => node.props?.["aria-label"] === "Custom humanize token 2").props.disabled, false);
+  find(view.tree, node => node.type === "Button" && text(node).includes("Retry failed")).props.onClick();
+  assert.equal(calls.length, 1); assert.equal(calls[0].retryFailed, true);
+});
+
+test("a Partial row opens its custom editor and submits again; all-Partial results keep the bulk button enabled", () => {
+  const api = fixture(), calls = [];
+  const tokens = [{ index: 0, token: "***", provider: "***", joinStatus: "joined", boostStatus: "boosted", slots: 2, humanizerState: "partial" }];
+  const current = job({ status: "completed", total: 1, completed: 1, succeeded: 0, partial: 1 });
+  const view = api.render(api.exports.MonitorHumanizerTokens, { ...props, tokens, state: state(current), onApply: input => calls.push(input) });
+  assert.equal(find(view.tree, node => node.type === "Button" && text(node).includes("Humanize all")).props.disabled, false);
+  const rows = find(view.tree, node => node.type === "PaginatedList").props.children(tokens);
+  find(rows, node => node.props?.className === "monitor-token-custom-control").props.onClick(); view.flush();
+  const panel = find(view.tree, node => node.type === api.exports.MonitorHumanizerPanel);
+  assert.ok(panel); assert.equal(panel.props.state.canStart, true);
+  panel.props.onApply({ mode: "custom", tokenIndex: 0, custom: { bio: "Again" }, jobId: current.id });
+  assert.equal(calls.length, 1); assert.equal(calls[0].tokenIndex, 0);
 });

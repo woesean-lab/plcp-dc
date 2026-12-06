@@ -182,6 +182,12 @@ Kontroller: `node --test server/humanizer-avatar-rate-limit.test.mjs server/publ
 Diger hesaplara gorev gonderilmez; Retry failed ve kesinti sonrasi devam ayni
 hesap kapsaminda kalir. Public API gercek hesap bilgilerini, saglayici adini,
 yuklenen resim verisini ve ham servis hatalarini dondurmez.
+Monitor'de yalnizca basarili Humanizer hesaplari tekrar gonderilemez; Partial hesaplar
+Custom humanize ile yeniden duzenlenebilir. En az bir
+hesap basariyla humanize edilmisse Humanize all kapanir; henuz kullanilmamis hesaplarin Custom
+humanize aksiyonu ve basarisiz hesaplarin Retry failed hakki korunur. Tum hesaplar
+tamamlaninca yeni istekler kapanir. Kural kayitli sonuclardan okunur ve public API'de
+de uygulanir; sayfa yenilemek veya guncel job ID ile dogrudan istek atmak hakki yenilemez.
 
 - Settings > Connections altinda Salta7 API key dogrulanip sifreli saklanir. Check yalnizca `/balance` okur.
 - Create > Boosts > Boost service seciminden Dcord veya Salta7 secilir. Yeni siparislerde varsayilan Salta7'dir; Dcord elle secilebilir.

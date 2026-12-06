@@ -44,6 +44,7 @@ export function MonitorHumanizerPanel({ state, packages, tokenIndex, loading = f
   const [draft, setDraft] = useState<CustomHumanizerProfile>({ displayName: "", bio: "", pronouns: "", hypesquad: "none" });
   const selected = packages.find(item => item.id === packageId) ?? packages[0];
   const busy = pending || state.running;
+  const canApply = state.canStart && (tokenIndex !== undefined || (state.canStartAll ?? state.canStart));
   const [readingAvatar, setReadingAvatar] = useState(false);
   const customValid = Boolean(draft.displayName.trim() || draft.bio.trim() || draft.pronouns.trim() || draft.hypesquad !== "none" || draft.avatar);
   const job = (state.job?.tokenIndex ?? undefined) === tokenIndex ? state.job : null;
@@ -98,7 +99,7 @@ export function MonitorHumanizerPanel({ state, packages, tokenIndex, loading = f
     <footer className="settings-card-footer"><div>
         <Button type="button" variant="secondary" size="sm" autoFocus disabled={pending} onClick={onClose}>Cancel</Button>
         {job?.canRetry ? <Button type="button" variant="secondary" size="sm" disabled={busy || !state.canStart} onClick={() => onApply({ retryFailed: true, jobId: job.id })}><RotateCcw className="h-4 w-4" aria-hidden="true" />Retry failed ({job.failed})</Button> : null}
-        <Button type="button" size="sm" disabled={busy || readingAvatar || !state.canStart || (mode === "package" ? loading || !selected : !customValid)} onClick={() => onApply(mode === "custom" ? { mode, custom: draft, tokenIndex: tokenIndex!, jobId: state.job?.id ?? "" } : mode === "custom-all" ? { mode, custom: draft, jobId: state.job?.id ?? "" } : { mode, packageId: selected!.id, jobId: state.job?.id ?? "" })}>
+        <Button type="button" size="sm" disabled={busy || readingAvatar || !canApply || (mode === "package" ? loading || !selected : !customValid)} onClick={() => onApply(mode === "custom" ? { mode, custom: draft, tokenIndex: tokenIndex!, jobId: state.job?.id ?? "" } : mode === "custom-all" ? { mode, custom: draft, jobId: state.job?.id ?? "" } : { mode, packageId: selected!.id, jobId: state.job?.id ?? "" })}>
           {busy ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <WandSparkles className="h-4 w-4" aria-hidden="true" />}{busy ? "Updating profiles…" : mode === "package" ? "Humanize all" : mode === "custom-all" ? "Apply to all tokens" : "Apply to this token"}
         </Button>
     </div></footer>
@@ -113,8 +114,12 @@ export function MonitorHumanizerTokens({ state, tokens, packages, loading = fals
   const activeUpdate = useRef<{ previousId: string | null; id: string | null } | null>(null);
   const id = useId();
   const busy = pending || state.running;
+  const canStartAll = state.canStartAll ?? state.canStart;
+  const tokenUsed = (index: number) => tokens.find(row => row.index === index)?.humanizerState === "success";
   function submit(input: PublicHumanizerInput) {
-    if (busy || activeUpdate.current) return;
+    if (busy || activeUpdate.current || !state.canStart) return;
+    if ("mode" in input && (input.mode === "custom" ? tokenUsed(input.tokenIndex) : !canStartAll)) return;
+    if ("retryFailed" in input && !state.job?.canRetry) return;
     activeUpdate.current = { previousId: state.job?.id ?? null, id: null };
     if (modalTarget === null) setModalTarget("mode" in input && input.mode === "custom" ? input.tokenIndex : state.job?.tokenIndex ?? "all");
     onApply(input);
@@ -140,17 +145,18 @@ export function MonitorHumanizerTokens({ state, tokens, packages, loading = fals
       <div><p className="app-kicker">Token results</p><h2 id={`${id}-heading`}>Per-token boost log</h2></div>
       <div className="public-secure-mark max-w-full flex-wrap gap-2">
         {state.job?.canRetry ? <Button type="button" variant="secondary" size="xs" disabled={busy} onClick={() => submit({ retryFailed: true, jobId: state.job!.id })}><RotateCcw className="h-3.5 w-3.5" />Retry failed ({state.job.failed})</Button> : null}
-        {state.available ? <Button className="member-log-action-button" type="button" variant="secondary" size="xs" aria-haspopup="dialog" aria-expanded={modalTarget === "all"} disabled={pending} onClick={() => { setModalTarget(current => current === "all" ? null : "all"); onLoadPackages(); }}><Sparkles className="h-3.5 w-3.5" aria-hidden="true" />Humanize all</Button> : null}
+        {state.available ? <Button className="member-log-action-button" type="button" variant="secondary" size="xs" aria-haspopup="dialog" aria-expanded={modalTarget === "all"} disabled={busy || !canStartAll} title={!canStartAll ? state.reason ?? "Some profiles have already been humanized. Use an unused profile or Retry failed." : undefined} onClick={() => { if (busy || !canStartAll) return; setModalTarget(current => current === "all" ? null : "all"); onLoadPackages(); }}><Sparkles className="h-3.5 w-3.5" aria-hidden="true" />Humanize all</Button> : null}
         <span className="inline-flex items-center gap-1 whitespace-nowrap"><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />{tokens.filter(row => row.boostStatus === "boosted").length}/{tokens.length} completed</span>
       </div>
     </header>
-    {modalTarget !== null ? <MonitorHumanizerPanel key={modalTarget} tokenIndex={typeof modalTarget === "number" ? modalTarget : undefined} state={state} packages={packages} loading={loading} pending={pending} processing={processing} error={error} catalogError={catalogError} onReload={onLoadPackages} onApply={submit} onClose={() => setModalTarget(null)} /> : null}
+    {modalTarget !== null ? <MonitorHumanizerPanel key={modalTarget} tokenIndex={typeof modalTarget === "number" ? modalTarget : undefined} state={typeof modalTarget === "number" && tokenUsed(modalTarget) ? { ...state, canStart: false, reason: "This profile has already been humanized." } : state} packages={packages} loading={loading} pending={pending} processing={processing} error={error} catalogError={catalogError} onReload={onLoadPackages} onApply={submit} onClose={() => setModalTarget(null)} /> : null}
     {modalTarget === null && error ? <p className="monitor-humanizer-error" role="alert">{error}</p> : null}
     <div className="public-token-results-list">
       {tokens.length ? <PaginatedList items={tokens} label="Token result pages">{pageItems => <>{pageItems.map(row => {
         const open = modalTarget === row.index;
-        const toggle = () => { if (!pending && state.available) setModalTarget(current => current === row.index ? null : row.index); };
         const hState = row.humanizerState;
+        const customDisabled = busy || !state.canStart || tokenUsed(row.index);
+        const toggle = () => { if (!customDisabled) setModalTarget(current => current === row.index ? null : row.index); };
         return <div key={row.index}>
           <BoostTokenResultRow replacementKey="" state={row.boostStatus === "boosted" ? "success" : ["failed", "blocked"].includes(row.boostStatus) ? "error" : "pending"}>
             <span className="public-token-result-index">{String(row.index + 1).padStart(2, "0")}</span>
@@ -160,8 +166,8 @@ export function MonitorHumanizerTokens({ state, tokens, packages, loading = fals
               <StatusField label="Join" state={row.joinStatus} value={row.joinStatus} icon={<LogIn aria-hidden="true" />} />
               <StatusField label="Boost" state={row.boostStatus} value={row.boostStatus} icon={<Rocket aria-hidden="true" />} />
               <span className="public-token-result-slots">{row.slots > 0 ? `+${row.slots}` : "-"}</span>
-              <span className="monitor-token-custom-control" onClick={toggle} data-disabled={pending || !state.available}>
-                <span>Custom humanize</span><span className="community-member-row-actions"><Button type="button" variant="accentGhost" size="icon-sm" aria-label={`Custom humanize token ${row.index + 1}`} title="Custom humanize" aria-haspopup="dialog" aria-expanded={open} disabled={pending || !state.available}>{open ? <X className="h-4 w-4" /> : <WandSparkles className="h-4 w-4" />}</Button></span>
+              <span className="monitor-token-custom-control" onClick={toggle} data-disabled={customDisabled}>
+                <span>Custom humanize</span><span className="community-member-row-actions"><Button type="button" variant="accentGhost" size="icon-sm" aria-label={`Custom humanize token ${row.index + 1}`} title={tokenUsed(row.index) ? "This profile has already been humanized." : "Custom humanize"} aria-haspopup="dialog" aria-expanded={open} disabled={customDisabled}>{open ? <X className="h-4 w-4" /> : <WandSparkles className="h-4 w-4" />}</Button></span>
               </span>
             </span>
           </BoostTokenResultRow>

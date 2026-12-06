@@ -4,6 +4,7 @@ import { createHumanizerAvatarRateLimit } from "./humanizer-avatar-rate-limit.mj
 
 const fail = (message, statusCode = 400) => { throw Object.assign(new Error(message), { statusCode, expose: true }); };
 const settled = row => ["success", "partial", "failed"].includes(row?.state) && !row.taskPending && !row.transportUncertain;
+const humanized = row => !row?.skipped && settled(row) && row.state === "success";
 const supported = new Set(["displayName", "bio", "pronouns", "avatar", "hypesquad"]);
 
 export function publicHumanizerState(order, now = Date.now()) {
@@ -17,12 +18,15 @@ export function publicHumanizerState(order, now = Date.now()) {
   const expires = Date.parse(order.expiredAt ?? order.expired_at);
   const delivered = ["COMPLETED", "PARTIAL"].includes(String(order.status).toUpperCase());
   const expired = Number.isFinite(expires) && expires <= now;
-  const canStart = available && delivered && !expired && !busy;
+  const used = results.length > 0 ? results.every(humanized) : order.humanizerStatus === "completed";
+  const canStart = available && delivered && !expired && !busy && !used;
+  const canStartAll = canStart && !results.some(humanized);
   const failed = scopedResults.filter(row => row.state === "failed" && settled(row)).length;
   return {
-    available, canStart, running: busy,
+    available, canStart, canStartAll, running: busy,
     reason: !available ? "Profile customization is unavailable for this order." : expired ? "This order's support period has ended."
-      : !delivered ? "Profile customization becomes available after delivery finishes." : needsReview ? "The previous update needs review. Please contact support." : busy ? "Your profile update is still being confirmed." : null,
+      : !delivered ? "Profile customization becomes available after delivery finishes." : needsReview ? "The previous update needs review. Please contact support." : busy ? "Your profile update is still being confirmed."
+        : used ? "These profiles have already been humanized." : null,
     job: job ? { id: job.id, status: busy ? "running" : job.status, total: scopedResults.length,
       tokenIndex: job.targetIndices?.length === 1 ? job.targetIndices[0] : null,
       completed: scopedResults.filter(settled).length, succeeded: scopedResults.filter(row => row.state === "success" && settled(row)).length,
@@ -117,6 +121,12 @@ export function createPublicBoostHumanizer({ pool, service, loadTokens, loadKey,
       if (!state.canStart) fail(state.reason ?? "Profile customization is unavailable.", 409);
       const retry = body.retryFailed === true;
       if (!retry && String(body.jobId ?? "") !== String(order.humanizerJobId ?? "")) fail("Profile results changed. Refresh the monitor before starting a new update.", 409);
+      if (!retry && body.mode === "custom" && humanized(order.humanizerJob?.results?.[body.tokenIndex])) {
+        fail("This profile has already been humanized.", 409);
+      }
+      if (!retry && ["package", "custom-all"].includes(body.mode) && !state.canStartAll) {
+        fail("Some profiles have already been humanized. Customize an unused profile or retry failed accounts instead.", 409);
+      }
       let packageRow;
       if (retry) {
         if (!state.job?.canRetry || body.jobId !== state.job.id) fail("Profile results changed. Refresh the monitor before retrying.", 409);

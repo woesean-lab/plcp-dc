@@ -2,7 +2,7 @@ export type PublicHumanizerPackage = { id: string; name: string; fields: string[
 export type CustomHumanizerProfile = { displayName: string; bio: string; pronouns: string; hypesquad: string; avatar?: string };
 export type PublicBoostToken = { index: number; token: string; provider: string; joinStatus: string; boostStatus: string; slots: number; humanizerState: string | null };
 export type PublicHumanizerState = {
-  available: boolean; canStart: boolean; running: boolean; reason: string | null;
+  available: boolean; canStart: boolean; canStartAll?: boolean; running: boolean; reason: string | null;
   job: null | { id: string; status: string; total: number; completed: number; succeeded: number; partial: number; failed: number;
     canRetry: boolean; skippedUsername: boolean; updatedAt?: string; tokenIndex?: number | null };
 };

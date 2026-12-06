@@ -174,6 +174,93 @@ test("production snapshots retain custom scope so retry cannot resubmit a differ
   assert.deepEqual(api.read().humanizerJob.results[0], originalFirst);
 });
 
+test("successful Humanize all cannot be repeated through any public mode, including with the current job ID", async () => {
+  const api = fixture();
+  assert.equal((await api.request("start", { mode: "package", packageId: "saved", jobId: "" })).statusCode, 202);
+  await api.finish();
+  const saved = structuredClone(api.read());
+  const state = sanitizePublicBoostOrder(saved).humanizer;
+  assert.equal(state.canStart, false); assert.equal(state.canStartAll, false); assert.equal(state.job.canRetry, false);
+  for (const input of [custom, { mode: "package", packageId: "saved" }, { mode: "custom-all", custom: { bio: "Again" } }, { retryFailed: true }]) {
+    const response = await api.request("start", { ...input, jobId: saved.humanizerJobId });
+    assert.equal(response.statusCode, 409);
+    assert.match(response.body.message, /already been humanized/);
+  }
+  assert.equal(api.calls.length, 2); assert.deepEqual(api.read(), saved);
+});
+
+test("successful custom accounts stay locked while untouched accounts remain eligible across scoped runs", async () => {
+  const api = fixture();
+  await api.request("start", custom); await api.finish();
+  const first = structuredClone(api.read().humanizerJob.results[1]);
+  let jobId = api.read().humanizerJobId;
+  assert.equal(publicHumanizerState(api.read()).canStart, true);
+  assert.equal(publicHumanizerState(api.read()).canStartAll, false);
+  for (const input of [custom, { mode: "package", packageId: "saved" }, { mode: "custom-all", custom: { bio: "Again" } }]) {
+    assert.equal((await api.request("start", { ...input, jobId })).statusCode, 409);
+  }
+  assert.equal((await api.request("start", { ...custom, tokenIndex: 0, jobId })).statusCode, 202);
+  await api.finish();
+  assert.deepEqual(api.calls.map(call => call.token), ["second", "first"]);
+  assert.deepEqual(api.read().humanizerJob.results[1], first);
+  assert.equal(publicHumanizerState(api.read()).canStart, false);
+  jobId = api.read().humanizerJobId;
+  for (const tokenIndex of [0, 1]) assert.equal((await api.request("start", { ...custom, tokenIndex, jobId })).statusCode, 409);
+});
+
+test("mixed results lock successes while failed-only retry remains available", async () => {
+  {
+    let retry = false;
+    const api = fixture({ outcome: token => ({ state: token === "first" || retry ? "success" : "failed", changed: ["bio"], taskPending: false }) });
+    await api.request("start", { mode: "package", packageId: "saved", jobId: "" }); await api.finish();
+    const state = publicHumanizerState(api.read()), jobId = api.read().humanizerJobId;
+    assert.equal(state.canStart, true); assert.equal(state.canStartAll, false); assert.equal(state.job.canRetry, true);
+    assert.equal((await api.request("start", { ...custom, tokenIndex: 0, jobId })).statusCode, 409);
+    assert.equal((await api.request("start", { mode: "package", packageId: "saved", jobId })).statusCode, 409);
+    retry = true; api.calls.length = 0;
+    assert.equal((await api.request("start", { retryFailed: true, jobId })).statusCode, 202);
+    await api.finish();
+    assert.deepEqual(api.calls.map(call => call.token), ["second"]);
+    assert.equal(publicHumanizerState(api.read()).canStart, false);
+  }
+});
+
+test("Partial accounts can be customized again while successful accounts remain locked", async () => {
+  let repeated = false;
+  const api = fixture({ outcome: token => ({ state: token === "first" || repeated ? "success" : "partial", changed: ["bio"], taskPending: false }) });
+  await api.request("start", { mode: "package", packageId: "saved", jobId: "" }); await api.finish();
+  const savedSuccess = structuredClone(api.read().humanizerJob.results[0]);
+  const state = publicHumanizerState(api.read()), jobId = api.read().humanizerJobId;
+  assert.equal(state.canStart, true); assert.equal(state.canStartAll, false);
+  assert.equal((await api.request("start", { ...custom, tokenIndex: 0, jobId })).statusCode, 409);
+  repeated = true; api.calls.length = 0;
+  assert.equal((await api.request("start", { ...custom, tokenIndex: 1, jobId })).statusCode, 202);
+  await api.finish();
+  assert.deepEqual(api.calls.map(call => call.token), ["second"]);
+  assert.deepEqual(api.read().humanizerJob.results[0], savedSuccess);
+  assert.equal(publicHumanizerState(api.read()).canStart, false);
+  assert.equal((await api.request("start", { ...custom, jobId: api.read().humanizerJobId })).statusCode, 409);
+});
+
+test("all-Partial results keep Humanize all and Custom all available", async () => {
+  for (const input of [{ mode: "package", packageId: "saved" }, { mode: "custom-all", custom: { bio: "Try again" } }]) {
+    const api = fixture({ outcome: () => ({ state: "partial", changed: ["bio"], taskPending: false }) });
+    await api.request("start", { mode: "package", packageId: "saved", jobId: "" }); await api.finish();
+    const state = publicHumanizerState(api.read());
+    assert.equal(state.canStart, true); assert.equal(state.canStartAll, true); assert.equal(state.job.canRetry, false);
+    assert.equal((await api.request("start", { ...input, jobId: api.read().humanizerJobId })).statusCode, 202);
+    await api.finish();
+    assert.equal(api.calls.length, 4);
+  }
+});
+
+test("legacy completed orders without job details cannot claim another public Humanizer run", async () => {
+  const api = fixture({ order: { humanizerStatus: "completed" } });
+  assert.equal(publicHumanizerState(api.read()).canStart, false);
+  assert.equal((await api.request("start", custom)).statusCode, 409);
+  assert.equal(api.calls.length, 0);
+});
+
 test("single-account customization checks ownership of the selected account only", async () => {
   const checked = [];
   const api = fixture({ verifyAssignments: async (_order, tokens) => { checked.push([...tokens]); assert.deepEqual(tokens, ["second"]); } });
