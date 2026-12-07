@@ -1,8 +1,9 @@
 import { MonitorHumanizer } from "../components/MonitorHumanizer";
 import type { PublicBoostToken } from "../lib/public-humanizer";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { MonitorDelayWarningDialog } from "../components/MonitorDelayWarningDialog";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
-import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedPresetDelay } from "../../shared/community-speed.mjs";
+import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedPresetDelay, getCommunitySpeedDescription, type CommunitySpeedProfile } from "../../shared/community-speed.mjs";
 import { PaginatedList } from "../components/ListPagination";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -31,6 +32,7 @@ import type { CommunityDeliveryTransferPreview, OrderStatusResponse } from "../t
 
 const AUTO_REFRESH_SECONDS = 10;
 const DELAY_UPDATE_COOLDOWN_SECONDS = 60;
+type MonitorDelayChange = { orderId: string; delay: number; speedProfile?: CommunitySpeedProfile };
 const ELDORADO_STORE_URL = "https://www.eldorado.gg/users/PulcipStore/shop/CustomItem?gameId=217&searchQuery=members";
 
 type CommunityMemberResult = {
@@ -183,6 +185,7 @@ export default function PublicOrderPage() {
   const [autoRefreshing, setAutoRefreshing] = useState(false);
   const [liveStreamConnected, setLiveStreamConnected] = useState(false);
   const [updatingDelay, setUpdatingDelay] = useState(false);
+  const [pendingDelayChange, setPendingDelayChange] = useState<MonitorDelayChange | null>(null);
   const [togglingDeliveryPause, setTogglingDeliveryPause] = useState(false);
   const [togglingDcordPause, setTogglingDcordPause] = useState(false);
   const [restartingOrder, setRestartingOrder] = useState(false);
@@ -496,7 +499,7 @@ export default function PublicOrderPage() {
     }
   }, [currentDelay]);
 
-  async function handleUpdateDelay(profileOverride: "safe" | "balanced" | "balanced2" | "fast" | "custom" = "custom") {
+  function handleUpdateDelay(profileOverride: CommunitySpeedProfile = "custom") {
     if (isTerminalStatus || isInvitesPaused || delayUpdateInFlightRef.current || delayUpdateCooldownUntilRef.current > Date.now()) return;
 
     const profileDelay = getCommunitySpeedPresetDelay(profileOverride);
@@ -512,10 +515,20 @@ export default function PublicOrderPage() {
       return;
     }
 
+    const change = { orderId: uniqid, delay: nextDelay, speedProfile: isCommunityOrder ? profileOverride : undefined };
+    if (!isBoostOrder && (totalMembers ?? 0) > 250) {
+      setPendingDelayChange(change);
+      return;
+    }
+    void applyDelayChange(change);
+  }
+
+  async function applyDelayChange(change: MonitorDelayChange) {
+    if (change.orderId !== uniqid || isTerminalStatus || isInvitesPaused || delayUpdateInFlightRef.current || delayUpdateCooldownUntilRef.current > Date.now()) return;
+    const { delay: nextDelay, speedProfile: nextSpeedProfile } = change;
     try {
       delayUpdateInFlightRef.current = true;
       setUpdatingDelay(true);
-      const nextSpeedProfile = isCommunityOrder ? profileOverride : undefined;
       await updatePublicOrderDelay(uniqid, nextDelay, nextSpeedProfile);
       setStatus((current) => current ? { ...current, delay: nextDelay, ...(nextSpeedProfile ? { speedProfile: nextSpeedProfile } : {}) } : current);
       try {
@@ -527,6 +540,7 @@ export default function PublicOrderPage() {
       }
       delayUpdateCooldownUntilRef.current = Date.now() + DELAY_UPDATE_COOLDOWN_SECONDS * 1000;
       setDelayUpdateCooldown(DELAY_UPDATE_COOLDOWN_SECONDS);
+      setPendingDelayChange(null);
       toast.success(`${nextSpeedProfile ? `${getCommunitySpeedLabel(nextSpeedProfile)} profile` : "Delay"} updated.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Delay could not be updated.");
@@ -1118,6 +1132,11 @@ export default function PublicOrderPage() {
           <span>Order #{uniqid ? uniqid.slice(-8).toUpperCase() : "-"}</span>
         </footer>
       </main>
+      {pendingDelayChange?.orderId === uniqid ? <MonitorDelayWarningDialog memberCount={totalMembers ?? 0}
+        delayLabel={getCommunitySpeedDescription(pendingDelayChange.speedProfile ?? "custom", pendingDelayChange.delay)}
+        busy={updatingDelay} confirmDisabled={isTerminalStatus || isInvitesPaused || delayUpdateCooldown > 0}
+        onClose={() => { if (!delayUpdateInFlightRef.current) setPendingDelayChange(null); }}
+        onConfirm={() => void applyDelayChange(pendingDelayChange)} /> : null}
       {showLeaveAllModal ? createPortal(
         <dialog ref={leaveAllDialogRef} className="confirm-modal fixed inset-0 m-auto max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] overflow-y-auto text-[var(--app-text)] backdrop:bg-[var(--app-overlay-bg)] backdrop:backdrop-blur-md"
           role="alertdialog" aria-modal="true" aria-labelledby="public-leave-all-title" aria-describedby="public-leave-all-description"
