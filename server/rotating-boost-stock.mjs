@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { shuffleSelectedBoostStock } from "./boost-stock-shuffle.mjs";
 import { ROTATING_DAY_MS, ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, ROTATING_BUFFER_DAYS, ROTATING_SUBSCRIPTION_DAYS, getRotatingDurationDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
 
 export const BOOST_PERIOD_MS = ROTATING_DEFAULT_DAYS * ROTATING_DAY_MS;
@@ -168,6 +169,19 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
         ["dcord_boost_token_stock", encrypt(JSON.stringify(stock))]
       );
       return stock;
+    }),
+    shuffleLegacyStock: (duration, tokens) => mutate(async (_rows, client) => {
+      // Read only after taking the same transaction lock as stock saves/moves.
+      // Never write a browser snapshot that could restore already removed tokens.
+      const result = await client.query("SELECT encrypted_value FROM app_settings WHERE setting_key = $1 FOR UPDATE", ["dcord_boost_token_stock"]);
+      const raw = result.rows[0] ? JSON.parse(decrypt(result.rows[0].encrypted_value)) : {};
+      const resultStock = shuffleSelectedBoostStock({ oneMonth: raw.oneMonth ?? [], threeMonth: raw.threeMonth ?? [] }, duration, tokens);
+      await client.query(
+        `INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW())
+         ON CONFLICT (setting_key) DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()`,
+        ["dcord_boost_token_stock", encrypt(JSON.stringify(resultStock.stock))]
+      );
+      return resultStock;
     }),
     hasTokens: (tokens) => mutate((rows) => {
       const ids = new Set(tokens.map(fingerprint));

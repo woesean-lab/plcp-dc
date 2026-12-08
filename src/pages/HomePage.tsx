@@ -8,6 +8,7 @@ import { parseStockAccountPairs } from "../lib/stock-account-input";
 import OrdersWorkspace, { OrdersWorkspaceLoading } from "../components/OrdersWorkspace";
 import SettingsWorkspace, { SettingsWorkspaceSkeleton } from "../components/SettingsWorkspace";
 import { StockWorkspace } from "../components/StockWorkspace";
+import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
 import { MembersStockBadges, MembersStockBulkActions, MembersStockHeader, MembersStockMetadata, MembersStockCategory, MembersStockImportDialog, MembersStockRow, MembersStockSecret, MembersStockSkeleton, MembersStockListSkeleton, MembersStockSummary } from "../components/MembersStockWorkspace";
 import OrderCategoryTransferDialog from "../components/OrderCategoryTransferDialog";
 import { connectCommunityMembersToOnliner, type CommunityOnlinerConnectFailure } from "../lib/community-onliner-connect";
@@ -157,6 +158,7 @@ import {
   getAdminConfig,
   leaveAllCommunityOrderMembers,
   markBoostStockTokensUsed,
+  shuffleBoostStockTokens,
   restartCommunityOrder,
   returnUsedBoostToken,
   saveBoostStock,
@@ -668,6 +670,8 @@ export default function HomePage() {
   const [loadingDcordProxies, setLoadingDcordProxies] = useState(false);
   const [deletingBoostTokens, setDeletingBoostTokens] = useState(false);
   const [markingBoostTokensUsed, setMarkingBoostTokensUsed] = useState(false);
+  const [shufflingBoostTokens, setShufflingBoostTokens] = useState(false);
+  const boostStockMutationInFlight = useRef(false);
   const [deletingUsedTokens, setDeletingUsedTokens] = useState(false);
   const [returningUsedTokenId, setReturningUsedTokenId] = useState<string | null>(null);
   const [showAddTokensModal, setShowAddTokensModal] = useState(false);
@@ -1230,18 +1234,21 @@ export default function HomePage() {
     };
   }, [activeTab, stockCategory]);
 
-  function applyBoostStockSnapshot(snapshot: BoostTokenStockSnapshot) {
+  function applyBoostStockSnapshot(snapshot: BoostTokenStockSnapshot, preserveSelection = false) {
     setBoostStock(snapshot.stock);
     setBoostTokenLists({
       oneMonthTokens: snapshot.oneMonthTokens,
       threeMonthTokens: snapshot.threeMonthTokens
     });
     setUsedBoostTokens(snapshot.usedTokens ?? []);
-    setSelectedBoostTokens({});
-    setSelectedUsedBoostTokens({});
+    if (!preserveSelection) {
+      setSelectedBoostTokens({});
+      setSelectedUsedBoostTokens({});
+    }
   }
 
   async function refreshBoostStockTokens() {
+    if (boostStockMutationInFlight.current) return;
     try {
       setLoadingBoostStock(true);
       applyBoostStockSnapshot(await getBoostStockTokens());
@@ -2626,23 +2633,27 @@ export default function HomePage() {
 
   async function handleSaveBoostStock(event: FormEvent) {
     event.preventDefault();
+    if (boostStockMutationInFlight.current) return;
     if (!boostTokenDrafts.oneMonthTokens.trim() && !boostTokenDrafts.threeMonthTokens.trim()) {
       notifyError("Paste at least one boost token.");
       return;
     }
 
     try {
+      boostStockMutationInFlight.current = true;
       setSavingBoostStock(true);
       const result = await saveBoostStock({ ...boostTokenDrafts, removeTwoFactor: removeBoostTokenTwoFactor });
       setBoostStock(result.stock);
       setBoostTokenDrafts(EMPTY_BOOST_TOKEN_DRAFTS);
       setRemoveBoostTokenTwoFactor(false);
       setShowAddTokensModal(false);
+      boostStockMutationInFlight.current = false;
       void refreshBoostStockTokens();
       notifySuccess("Boost stock updated.");
     } catch (error) {
       notifyError(error instanceof Error ? error.message : "Boost stock could not be saved.");
     } finally {
+      boostStockMutationInFlight.current = false;
       setSavingBoostStock(false);
     }
   }
@@ -2735,6 +2746,7 @@ export default function HomePage() {
   }
 
   async function removeSelectedBoostTokens(duration: 1 | 3) {
+    if (boostStockMutationInFlight.current) return;
     const tokens = getSelectedTokens(duration);
     if (!tokens.length) {
       notifyError("Select tokens to remove.");
@@ -2742,17 +2754,20 @@ export default function HomePage() {
     }
 
     try {
+      boostStockMutationInFlight.current = true;
       setDeletingBoostTokens(true);
       applyBoostStockSnapshot(await deleteBoostStockTokens({ duration, tokens }));
       notifySuccess(`${tokens.length} token removed.`);
     } catch (error) {
       notifyError(error instanceof Error ? error.message : "Selected tokens could not be removed.");
     } finally {
+      boostStockMutationInFlight.current = false;
       setDeletingBoostTokens(false);
     }
   }
 
   async function markSelectedBoostTokensUsed(duration: 1 | 3) {
+    if (boostStockMutationInFlight.current) return;
     const tokens = getSelectedTokens(duration);
     if (!tokens.length) {
       notifyError("Select tokens to mark as used.");
@@ -2760,13 +2775,33 @@ export default function HomePage() {
     }
 
     try {
+      boostStockMutationInFlight.current = true;
       setMarkingBoostTokensUsed(true);
       applyBoostStockSnapshot(await markBoostStockTokensUsed({ duration, tokens }));
       notifySuccess(`${tokens.length} token moved to used tokens.`);
     } catch (error) {
       notifyError(error instanceof Error ? error.message : "Selected tokens could not be marked as used.");
     } finally {
+      boostStockMutationInFlight.current = false;
       setMarkingBoostTokensUsed(false);
+    }
+  }
+
+  async function shuffleSelectedBoostTokens(duration: 1 | 3) {
+    if (boostStockMutationInFlight.current || loadingBoostStock) return;
+    const tokens = getSelectedTokens(duration);
+    if (tokens.length < 2) { notifyError("Select at least two tokens to shuffle."); return; }
+    boostStockMutationInFlight.current = true;
+    setShufflingBoostTokens(true);
+    try {
+      const result = await shuffleBoostStockTokens({ duration, tokens });
+      applyBoostStockSnapshot(result, true);
+      notifySuccess(`${result.shuffled} stock tokens shuffled. Delivery order saved.`);
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : "Stock tokens could not be shuffled.");
+    } finally {
+      boostStockMutationInFlight.current = false;
+      setShufflingBoostTokens(false);
     }
   }
 
@@ -4131,11 +4166,11 @@ export default function HomePage() {
                 <p className="app-copy page-copy">Manage Boost Stock and Members Stock separately.</p>
               </div>
               {stockCategory === "boosts" ? <div className="stock-heading-actions">
-                <Button type="button" size="sm" onClick={() => setShowAddTokensModal(true)}>
+                <Button type="button" size="sm" disabled={shufflingBoostTokens} onClick={() => setShowAddTokensModal(true)}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
                   Add tokens
                 </Button>
-                <Button type="button" variant="secondary" size="sm" disabled={loadingBoostStock || rotatingLoading} onClick={() => { void refreshBoostStockTokens(); void refreshRotatingStock(); }}>
+                <Button type="button" variant="secondary" size="sm" disabled={loadingBoostStock || rotatingLoading || shufflingBoostTokens} onClick={() => { void refreshBoostStockTokens(); void refreshRotatingStock(); }}>
                   <RefreshCw className={`h-4 w-4 ${loadingBoostStock || rotatingLoading ? "animate-spin" : ""}`} aria-hidden="true" />
                   Refresh
                 </Button>
@@ -4188,11 +4223,12 @@ export default function HomePage() {
                               <Button type="button" size="xs" variant="secondary" onClick={() => void copyBoostTokens(getSelectedTokens(group.duration))} disabled={!selectedCount}>
                                 <Copy className="h-3.5 w-3.5" aria-hidden="true" /> Copy
                               </Button>
-                              <Button type="button" size="xs" variant="secondary" onClick={() => void markSelectedBoostTokensUsed(group.duration)} disabled={!selectedCount || markingBoostTokensUsed || deletingBoostTokens}>
+                              <BoostStockShuffleButton count={selectedCount} busy={shufflingBoostTokens} disabled={loadingBoostStock || savingBoostStock || markingBoostTokensUsed || deletingBoostTokens} onShuffle={() => void shuffleSelectedBoostTokens(group.duration)} />
+                              <Button type="button" size="xs" variant="secondary" onClick={() => void markSelectedBoostTokensUsed(group.duration)} disabled={!selectedCount || markingBoostTokensUsed || deletingBoostTokens || shufflingBoostTokens}>
                                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
                                 {markingBoostTokensUsed ? "Moving..." : "Mark used"}
                               </Button>
-                              <Button type="button" size="xs" variant="dangerGhost" onClick={() => void removeSelectedBoostTokens(group.duration)} disabled={!selectedCount || deletingBoostTokens || markingBoostTokensUsed}>
+                              <Button type="button" size="xs" variant="dangerGhost" onClick={() => void removeSelectedBoostTokens(group.duration)} disabled={!selectedCount || deletingBoostTokens || markingBoostTokensUsed || shufflingBoostTokens}>
                                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Remove
                               </Button>
                             </div>

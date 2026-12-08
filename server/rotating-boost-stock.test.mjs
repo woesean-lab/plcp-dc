@@ -71,6 +71,38 @@ function fixture() {
   return { stock, seed, seedRegular, readRegular, orders, assignments, reopen, read, write, settings, failNextInventoryWrite: () => { failInventoryWrite = true; } };
 }
 
+test("regular stock shuffle persists across reopen and leaves Rotating accounts untouched", async () => {
+  const f = fixture();
+  await f.seed(["rotating-token"], later(90));
+  const rotating = f.read();
+  f.seedRegular({ oneMonth: ["a", "keep", "b"], threeMonth: ["c", "d"] });
+  const result = await f.stock.shuffleLegacyStock(1, ["a", "b"]);
+  assert.equal(result.shuffled, 2);
+  assert.deepEqual(f.readRegular(), { oneMonth: ["b", "keep", "a"], threeMonth: ["c", "d"] });
+  assert.deepEqual(f.read(), rotating);
+  await f.reopen().shuffleLegacyStock(1, ["a", "b"]);
+  assert.deepEqual(f.readRegular().oneMonth, ["a", "keep", "b"]);
+});
+
+test("concurrent pool shuffles merge under the shared stock transaction lock", async () => {
+  const f = fixture();
+  f.seedRegular({ oneMonth: ["a", "b"], threeMonth: ["c", "d"] });
+  await Promise.all([f.stock.shuffleLegacyStock(1, ["a", "b"]), f.stock.shuffleLegacyStock(3, ["c", "d"])]);
+  assert.deepEqual(f.readRegular(), { oneMonth: ["b", "a"], threeMonth: ["d", "c"] });
+});
+
+test("stale shuffle requests cannot resurrect consumed stock and write failures roll back reordering", async () => {
+  const f = fixture();
+  f.seedRegular({ oneMonth: ["b", "c"], threeMonth: [] });
+  await assert.rejects(f.stock.shuffleLegacyStock(1, ["a", "b"]), { statusCode: 409 });
+  assert.deepEqual(f.readRegular(), { oneMonth: ["b", "c"], threeMonth: [] });
+  f.failNextInventoryWrite();
+  await assert.rejects(f.stock.shuffleLegacyStock(1, ["b", "c"]), /Inventory write failed/);
+  assert.deepEqual(f.readRegular(), { oneMonth: ["b", "c"], threeMonth: [] });
+  await f.stock.shuffleLegacyStock(1, ["b", "c"]);
+  assert.deepEqual(f.readRegular().oneMonth, ["c", "b"]);
+});
+
 test("removal leaves other stock and legacy proxy settings untouched", async () => {
   const f = fixture();
   const [first, second] = await f.seed(["one", "two"], later(90));

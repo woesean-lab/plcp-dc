@@ -15136,6 +15136,20 @@ app.put("/api/dcord/boost-stock", requireSession, async (req, res, next) => {
   }
 });
 
+app.post("/api/dcord/boost-stock/shuffle", requireSession, async (req, res, next) => {
+  try {
+    const result = await rotatingBoostStock.shuffleLegacyStock(req.body?.duration, req.body?.tokens);
+    const stock = normalizeBoostTokenStock(result.stock);
+    res.set("Cache-Control", "no-store").json({
+      stock: summarizeBoostTokenStock(stock),
+      oneMonthTokens: stock.oneMonth,
+      threeMonthTokens: stock.threeMonth,
+      usedTokens: await loadUsedBoostTokenHistory(),
+      shuffled: result.shuffled
+    });
+  } catch (error) { next(error); }
+});
+
 app.post("/api/dcord/boost-stock/delete", requireSession, async (req, res, next) => {
   try {
     const duration = Number.parseInt(req.body?.duration, 10);
