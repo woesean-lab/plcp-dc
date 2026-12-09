@@ -969,9 +969,9 @@ export default function PublicOrderPage() {
                   <div>
                     <p className="app-kicker">Live delivery</p>
                     <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
-                    {!isServerQueued ? <p className="monitor-progress-summary">
+                    {isServerQueued ? <CommunityServerQueueNotice /> : <p className="monitor-progress-summary">
                       {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isErrorStatus ? "Delivery failed." : "Delivery status updates automatically."}
-                    </p> : null}
+                    </p>}
                     {transferMonitorPath ? <Button asChild variant="link" size="sm"><Link to={transferMonitorPath} target="_blank" rel="noopener noreferrer">Open new monitor<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /></Link></Button> : null}
                   </div>
                   <div className="monitor-live-progress-value">
@@ -1008,7 +1008,6 @@ export default function PublicOrderPage() {
                     <span><Timer className="h-3.5 w-3.5" /> {isBoostOrder ? boostDuration : speedPattern ? `${getCommunitySpeedLabel(speedProfile)} · ${balancedActiveDelay}s` : typeof currentDelay === "number" ? `${currentDelay}s delay` : "Live updates"}</span>
                   ) : null}
                 </div>
-                {isServerQueued ? <div className="mt-3"><CommunityServerQueueNotice /></div> : null}
               </section>
 
               {isInvitesPaused && !isCommunityOrder ? (
