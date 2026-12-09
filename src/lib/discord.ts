@@ -1,8 +1,12 @@
+import { describeDiscordAgeRestriction } from "../../shared/discord-age-restriction.mjs";
+
 export interface DiscordGuildResolution {
   guildId: string;
   guildName?: string;
   approximateMemberCount?: number;
   bypassesJoinApplication?: boolean;
+  nsfwLevel?: number | null;
+  ageRestricted?: boolean | null;
 }
 
 const inviteResolutionCache = new Map<string, DiscordGuildResolution>();
@@ -45,23 +49,19 @@ export function extractDiscordInviteCode(value: string) {
   return null;
 }
 
-export async function resolveDiscordGuildInfo(value: string): Promise<DiscordGuildResolution> {
+export async function resolveDiscordGuildInfo(value: string, { fresh = false }: { fresh?: boolean } = {}): Promise<DiscordGuildResolution> {
   const trimmed = value.trim();
   if (!trimmed) {
     throw new Error("Server ID or Discord invite link is required.");
   }
 
-  if (isGuildId(trimmed)) {
-    return { guildId: trimmed };
-  }
-
-  const inviteCode = extractDiscordInviteCode(trimmed);
+  const inviteCode = isGuildId(trimmed) ? trimmed : extractDiscordInviteCode(trimmed);
   if (!inviteCode) {
     throw new Error("Enter a Discord server ID or invite link.");
   }
 
   const cached = inviteResolutionCache.get(inviteCode);
-  if (cached) {
+  if (cached && !fresh) {
     return cached;
   }
 
@@ -71,7 +71,7 @@ export async function resolveDiscordGuildInfo(value: string): Promise<DiscordGui
       method: "POST",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ value: inviteCode })
+      body: JSON.stringify({ value: inviteCode, fresh })
     });
   } catch {
     throw new Error("The server could not be reached. Please try again.");
@@ -82,6 +82,8 @@ export async function resolveDiscordGuildInfo(value: string): Promise<DiscordGui
     guildName?: string;
     approximateMemberCount?: number;
     bypassesJoinApplication?: boolean;
+    nsfwLevel?: number | null;
+    ageRestricted?: boolean | null;
     message?: string;
   };
 
@@ -96,6 +98,7 @@ export async function resolveDiscordGuildInfo(value: string): Promise<DiscordGui
 
   const resolution = {
     guildId,
+    ...describeDiscordAgeRestriction({ nsfw_level: payload.nsfwLevel, nsfw: payload.ageRestricted === true }),
     guildName: normalizeGuildName(payload.guildName),
     approximateMemberCount: typeof payload.approximateMemberCount === "number" ? payload.approximateMemberCount : undefined,
     bypassesJoinApplication: typeof payload.bypassesJoinApplication === "boolean" ? payload.bypassesJoinApplication : undefined

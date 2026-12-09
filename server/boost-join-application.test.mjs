@@ -23,6 +23,7 @@ function fixture(replies = [invite()], { botToken = "test-bot", info = serverInf
   let stockReads = 0, stockWrites = 0;
   const stock = { oneMonth: ["stock-token"], threeMonth: [] };
   const scope = {
+    requireDiscordOrderAgeAcknowledgement: async () => true,
     ...rotatingDuration,
     URL,
     getCommunityOAuthConfig: async () => ({ botToken }),

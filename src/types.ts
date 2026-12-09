@@ -140,6 +140,7 @@ export interface CreateOrderPayload {
   useProxy?: boolean;
   concurrency?: number;
   allowMembershipScreening?: boolean;
+  allowAgeRestricted?: boolean;
   categoryId?: string;
   categoryAllocations?: CommunityCategoryAllocation[];
   durationMonths?: number;

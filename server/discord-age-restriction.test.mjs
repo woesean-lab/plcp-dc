@@ -1,0 +1,94 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import * as age from "../shared/discord-age-restriction.mjs";
+import * as rotating from "../shared/rotating-duration.mjs";
+
+const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const code = name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(ast);
+const guildId = "111111111111111111";
+const ok = payload => ({ response: { ok: true }, payload });
+const plain = value => JSON.parse(JSON.stringify(value));
+function fixture(replies = []) {
+  const calls = [];
+  const scope = { ...age, ...rotating, Error, URL, getCommunityOAuthConfig: async () => ({ botToken: "sample-bot", configured: true }),
+    requestDiscord: async (path, options) => { calls.push({ path, options }); const reply = replies.shift(); if (reply instanceof Error) throw reply; assert.ok(reply, path); return reply; },
+    loadSalta7ApiKey: async () => "sample", readBoostConcurrencySettings: async () => ({ boosts: 4 }), BOOST_CONCURRENCY_MAX: 15,
+    normalizeCommunityJoinMethod: value => value ?? "create_invite", normalizeCommunitySpeedProfile: () => "custom", isCommunityServiceType: () => true,
+    createCommunityOrderId: () => "sample-order", loadBoostTokenStock: async () => assert.fail("No stock may be read or reserved before acknowledgement"),
+    communityBotPool: { acquire: async () => assert.fail("No bot reservation before acknowledgement") } };
+  vm.runInNewContext(["isDiscordGuildId", "extractDiscordInviteCode", "checkDiscordOrderAgeRestriction", "requireDiscordOrderAgeAcknowledgement", "createBoostOrder", "createCommunityOrder"].map(code).join("\n"), scope);
+  return { scope, calls };
+}
+function response() { return { statusCode: 200, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } }; }
+
+test("age levels are strictly classified; missing fields stay unknown instead of safe", () => {
+  for (const value of [0, 1, 2, 3]) assert.deepEqual(age.describeDiscordAgeRestriction({ nsfw_level: value }), { nsfwLevel: value, ageRestricted: [1, 3].includes(value) });
+  for (const value of [undefined, null, "3", 4, -1, true]) assert.equal(age.describeDiscordAgeRestriction({ nsfw_level: value }).ageRestricted, null);
+  assert.equal(age.describeDiscordAgeRestriction({ nsfw: true }).ageRestricted, true);
+  assert.equal(age.describeDiscordAgeRestriction({ nsfw: false }).ageRestricted, null);
+});
+
+test("fresh invite/guild reads expose age restrictions and fall back only to the matching guild", async () => {
+  for (const target of [guildId, "https://discord.gg/sample"]) {
+    const f = fixture([ok(target === guildId ? { id: guildId, nsfw_level: 3 } : { guild: { id: guildId, nsfw_level: 3 } })]);
+    assert.deepEqual(plain(await f.scope.checkDiscordOrderAgeRestriction(target)), { nsfwLevel: 3, ageRestricted: true });
+    assert.equal(f.calls[0].options.headers.Authorization, "Bot sample-bot");
+  }
+  const fallback = fixture([ok({ guild: { id: guildId } }), ok({ id: guildId, nsfw_level: 1 })]);
+  assert.equal((await fallback.scope.checkDiscordOrderAgeRestriction("sample")).ageRestricted, true);
+  assert.deepEqual(fallback.calls.map(call => call.path), ["invites/sample", `guilds/${guildId}`]);
+  const mismatch = fixture([ok({ guild: { id: guildId } }), ok({ id: "222222222222222222", nsfw_level: 0 })]);
+  assert.equal((await mismatch.scope.checkDiscordOrderAgeRestriction("sample")).ageRestricted, null);
+  for (const reply of [new Error("Unavailable"), { response: { ok: false }, payload: {} }, ok({})]) {
+    assert.equal((await fixture([reply]).scope.checkDiscordOrderAgeRestriction("sample")).ageRestricted, null);
+  }
+});
+
+test("both Boost pools/providers and Members stop before stock work, ignoring forged resolution metadata", async () => {
+  for (const kind of ["members", "boosts"]) for (const [pool, provider] of [["regular", "salta7"], ["regular", "dcord"], ["rotating", "salta7"]]) {
+    const f = fixture([ok({ guild: { id: guildId, nsfw_level: 3 } })]);
+    const res = response();
+    const req = { body: { id: "sample", service: "COMMUNITY-ONLINE", amount: 2, duration: 1, delay: 1,
+      boostStockPool: pool, boostProvider: provider, resolvedGuildId: guildId, nsfwLevel: 0, ageRestricted: false } };
+    await f.scope[kind === "members" ? "createCommunityOrder" : "createBoostOrder"](req, res, error => { throw error; });
+    assert.equal(res.statusCode, 409); assert.equal(res.body.code, "age_restricted");
+    assert.equal(res.body.message, age.DISCORD_AGE_RESTRICTION_MESSAGE);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("age acknowledgement is explicit and does not treat unknown/clear states as a restriction", async () => {
+  for (const allowAgeRestricted of [null, "true", 1, {}]) {
+    const f = fixture(); const res = response();
+    assert.equal(await f.scope.requireDiscordOrderAgeAcknowledgement({ body: { id: "sample", allowAgeRestricted } }, res), false);
+    assert.equal(res.statusCode, 400); assert.equal(f.calls.length, 0);
+  }
+  const acknowledged = fixture();
+  assert.equal(await acknowledged.scope.requireDiscordOrderAgeAcknowledgement({ body: { id: "sample", allowAgeRestricted: true } }, response()), true);
+  for (const reply of [ok({ guild: { id: guildId, nsfw_level: 0 } }), new Error("Unavailable")]) {
+    const f = fixture([reply]);
+    assert.equal(await f.scope.requireDiscordOrderAgeAcknowledgement({ body: { id: "sample" } }, response()), true);
+  }
+});
+
+test("fresh console resolution replaces cached age data and can fill missing invite data from guild access", async () => {
+  const route = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(ast) === "app.post" && node.expression.arguments[0]?.text === "/api/discord/resolve");
+  for (const useBot of [true, false]) {
+    const f = fixture([ok(useBot ? { id: guildId, nsfw_level: 3 } : { guild: { id: guildId, nsfw_level: 3 } })]);
+    let handler;
+    Object.assign(f.scope, { app: { post(_path, _auth, fn) { handler = fn; } }, requireSession() {}, pool: {},
+      resolveDiscordInviteWithBot: async () => useBot ? { guildId, ageRestricted: null, nsfwLevel: null } : null,
+      resolveDiscordInvite: async () => ({ guildId, ageRestricted: false, nsfwLevel: 0 }),
+      persistDiscordInviteResolution: async (_pool, _code, resolution) => resolution });
+    vm.runInNewContext(route.getText(ast), f.scope);
+    const res = response();
+    await handler({ body: { value: "sample", fresh: true } }, res, error => { throw error; });
+    assert.equal(res.body.ageRestricted, true); assert.equal(res.body.nsfwLevel, 3);
+    assert.equal(f.calls.length, 1);
+  }
+});

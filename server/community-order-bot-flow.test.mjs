@@ -23,6 +23,7 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
   };
   const client = { query, release() { calls.push({ sql: "RELEASE" }); } };
   const scope = {
+    requireDiscordOrderAgeAcknowledgement: async () => true,
     console, Date, pool: { query, connect: async () => client },
     getCommunityOAuthConfig: async () => ({ configured: true, guildId: stockId, clientId: "shared" }),
     loadCommunityBotSafe: async () => ({ name: "Armut" }),

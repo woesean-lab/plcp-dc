@@ -39,6 +39,19 @@ kodlarla toplar. Ornekler gercek ortak bilesenleri kullanir; demo islemleri
 uretim API'lerine istek gondermez. Yeni UI calismalarinda
 [UI referansini](docs/ui-reference.md) ve ilgili kaynak bileseni esas alin.
 
+## Siparis oncesi yas kisiti
+
+Siparis oncesi **Age restriction** kontrolu, Boost ve Members siparislerinde
+Discord sunucusunun `nsfw_level` bilgisini yeniden okur. `1` veya `3` icin 18+
+uyarisi, okunamayan bilgi icin **Age restriction could not be checked** gosterilir.
+Uyari acikken siparis olusmaz ve stok ayrilmaz. **Go back** iptal eder;
+**Continue anyway** sadece kayitli siparis taslagini onaylar. Join Application
+uyarisi da varsa iki onay da korunur. Bu kontrol hesap yasini dogrulamaz.
+API istemcileri bilinen kisitli sunucular icin `allowAgeRestricted: true`
+gondererek uyarinin goruldugunu belirtir; alan eksikse sunucu HTTP 409 ve
+`age_restricted` koduyla durur. Bilinmeyen yas bilgisi mevcut API istemcilerini
+tek basina engellemez. Kontrol: `node --test server/discord-age-restriction.test.mjs tools/order-age-restriction.test.mjs`.
+
 ## Admin profili
 
 Admin girisi `/console` adresindedir. Eski `/manage` ve `/admin` adresleri ile

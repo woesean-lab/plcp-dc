@@ -17,6 +17,7 @@ import { AutoLeaveActionButton } from "../components/AutoLeaveActionButton";
 import { ReactionPanel, REACTION_MIXED_VALUE, type ReactionPanelRequest } from "../components/ReactionPanel";
 import { OrderReactionOption } from "../components/OrderReactionOption";
 import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDialog";
+import { OrderAgeRestrictionWarning } from "../components/OrderAgeRestrictionWarning";
 import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { BoostStockCounts } from "../components/BoostStockCounts";
@@ -472,6 +473,19 @@ function DirectJoinServiceExample() {
   return <div className="ui-ref-stack"><div className="ui-ref-row"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled join services" /><span>Disabled</span></div><BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} /></div>;
 }
 
+function OrderAgeRestrictionExample() {
+  const [open, setOpen] = useState(false);
+  const [unknown, setUnknown] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return <div className="ui-ref-row">
+    <Switch checked={unknown} onCheckedChange={setUnknown} aria-label="Preview unknown age restriction" /><span className="ui-ref-hint">Status unavailable</span>
+    <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Preview age warning</Button>
+    {open ? <OrderAgeRestrictionWarning service="Server boosts" amount={14} invite="discord.gg/sample" unknown={unknown} busy={busy} onClose={() => setOpen(false)} onConfirm={() => {
+      setBusy(true); window.setTimeout(() => { setBusy(false); setOpen(false); toast.success("Sample warning acknowledged. No order was created."); }, 600);
+    }} /> : null}
+  </div>;
+}
+
 function RotatingStockTransferExample() {
   const [stock, setStock] = useState({ oneMonth: 6, threeMonth: 12 });
   const [fail, setFail] = useState(false);
@@ -815,6 +829,7 @@ export default function UiKitPage() {
         </Section> : null}
 
         {visible("overlays") ? <Section id="overlays">
+          <Example title="Order age restriction warning" source="src/components/OrderAgeRestrictionWarning.tsx · OrderConfirmationDialog.tsx" code={'<OrderAgeRestrictionWarning service="Server boosts" amount={14} invite={invite} unknown={unknown} busy={creating} onClose={cancel} onConfirm={continueOrder} />\n// Existing confirmation modal with warning icon/tone; Go back starts focused.\n// Confirming explicitly acknowledges this draft, preserving Join Application acknowledgement.\n// Unknown stays distinct from clear. Busy locks controls, Escape and backdrop.'}><OrderAgeRestrictionExample /></Example>
           <Example title="Account profile" source="src/components/ProfileDialog.tsx · ProfileDialog.css" code={'<ProfileDialog onClose={closeProfile} />\n// Native modal; password changes require the current password.\n// Header uses ProfileAvatarButton plus a separate dangerGhost icon-sm Sign out action; modal has no header X.'}><ProfileExample /></Example>
           <Example title="Rotating stock transfer" source="src/components/RotatingBoostStockPanel.tsx" code={'// Transfer stock opens the existing modal with 1 month / 3 month source choices.\n// Each source has its own count/limit. A 30/90-day clock starts on first assignment.\n// Keep the 3-day buffer: fresh accounts cover up to 27/87 delivery days.\n// Busy locks source, count and dismissal; errors retain the draft.\n// This empty-inventory preview uses local transfers only.'}><RotatingStockTransferExample /></Example>
           <Example title="Rotating stock removal" source="src/components/RotatingStockRemoveDialog.tsx" code={'<RotatingStockRemoveDialog count={selected.length} onConfirm={removeSelected} onClose={close} />'}><Button type="button" size="sm" variant="dangerGhost" onClick={() => setRotatingRemovalPreview(true)}><Trash2 className="h-4 w-4" />Preview bulk removal</Button></Example>

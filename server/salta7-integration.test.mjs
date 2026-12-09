@@ -18,6 +18,7 @@ function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts 
   const saved=[],proxyReservations=[],processing=[],assigned=[],rotatingReservations=[],humanized=[];let handler;let remaining;
   const stock=stockOverride??{oneMonth:["token1","token2","token3"],threeMonth:["3m-token"]};
   const scope={...rotatingDuration,app:{post:(_path,_auth,fn)=>{handler=fn}},requireSession(){},loadSalta7ApiKey:async()=>"key",extractDiscordInviteCode:value=>value,normalizeDcordBoostConcurrency:()=>1,
+    requireDiscordOrderAgeAcknowledgement: async () => true,
     readBoostConcurrencySettings: async () => ({ boosts }),
     BOOST_CONCURRENCY_MAX,
     getCommunityOAuthConfig:async()=>({}),normalizeSubmittedDiscordResolution:()=>({guildId:"guild",guildName:"Sample server"}),normalizeDiscordGuildName:value=>value,

@@ -1,4 +1,6 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { OrderAgeRestrictionWarning } from "../components/OrderAgeRestrictionWarning";
+import { DISCORD_AGE_RESTRICTION_MESSAGE, DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE } from "../../shared/discord-age-restriction.mjs";
 import { isCommunityServerQueued, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../../shared/community-server-queue.mjs";
 import { RotatingDurationField } from "../components/RotatingDurationField";
 import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../../shared/rotating-duration.mjs";
@@ -749,6 +751,7 @@ export default function HomePage() {
   const [communityTransferCategoryId, setCommunityTransferCategoryId] = useState("");
   const [orderConfirmationPayload, setOrderConfirmationPayload] = useState<CreateOrderPayload | null>(null);
   const [boostScreeningPendingPayload, setBoostScreeningPendingPayload] = useState<CreateOrderPayload | null>(null);
+  const [ageRestrictionPending, setAgeRestrictionPending] = useState<{ payload: CreateOrderPayload; unknown: boolean } | null>(null);
   const [deletingTrackedOrder, setDeletingTrackedOrder] = useState(false);
   const [availability, setAvailability] = useState("");
   const [availabilityMaximum, setAvailabilityMaximum] = useState<number | null>(null);
@@ -3061,7 +3064,10 @@ export default function HomePage() {
     const targetId = String(payload.id ?? "").trim();
     const payloadIsBoost = isBoostService(payload.service);
     const payloadIsCommunity = isCommunityService(payload.service);
-    const resolvedBeforeCreate = await resolveDiscordGuildInfo(targetId);
+    const resolvedBeforeCreate = await resolveDiscordGuildInfo(targetId, { fresh: true });
+    if (!payload.allowAgeRestricted && resolvedBeforeCreate.ageRestricted !== false) {
+      throw new Error(resolvedBeforeCreate.ageRestricted === true ? DISCORD_AGE_RESTRICTION_MESSAGE : DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE);
+    }
     const created = await createOrder({
       ...payload,
       id: targetId,
@@ -3169,19 +3175,30 @@ export default function HomePage() {
     setOrderConfirmationPayload(payload);
   }
 
+  function presentCreateOrderWarning(error: unknown, payload: CreateOrderPayload) {
+    if (!(error instanceof Error)) return false;
+    if ([DISCORD_AGE_RESTRICTION_MESSAGE, DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE].includes(error.message)) {
+      setBoostScreeningPendingPayload(null);
+      setAgeRestrictionPending({ payload, unknown: error.message === DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE });
+      return true;
+    }
+    if (isBoostService(payload.service) && error.message === BOOST_MEMBERSHIP_SCREENING_MESSAGE) {
+      setAgeRestrictionPending(null);
+      setBoostScreeningPendingPayload(payload);
+      return true;
+    }
+    return false;
+  }
+
   async function confirmCreateOrder() {
     if (!orderConfirmationPayload || creating) return;
     const payload = orderConfirmationPayload;
-    const payloadIsBoost = isBoostService(payload.service);
     setOrderConfirmationPayload(null);
     setCreating(true);
     try {
       await submitCreateOrder(payload);
     } catch (error) {
-      if (payloadIsBoost && error instanceof Error && error.message === BOOST_MEMBERSHIP_SCREENING_MESSAGE) {
-        setBoostScreeningPendingPayload(payload);
-        return;
-      }
+      if (presentCreateOrderWarning(error, payload)) return;
       notifyError(error instanceof Error ? error.message : "Order could not be created.");
     } finally {
       setCreating(false);
@@ -3190,16 +3207,30 @@ export default function HomePage() {
 
   async function continueBoostOrderDespiteScreening() {
     if (!boostScreeningPendingPayload || creating) return;
-    const payload = boostScreeningPendingPayload;
+    const payload = { ...boostScreeningPendingPayload, allowMembershipScreening: true };
     setCreating(true);
     try {
-      await submitCreateOrder({ ...payload, allowMembershipScreening: true });
+      await submitCreateOrder(payload);
       setBoostScreeningPendingPayload(null);
     } catch (error) {
+      if (presentCreateOrderWarning(error, payload)) return;
       notifyError(error instanceof Error ? error.message : "Order could not be created.");
     } finally {
       setCreating(false);
     }
+  }
+
+  async function continueOrderDespiteAgeRestriction() {
+    if (!ageRestrictionPending || creating) return;
+    const payload = { ...ageRestrictionPending.payload, allowAgeRestricted: true };
+    setCreating(true);
+    try {
+      await submitCreateOrder(payload);
+      setAgeRestrictionPending(null);
+    } catch (error) {
+      if (presentCreateOrderWarning(error, payload)) return;
+      notifyError(error instanceof Error ? error.message : "Order could not be created.");
+    } finally { setCreating(false); }
   }
 
   const communityStockLoading = !communityStatus && !communityStatusError;
@@ -5205,6 +5236,11 @@ export default function HomePage() {
                 </div>
               ) : null}
       </OrderConfirmationDialog> : null}
+
+      {ageRestrictionPending ? <OrderAgeRestrictionWarning unknown={ageRestrictionPending.unknown}
+        service={isBoostService(ageRestrictionPending.payload.service) ? "Server boosts" : "Members"}
+        amount={ageRestrictionPending.payload.amount} invite={ageRestrictionPending.payload.id} busy={creating}
+        onClose={() => setAgeRestrictionPending(null)} onConfirm={() => void continueOrderDespiteAgeRestriction()} /> : null}
 
       {communityMemberPendingDeletion ? (
         <div

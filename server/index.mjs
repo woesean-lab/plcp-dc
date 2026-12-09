@@ -50,6 +50,7 @@ import { getActiveStockHumanizerJob, getLatestStockHumanizerJob, pruneHumanizerJ
 import { createCommunityOrderCategoryTransferHandler } from "./community-order-category-transfer.mjs";
 import { createCommunityServerQueue, COMMUNITY_SERVER_QUEUE_SQL } from "./community-server-queue.mjs";
 import { COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
+import { describeDiscordAgeRestriction, DISCORD_AGE_RESTRICTION_MESSAGE } from "../shared/discord-age-restriction.mjs";
 import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
 import { BOOST_CONCURRENCY_MAX, registerBoostConcurrencySettings } from "./boost-concurrency-settings.mjs";
@@ -206,6 +207,7 @@ async function resolveDiscordInviteWithBot(inviteValue, botToken) {
     return {
       guildId,
       guildName: normalizeDiscordGuildName(payload?.guild?.name),
+      ...describeDiscordAgeRestriction(payload?.guild),
       guildIconUrl: payload?.guild?.icon ? `https://cdn.discordapp.com/icons/${encodeURIComponent(guildId)}/${encodeURIComponent(payload.guild.icon)}.png?size=64` : null,
       approximateMemberCount: Number.isFinite(payload?.approximate_member_count)
         ? payload.approximate_member_count
@@ -467,6 +469,7 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = 
       const resolved = {
         guildId: String(guildId),
         guildName: normalizeDiscordGuildName(payload?.guild?.name),
+        ...describeDiscordAgeRestriction(payload?.guild),
         approximateMemberCount: Number.isFinite(payload?.approximate_member_count)
           ? payload.approximate_member_count
           : undefined,
@@ -4693,6 +4696,39 @@ async function createCommunityExperimentalServerInvite(config, guildId) {
     : "The Members bot could not find a channel where it can create the Experimental Join invite.");
   error.statusCode = [403, 404].includes(Number(lastResult?.response?.status)) ? 409 : 502;
   throw error;
+}
+
+async function checkDiscordOrderAgeRestriction(target, config = null) {
+  const unknown = describeDiscordAgeRestriction(null);
+  try {
+    const guildId = isDiscordGuildId(String(target ?? "").trim()) ? String(target).trim() : null;
+    const invite = guildId ? null : extractDiscordInviteCode(target);
+    if (!guildId && !invite) return unknown;
+    config ??= await getCommunityOAuthConfig();
+    if (guildId && !config.botToken) return unknown;
+    const headers = config.botToken ? { Authorization: `Bot ${config.botToken}` } : {};
+    const result = await requestDiscord(guildId ? `guilds/${encodeURIComponent(guildId)}` : `invites/${encodeURIComponent(invite)}`, { headers });
+    const guild = guildId ? result.payload : result.payload?.guild;
+    if (!result.response.ok || !isDiscordGuildId(String(guild?.id ?? "")) || (guildId && String(guild.id) !== guildId)) return unknown;
+    const age = describeDiscordAgeRestriction(guild);
+    if (age.ageRestricted !== null || guildId || !config.botToken) return age;
+    const fallback = await requestDiscord(`guilds/${encodeURIComponent(guild.id)}`, { headers });
+    return fallback.response.ok && String(fallback.payload?.id ?? "") === String(guild.id)
+      ? describeDiscordAgeRestriction(fallback.payload) : unknown;
+  } catch { return unknown; }
+}
+
+async function requireDiscordOrderAgeAcknowledgement(req, res, config = null) {
+  if (req.body?.allowAgeRestricted !== undefined && typeof req.body.allowAgeRestricted !== "boolean") {
+    res.status(400).json({ message: "Choose whether to continue with an age-restricted server." }); return false;
+  }
+  if (req.body?.allowAgeRestricted === true) return true;
+  // Never trust submitted guild metadata or a browser's cached age classification.
+  const age = await checkDiscordOrderAgeRestriction(req.body?.id, config);
+  if (age.ageRestricted === true) {
+    res.status(409).json({ code: "age_restricted", message: DISCORD_AGE_RESTRICTION_MESSAGE }); return false;
+  }
+  return true;
 }
 
 async function checkDcordBoostMembershipScreening(invite, serverInfo) {
@@ -12318,6 +12354,7 @@ async function createCommunityOrder(req, res, next) {
     if (req.body?.useBotPool && joinMethod === "directly") return res.status(400).json({ message: "Bot pool is available for bot-based join methods." });
     const automaticBot = !req.body?.newBot && joinMethod !== "directly";
     const stockConfig = await getCommunityOAuthConfig();
+    if (!await requireDiscordOrderAgeAcknowledgement(req, res, stockConfig)) return;
     let submittedServer = normalizeSubmittedDiscordResolution(req.body);
     if (automaticBot && !submittedServer && !isDiscordGuildId(String(req.body?.id || ""))) submittedServer = await resolveDiscordInviteWithBot(req.body?.id, stockConfig.botToken) ?? await resolveDiscordInvite(req.body?.id, { allowWebFallback: true });
     const { defaultUseForNewOrders } = automaticBot ? await botOrderSettings.read(stockConfig) : { defaultUseForNewOrders: false };
@@ -15351,12 +15388,15 @@ app.post("/api/discord/resolve", requireSession, async (req, res, next) => {
     }
 
     if (isDiscordGuildId(value)) {
-      return res.json({ guildId: value });
+      return res.json({ guildId: value, ...await checkDiscordOrderAgeRestriction(value) });
     }
 
     const config = await getCommunityOAuthConfig();
     const botResolution = await resolveDiscordInviteWithBot(value, config.botToken);
     if (botResolution) {
+      if (req.body?.fresh === true && botResolution.ageRestricted == null) {
+        Object.assign(botResolution, await checkDiscordOrderAgeRestriction(botResolution.guildId, config));
+      }
       const inviteCode = extractDiscordInviteCode(value);
       return res.json(inviteCode
         ? await persistDiscordInviteResolution(pool, inviteCode, botResolution)
@@ -15367,7 +15407,9 @@ app.post("/api/discord/resolve", requireSession, async (req, res, next) => {
     // Members order is submitted. Let those clients use the same non-API
     // fallback instead of turning Discord's invite API cooldown into a hard
     // failure. Boost creation performs its own strict invite validation later.
-    res.json(await resolveDiscordInvite(value, { allowWebFallback: true }));
+    const resolution = await resolveDiscordInvite(value, { allowWebFallback: true });
+    res.json(req.body?.fresh === true
+      ? { ...resolution, ...await checkDiscordOrderAgeRestriction(value, config) } : resolution);
   } catch (error) {
     if (error?.name === "TimeoutError" || error?.name === "AbortError" || error instanceof TypeError) {
       return res.status(502).json({ message: "Discord could not be reached. Please try again." });
@@ -15457,6 +15499,7 @@ async function createBoostOrder(req, res, next) {
     }
 
     const communityConfig = await getCommunityOAuthConfig();
+    if (!await requireDiscordOrderAgeAcknowledgement(req, res, communityConfig)) return;
     let serverInfo = normalizeSubmittedDiscordResolution(req.body)
       ?? await resolveDiscordInviteWithBot(invite, communityConfig.botToken)
       ?? await resolveDiscordInvite(invite, { allowWebFallback: true });
