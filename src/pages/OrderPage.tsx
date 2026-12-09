@@ -1,4 +1,6 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
+import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { canRetrySalta7BoostResult } from "../../shared/boost-token-retry.mjs";
@@ -441,7 +443,8 @@ export default function OrderPage() {
     : null;
   const terminal = isTerminalStatus(result?.status);
   const isErrorStatus = ["ERROR", "INVALID", "TERMINATED"].includes(normalizedStatus);
-  const isWaitingForBot = normalizedStatus === "WAITING" && Boolean(botInvite);
+  const isServerQueued = isCommunityServerQueued(result);
+  const isWaitingForBot = !isServerQueued && normalizedStatus === "WAITING" && Boolean(botInvite);
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
   const isWaitingForDcord = isDcordProvider && normalizedStatus === "WAITING";
   const isDeliveryPaused = isCommunityProvider && normalizedStatus === "PAUSED";
@@ -1350,7 +1353,7 @@ export default function OrderPage() {
             <div className="lookup-progress-heading">
               <div>
                 <p className="app-kicker">Live delivery</p>
-                <h3>{normalizedStatus === "COMPLETED" ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isWaitingForBot ? "Waiting for bot" : isWaitingForDcord ? `Waiting for ${result.boostProvider === "salta7" ? "Salta7" : "Dcord"}` : "Delivery in progress"}</h3>
+                <h3>{normalizedStatus === "COMPLETED" ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaitingForBot ? "Waiting for bot" : isWaitingForDcord ? `Waiting for ${result.boostProvider === "salta7" ? "Salta7" : "Dcord"}` : "Delivery in progress"}</h3>
               </div>
               <div className="lookup-progress-value">
                 <strong>{progress === null ? "-" : `${progressPercent}%`}</strong>
@@ -1421,6 +1424,7 @@ export default function OrderPage() {
           ) : null}
 
           <div className="lookup-context-row">
+            {isServerQueued ? <CommunityServerQueueNotice /> : null}
             <section className={`lookup-order-note ${isWaitingForBot ? "is-action" : ""} ${isErrorStatus ? "is-error" : ""}`}>
               <span className="lookup-note-icon" aria-hidden="true">
                 {isWaitingForBot ? <Bot className="h-4 w-4" /> : isErrorStatus ? <TriangleAlert className="h-4 w-4" /> : <Hash className="h-4 w-4" />}

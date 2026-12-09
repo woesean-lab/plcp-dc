@@ -46,7 +46,7 @@ test("new stock accounts wait for READY and all identity/auth/token verification
 test("proxy and Gateway failures prevent all authorization requests instead of falling back direct", async () => {
   const noRequests=async()=>assert.fail("no REST request may be sent");
   await assert.rejects(authorizeCommunityStockAccount({...input,proxyUrl:""},fixture({requestThroughProxy:noRequests,withGatewaySession:noRequests,getConnectedGatewayUser:noRequests}).dependencies),error=>error.statusCode===409);
-  await assert.rejects(authorizeCommunityStockAccount(input,fixture({requestThroughProxy:noRequests,withGatewaySession:async()=>{throw Error("Gateway rejected");}}).dependencies),/Gateway rejected/);
+  await assert.rejects(authorizeCommunityStockAccount(input,fixture({requestThroughProxy:noRequests,withGatewaySession:async()=>{throw Error("Gateway rejected");}}).dependencies),error=>error.expose===true && /Gateway connection failed/.test(error.message) && error.cause.message==="Gateway rejected");
   await assert.rejects(authorizeCommunityStockAccount(input,fixture({withGatewaySession:async(_account,task)=>task(null),requestThroughProxy:noRequests}).dependencies),/valid account identity/);
 });
 
@@ -107,6 +107,63 @@ test("authorization rejection stops the flow, preserves 429 and never exchanges 
     dependencies.exchangeCode=async()=>assert.fail("must not exchange");
     await assert.rejects(authorizeCommunityStockAccount(input,dependencies),error=>error.statusCode===(status===429?429:status===500?502:409));
   }
+});
+
+test("stock authorization exposes safe failure stages and codes instead of a generic 5xx", async () => {
+  const failure = (facts) => Object.assign(new Error("private token=account-secret https://proxy-user:proxy-pass@proxy.example/secret"), facts);
+  const cases = [
+    { stage: "Account identity check", path: "users/@me", error: failure({ code: "ETIMEDOUT", syncErrorSource: "proxy_connection" }), expected: /timed out.*ETIMEDOUT/, status: 502 },
+    { stage: "Account identity check", path: "users/@me", response: { status: 407, syncErrorSource: "proxy_connect", syncProxyTunnelStatus: 407 }, expected: /proxy rejected authentication.*HTTP 407.*CONNECT 407/, status: 502 },
+    { stage: "Account identity check", path: "users/@me", response: { status: 502, syncErrorSource: "proxy_connect", syncProxyTunnelStatus: 502 }, expected: /did not reach Discord.*HTTP 502/, status: 502 },
+    { stage: "Account identity check", path: "users/@me", response: { status: 503, syncErrorSource: "discord_response" }, expected: /Discord returned a server error.*HTTP 503/, status: 502 },
+    { stage: "Discord OAuth authorization", path: "oauth2/authorize?", response: { status: 403 }, payload: { code: 50009 }, expected: /Discord rejected the request.*HTTP 403.*50009/, status: 409 },
+    { stage: "Discord OAuth authorization", path: "oauth2/authorize?", response: { status: 429 }, payload: { retry_after: 7.2 }, expected: /rate limiting.*HTTP 429.*Retry after 8s/, status: 429 },
+    { stage: "OAuth code exchange", exchange: failure({ syncHttpStatus: 401, syncDiscordCode: "invalid_client", syncStage: "oauth_exchange", statusCode: 409 }), expected: /bot's OAuth credentials.*HTTP 401.*invalid_client/, status: 409 },
+    { stage: "OAuth code exchange", exchange: failure({ syncInvalidResponse: true, statusCode: 502 }), expected: /incomplete OAuth response/, status: 502 },
+    { stage: "OAuth permission check", path: "oauth2/@me", response: { status: 502, syncErrorSource: "discord_response" }, expected: /Discord returned a server error.*HTTP 502/, status: 502 },
+    { stage: "Gateway connection", gateway: Error("Gateway session fallback closed before READY (code 4004)."), expected: /Gateway 4004.*token was rejected/, status: 502 },
+    { stage: "Gateway connection", gateway: failure({ syncHttpStatus: 403 }), expected: /WebSocket upgrade was rejected.*HTTP 403/, status: 502 },
+    { stage: "Gateway connection", gateway: failure({}), expected: /No recognized HTTP or network error code.*server logs/, status: 502 }
+  ];
+  for (const item of cases) {
+    const { dependencies } = fixture();
+    const original = dependencies.requestThroughProxy;
+    dependencies.requestThroughProxy = async (...args) => {
+      if (!item.path || !args[0].startsWith(item.path)) return original(...args);
+      if (item.error) throw item.error;
+      return { response: { ok: false, ...item.response }, payload: { message: "private account-secret proxy-pass", ...item.payload } };
+    };
+    if (item.exchange) dependencies.exchangeCode = async () => { throw item.exchange; };
+    if (item.gateway) dependencies.withGatewaySession = async () => { throw item.gateway; };
+    await assert.rejects(authorizeCommunityStockAccount(input, dependencies), error => {
+      assert.equal(error.expose, true); assert.equal(error.statusCode, item.status);
+      assert.ok(error.message.startsWith(item.stage + " failed:"), error.message);
+      assert.match(error.message, item.expected);
+      assert.doesNotMatch(error.message, /account-secret|proxy-user|proxy-pass|https?:|stack|client_secret=/);
+      assert.notEqual(error.cause, undefined);
+      if (item.response) {
+        assert.equal(error.syncHttpStatus, item.response.status);
+        if (item.response.syncErrorSource) assert.equal(error.syncErrorSource, item.response.syncErrorSource);
+      }
+      if (item.exchange?.syncDiscordCode) assert.equal(error.syncDiscordCode, item.exchange.syncDiscordCode);
+      return true;
+    });
+  }
+});
+
+test("the real API error handler exposes only the prepared authorization message; unrelated failures stay generic", async () => {
+  const middleware = ast.statements.filter(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(ast) === "app.use").map(node => node.expression.arguments[0])
+    .find(node => ts.isArrowFunction(node) && node.parameters.length === 4);
+  const handler = vm.runInNewContext(`(${middleware.getText(ast)})`, { console: { error() {} } });
+  let authorizationError;
+  try { await authorizeCommunityStockAccount(input, fixture({ withGatewaySession: async () => { throw Object.assign(Error("private-password"), { code: "ECONNREFUSED" }); } }).dependencies); }
+  catch (error) { authorizationError = error; }
+  const res = response(); handler(authorizationError, {}, res, () => {});
+  assert.equal(res.statusCode, 502); assert.match(res.body.message, /Gateway connection.*ECONNREFUSED/);
+  assert.doesNotMatch(JSON.stringify(res.body), /private-password|cause|stack/);
+  const ordinary = response(); handler(Error("database credentials"), {}, ordinary, () => {});
+  assert.equal(ordinary.body.message, "Service is temporarily unavailable.");
 });
 
 test("remote Gateway reuse requires a current worker, exact account and matching token/proxy route", () => {

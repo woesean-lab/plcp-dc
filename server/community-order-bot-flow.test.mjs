@@ -52,6 +52,7 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
     loadCommunityUnavailableUserIds: async () => [], communityJoinMethodUsesAccountToken: () => false,
     interleaveCommunityMembers: groups => groups.flat(),
     async processCommunityOrder(order, members, config) { calls.push({ sql: "PROCESS", order, members, config }); },
+    communityServerQueue: { prepare: async order => order },
     saveTrackedOrderPayload: async () => {}, loadDcordApiKey: async () => { calls.push({ sql: "DCORD_KEY" }); },
     loadSalta7ApiKey: async () => { calls.push({ sql: "SALTA_KEY" }); }
   };

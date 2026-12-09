@@ -1,0 +1,200 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import crypto from "node:crypto";
+import { createCommunityServerQueue, COMMUNITY_SERVER_QUEUE_SQL } from "./community-server-queue.mjs";
+import { COMMUNITY_SERVER_QUEUE_MESSAGE, isCommunityServerQueued } from "../shared/community-server-queue.mjs";
+
+const runtime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
+const guild = "111111111111111111", otherGuild = "222222222222222222";
+const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const code = name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(ast);
+
+test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime) }, async t => {
+  const { PGlite } = await import(runtime.href);
+  const db = new PGlite();
+  await db.exec(`CREATE TABLE tracked_orders (uniqid TEXT PRIMARY KEY, payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+    CREATE TABLE community_order_worker_leases (order_id TEXT PRIMARY KEY, owner_token TEXT, expires_at TIMESTAMPTZ);`);
+  await db.exec(COMMUNITY_SERVER_QUEUE_SQL);
+  let tail = Promise.resolve();
+  const query = async (sql, args = []) => {
+    const result = await db.query(sql, args);
+    return { ...result, rowCount: result.rows.length || result.affectedRows || 0 };
+  };
+  // PGlite uses one SQL connection. Serialize test transactions; all queue SQL
+  // executes in PostgreSQL, while advisory-lock calls are the only test stub.
+  const pool = { query: async (sql, args) => { await tail; return query(sql, args); },
+    connect: async () => {
+      let unlock;
+      return { query: async (sql, args) => {
+        if (sql === "BEGIN") { const previous = tail; tail = new Promise(resolve => { unlock = resolve; }); await previous; }
+        if (sql.includes("pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+        try { return await query(sql, args); }
+        finally { if (sql === "COMMIT" || sql === "ROLLBACK") { unlock?.(); unlock = null; } }
+      }, release() {} };
+    }
+  };
+  const queue = createCommunityServerQueue({ pool });
+  const seed = async (id, patch = {}, second = 0) => {
+    const payload = { uniqid: id, provider: "community", serverId: guild, status: "PROCESS", amount: 250, added: 14,
+      categoryName: "Online", communityResults: [{ discordUserId: "member", state: "queued" }], ...patch };
+    await query("INSERT INTO tracked_orders (uniqid, payload, created_at) VALUES ($1, $2::jsonb, $3)", [id, JSON.stringify(payload), new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString()]);
+    return payload;
+  };
+  const read = async id => (await query("SELECT payload FROM tracked_orders WHERE uniqid=$1", [id])).rows[0].payload;
+  const status = (id, value) => query("UPDATE tracked_orders SET payload=jsonb_set(payload,'{status}',to_jsonb($2::text)) WHERE uniqid=$1", [id, value]);
+  const reset = () => db.exec("TRUNCATE tracked_orders, community_server_delivery_leases, community_order_worker_leases");
+  try {
+    await t.test("simultaneous Online/Offline orders share one server slot and retain progress", async () => {
+      await seed("first"); await seed("second", { categoryName: "Offline" }, 1);
+      const results = await Promise.all([queue.acquire("first", "worker-a"), createCommunityServerQueue({ pool }).acquire("second", "worker-b")]);
+      assert.equal(results.filter(result => result.claimed).length, 1);
+      const waiting = await read("second");
+      assert.equal(isCommunityServerQueued(waiting), true); assert.equal(waiting.added, 14); assert.equal(waiting.amount, 250);
+      assert.equal(waiting.details, COMMUNITY_SERVER_QUEUE_MESSAGE); assert.ok(!JSON.stringify(waiting).includes("first"));
+      assert.equal((await queue.acquire("first", "duplicate")).claimed, false);
+    });
+    await reset();
+    await t.test("creation can classify a new order inside its stock reservation transaction without committing it", async () => {
+      await seed("first");
+      const client = await pool.connect(); await client.query("BEGIN");
+      const next = { uniqid: "new-order", provider: "community", serverId: guild, status: "PROCESS", amount: 500, added: 0 };
+      await client.query("INSERT INTO tracked_orders (uniqid,payload,created_at) VALUES ($1,$2::jsonb,NOW())", [next.uniqid, JSON.stringify(next)]);
+      assert.equal(isCommunityServerQueued(await queue.prepare(next, client, true)), true);
+      await client.query("ROLLBACK"); client.release();
+      assert.equal((await query("SELECT * FROM tracked_orders WHERE uniqid='new-order'")).rows.length, 0);
+    });
+    await reset();
+    await t.test("different servers proceed independently and existing running work has priority", async () => {
+      await seed("older-waiting", { status: "WAITING" }); await seed("running", {}, 1); await seed("unrelated", { serverId: otherGuild }, 2);
+      await query("INSERT INTO community_order_worker_leases VALUES ('running','existing',NOW()+INTERVAL '60 seconds')");
+      const active = await queue.acquire("running", "owner");
+      assert.equal(active.claimed, true); assert.equal((await queue.acquire("unrelated", "other")).claimed, true);
+      assert.equal(isCommunityServerQueued(await queue.prepare(await read("older-waiting"))), true);
+      await status("running", "PAUSED"); await queue.release(guild, "running", "owner");
+      assert.equal((await queue.acquire("older-waiting", "older")).claimed, false, "a paused active head retains priority over an older queued order");
+    });
+    await reset();
+    await t.test("paused heads retain their place; finished heads release FIFO work without a Monitor", async () => {
+      await seed("paused", { status: "PAUSED" }); await seed("second", {}, 1); await seed("third", {}, 2);
+      assert.equal((await queue.acquire("second", "b")).claimed, false);
+      assert.equal((await queue.acquire("third", "c")).claimed, false);
+      assert.equal((await queue.waiting()).length, 1);
+      await status("paused", "COMPLETED");
+      const ready = await queue.prepare(await read("second"));
+      assert.equal(ready.status, "RECOVERING"); assert.equal(ready.waitingCode, "server_queue_ready");
+      assert.equal((await queue.waiting())[0].uniqid, "second");
+      await status("second", "PROCESS");
+      assert.equal((await queue.acquire("second", "b")).claimed, true);
+      assert.equal(isCommunityServerQueued(await queue.prepare(await read("third"))), true);
+    });
+    await reset();
+    await t.test("live cancelled workers hold their slot until cleanup; terminal orders never block afterward", async () => {
+      for (const terminal of ["COMPLETED", "PARTIAL", "ERROR", "CANCELLED"]) {
+        await reset(); await seed("first"); await seed("second", {}, 1);
+        await queue.acquire("first", "a"); await status("first", terminal);
+        assert.equal((await queue.acquire("second", "b")).claimed, false);
+        await queue.release(guild, "first", "a");
+        assert.equal((await queue.prepare(await read("second"))).status, "RECOVERING");
+        await status("second", "PROCESS"); assert.equal((await queue.acquire("second", "b")).claimed, true);
+      }
+    });
+    await reset();
+    await t.test("expired leases resume their unfinished order; stale owners cannot release a new worker", async () => {
+      await seed("first"); await seed("second", {}, 1); await queue.acquire("first", "old");
+      await query("UPDATE community_server_delivery_leases SET expires_at=NOW()-INTERVAL '1 second'");
+      assert.equal((await queue.acquire("second", "newer")).claimed, false);
+      assert.equal((await createCommunityServerQueue({ pool }).acquire("first", "replacement")).claimed, true);
+      await queue.release(guild, "first", "old");
+      assert.equal((await queue.acquire("second", "newer")).claimed, false);
+      assert.equal(await queue.renew(guild, "first", "old"), false);
+      assert.equal(await queue.renew(guild, "first", "replacement"), true);
+    });
+    await reset();
+    await t.test("ownership checks stop paused workers and require both live leases", async () => {
+      await seed("first"); await queue.acquire("first", "a");
+      await query("INSERT INTO community_order_worker_leases VALUES ('first','a',NOW()+INTERVAL '60 seconds')");
+      assert.equal(await queue.owns(guild, "first", "a"), true);
+      assert.equal(await queue.owns(otherGuild, "first", "a"), false);
+      await status("first", "PAUSED"); assert.equal(await queue.owns(guild, "first", "a"), false);
+      await status("first", "PROCESS");
+      await query("UPDATE community_order_worker_leases SET expires_at=NOW()-INTERVAL '1 second'");
+      assert.equal(await queue.owns(guild, "first", "a"), false);
+    });
+    await reset();
+    await t.test("the production worker wrapper claims both leases, blocks another order and releases on completion", async () => {
+      const first = await seed("first"); const second = await seed("second", {}, 1);
+      const scope = { pool, communityServerQueue: queue, communityWorkerInstanceId: "test", communityWorkerLeaseSeconds: 60, crypto,
+        setInterval: () => ({ unref() {} }), clearInterval() {}, console };
+      vm.runInNewContext(code("withCommunityServerDeliveryLease") + ";this.withLease=withCommunityServerDeliveryLease;", scope);
+      let calls = 0;
+      await scope.withLease(first, async (_order, canContinue) => {
+        calls++; assert.equal(await canContinue(), true);
+        assert.equal(await scope.withLease(second, async () => { assert.fail("parallel server delivery"); }), false);
+        await status("first", "COMPLETED");
+      });
+      assert.equal(calls, 1);
+      assert.equal((await query("SELECT * FROM community_order_worker_leases")).rows.length, 0);
+      assert.equal((await queue.prepare(await read("second"))).status, "RECOVERING");
+    });
+    await reset();
+    await t.test("a replacement queues safely behind its order's existing worker", async () => {
+      await seed("first"); await queue.acquire("first", "a");
+      assert.equal((await queue.acquire("first", "replacement", true)).claimed, false);
+      assert.equal(isCommunityServerQueued(await read("first")), true);
+      assert.equal(isCommunityServerQueued(await queue.prepare(await read("first"))), true);
+      await queue.release(guild, "first", "a");
+      assert.equal((await queue.prepare(await read("first"))).status, "RECOVERING");
+    });
+    await reset();
+    await t.test("an in-flight replacement saves its result without stranding the next replacement", async () => {
+      await seed("first", { amount: 2, communityResults: [
+        { discordUserId: "member-a", state: "replacing" }, { discordUserId: "member-b", state: "replacing" }
+      ] });
+      await queue.acquire("first", "a");
+      const scope = { pool: { ...pool, query: (sql, args) => sql.includes("UPDATE community_oauth_joins")
+        ? Promise.resolve({ rows: [], rowCount: 1 }) : pool.query(sql, args) },
+        normalizeCommunityJoinMethod: value => value, communityMemberPresenceCache: new Map(),
+        resetCommunityResultVerification: (current, patch) => ({ ...current, ...patch }), COMMUNITY_SERVER_QUEUE_MESSAGE,
+        joinCommunityDirectly: async () => {
+          await queue.acquire("first", "next-replacement", true);
+          return { alreadyMember: true };
+        } };
+      vm.runInNewContext(code("runCommunityReplacement") + ";this.run=runCommunityReplacement;", scope);
+      await scope.run("first", 0, { discord_user_id: "member-a" }, { guildId: guild }, "directly", "invite");
+      const saved = await read("first");
+      assert.equal(isCommunityServerQueued(saved), true);
+      assert.equal(saved.communityResults[0].state, "already_member");
+      assert.equal(saved.communityResults[1].state, "replacing");
+      await queue.release(guild, "first", "a");
+      assert.equal((await queue.prepare(saved)).status, "RECOVERING");
+    });
+  } finally { await db.close(); }
+});
+
+test("the real recovery scanner advances persisted server queues without any status request", async () => {
+  const queued = { uniqid: "waiting", provider: "community", status: "WAITING", waitingCode: "server_order_queue" };
+  const started = [];
+  const scope = { communityRecoveryRunning: false, pool: { query: async () => ({ rows: [] }) },
+    communityServerQueue: { waiting: async () => [queued] }, activateWaitingCommunityOrder: async order => started.push(order), console };
+  vm.runInNewContext(code("recoverInterruptedCommunityOrders") + ";this.recover = recoverInterruptedCommunityOrders;", scope);
+  await scope.recover(); assert.deepEqual(started, [queued]); assert.equal(scope.communityRecoveryRunning, false);
+});
+
+test("the real member worker stops before any join when its server lease is lost", async () => {
+  const scope = { getCommunityOrderJoinMethod: () => "directly", pool: { query: async () => { throw Error("No database or join work expected"); } } };
+  vm.runInNewContext(code("runCommunityOrder") + ";this.run = runCommunityOrder;", scope);
+  await scope.run({ uniqid: "waiting", amount: 1, added: 0 }, [{ discord_user_id: "account" }], {}, async () => false);
+});
+
+test("a replacement cannot submit a member after losing server ownership during authorization", async () => {
+  let owned = true;
+  const scope = { normalizeCommunityJoinMethod: value => value,
+    loadCommunityAccessToken: async () => { owned = false; return "test-credential"; },
+    addCommunityGuildMember: async () => assert.fail("A replacement must not join after its lease is lost") };
+  vm.runInNewContext(code("runCommunityReplacement") + ";this.run=runCommunityReplacement;", scope);
+  await scope.run("first", 0, { discord_user_id: "member" }, {}, "create_invite", "invite", async () => owned);
+});

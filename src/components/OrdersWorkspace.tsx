@@ -11,6 +11,8 @@ import { getOrderPeriod } from "../lib/order-period";
 import { canStartOrderLeave, EMPTY_ORDERS_FILTERS, filterWorkspaceOrders, hasFailedLeave, orderDelivery, orderDeliveryTiming, orderIsBoost, orderStatus, type OrdersFilters } from "../lib/orders-workspace";
 import { communityInviteRestrictionSummary } from "../../shared/community-invite-restriction.mjs";
 import { extractBotInvite } from "../lib/bot-invite";
+import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
+import { CommunityServerQueueNotice } from "./CommunityServerQueueNotice";
 import { getOrderReactionOverviews } from "../lib/integration";
 import { OrderReactionSettingsDialog } from "./OrderReactionSettingsDialog";
 import type { OrderReactionOverview, OrderStatusResponse, TrackedOrder } from "../types";
@@ -52,7 +54,8 @@ function closeMenu(event: MouseEvent<HTMLElement>) { event.currentTarget.closest
 function OrderRow({ order, now, onReactionSettings, ...actions }: { order: TrackedOrder; now: number; onReactionSettings: (order: TrackedOrder) => void } & Pick<Props, "autoLeavingId" | "resumingId" | "onCopyMonitor" | "onCopyInvite" | "onAutoLeave" | "onDelete" | "onResume">) {
   const navigate = useNavigate();
   const boost = orderIsBoost(order);
-  const status = orderStatus(order.status);
+  const serverQueued = isCommunityServerQueued(order);
+  const status = serverQueued ? { label: "Queued", tone: "muted" } : orderStatus(order.status);
   const delivery = orderDelivery(order);
   const period = getOrderPeriod(order, now);
   const name = order.serverName || order.serverId || "Discord server";
@@ -63,7 +66,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
   const canLeave = canStartOrderLeave(order, now);
   const leaveState: AutoLeaveActionState = actions.autoLeavingId === order.uniqid ? "starting" : runningLeave ? "running" : leaveFailed ? "failed" : job || order.membersLeftAt ? "completed" : "not-started";
   const leaveDetails = job ? `${job.processed}/${job.total} processed · ${job.failed} failed` : order.membersLeftAt ? "Already used for this order" : canLeave ? "Start removing expired members" : period.state === "active" || period.state === "soon" ? "Available when member support expires" : "No expired members available to remove";
-  const botInvite = ["NEW", "WAITING"].includes(String(order.status).toUpperCase()) ? extractBotInvite(order) : null;
+  const botInvite = !serverQueued && ["NEW", "WAITING"].includes(String(order.status).toUpperCase()) ? extractBotInvite(order) : null;
   const invitesPaused = String(order.status).toUpperCase().includes("INVITES PAUSED") && !boost;
   const service = boost ? "Server boosts" : order.service === "COMMUNITY-ONLINE" ? "Online members" : "Offline members";
   const joinMethod = order.joinMethod === "directly" ? "Direct join" : order.joinMethod === "experimental_join" ? "Experimental join" : "Create invite";
@@ -80,7 +83,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
   }
 
   return <tbody className="od-order-group">
-    <tr className="od-record" data-notice={Boolean(botInvite || invitesPaused)} onClick={openOrder}>
+    <tr className="od-record" data-notice={Boolean(botInvite || invitesPaused || serverQueued)} onClick={openOrder}>
       <td className="od-order-cell">
         <div className="od-order-identity">
           <span className="od-service-icon" data-service={boost ? "boosts" : "members"} aria-hidden="true">{boost ? <Gem /> : <Users />}</span>
@@ -95,7 +98,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
         <div className="od-status" data-tone={status.tone}><i aria-hidden="true" />{status.label}</div>
         <div className="od-delivery-numbers"><span><b>{number(delivery.delivered)}</b><span> / {delivery.total === null ? "—" : number(delivery.total)}</span></span><small>{delivery.remaining === null ? "" : delivery.remaining === 0 ? "Delivered" : `${number(delivery.remaining)} left`}</small></div>
         <div className="od-progress" data-tone={status.tone} role="progressbar" aria-label={`Delivery for ${name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={delivery.total ? Math.round(delivery.percent) : undefined}><span style={{ width: `${delivery.percent}%` }} /></div>
-        {!boost && delayLabel && delivery.remaining !== 0 ? <span className="od-delivery-delay">{delayLabel}</span> : null}
+        {!boost && delayLabel && delivery.remaining !== 0 ? <span className="od-delivery-delay">{serverQueued ? "Waiting for previous order" : delayLabel}</span> : null}
       </td>
       <td className="od-reaction-cell">
         <span className="od-mobile-caption">Reactions</span>
@@ -139,6 +142,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
         </div>
       </td>
     </tr>
+    {serverQueued ? <tr className="od-notice-row"><td colSpan={6}><CommunityServerQueueNotice compact /></td></tr> : null}
     {botInvite || invitesPaused ? <tr className="od-notice-row"><td colSpan={6}><div className="od-order-alert" data-tone={invitesPaused ? "danger" : "waiting"}>
       <TriangleAlert aria-hidden="true" />
       <div className="od-alert-copy"><strong>{botInvite ? "Bot invite required" : "Invites paused"}</strong><span>{botInvite ? "Add the bot to start delivery." : communityInviteRestrictionSummary(order.inviteRestriction)}</span></div>

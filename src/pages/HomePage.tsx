@@ -1,4 +1,5 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { isCommunityServerQueued, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../../shared/community-server-queue.mjs";
 import { RotatingDurationField } from "../components/RotatingDurationField";
 import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../../shared/rotating-duration.mjs";
 import { OAuthBotTargetField } from "../components/OAuthBotTargetField";
@@ -245,29 +246,26 @@ function parseOnlinerBulkTokenLines(value: string) {
 
 function describeCommunityAccountError(message: string) {
   const normalized = message.toLowerCase();
+  const detail = message.trim() || "Discord could not authorize this account.";
   if (normalized.includes("verify your account")) {
-    return { title: "Account verification required", detail: "Discord account verification is incomplete." };
+    return { title: "Account verification required", detail };
   }
   if (normalized.includes("rate limit")) {
-    return { title: "Discord rate limit", detail: "Discord temporarily limited this account." };
+    return { title: "Discord rate limit", detail };
   }
-  if (normalized.includes("rejected this account token") || normalized.includes("invalid") && normalized.includes("token")) {
-    return { title: "Token was rejected", detail: "The account token is invalid or expired." };
+  if (normalized.includes("rejected this account token") || normalized.includes("token was rejected") || normalized.includes("token is invalid") || normalized.includes("token is expired")) {
+    return { title: "Token was rejected", detail };
   }
   if (normalized.includes("proxy pool")) {
-    return { title: "No proxy available", detail: "No available Onliner proxy." };
+    return { title: "No proxy available", detail };
   }
   if (normalized.includes("up to") && normalized.includes("account profile")) {
-    return { title: "Onliner capacity reached", detail: "The Onliner account limit is reached." };
+    return { title: "Onliner capacity reached", detail };
   }
   if (normalized.includes("additional verification") || normalized.includes("consent")) {
-    return { title: "Additional confirmation required", detail: "Discord authorization needs confirmation." };
+    return { title: "Additional confirmation required", detail };
   }
-  const detail = message
-    .replace(/^Discord OAuth authorization failed \(HTTP \d+\):\s*/i, "")
-    .replace(/^Discord account could not be authorized:\s*/i, "")
-    .trim();
-  return { title: "Authorization failed", detail: detail || "Discord could not authorize this account." };
+  return { title: "Authorization failed", detail };
 }
 
 
@@ -2910,6 +2908,7 @@ export default function HomePage() {
     return {
       ...order,
       status: String(status.status ?? order.status ?? "NEW"),
+      waitingCode: status.waitingCode ?? null,
       amount: typeof resolvedAmount === "number" ? resolvedAmount : order.amount,
       added: typeof resolvedAdded === "number" ? resolvedAdded : order.added,
       serverName: typeof status.serverName === "string" ? status.serverName : order.serverName,
@@ -2935,6 +2934,7 @@ export default function HomePage() {
     return (
       a.uniqid === b.uniqid &&
       a.status === b.status &&
+      a.waitingCode === b.waitingCode &&
       a.amount === b.amount &&
       a.added === b.added &&
       a.serverName === b.serverName &&
@@ -3112,11 +3112,13 @@ export default function HomePage() {
       serverInvite: extractDiscordInviteCode(targetId) ? targetId : undefined,
       serverMemberCount,
       createdAt: created.createdAt ?? new Date().toISOString(),
-      status: "NEW"
+      status: created.status ?? "NEW",
+      waitingCode: created.waitingCode,
+      details: created.details
     };
 
     persistOrders([nextOrder, ...orders]);
-    notifySuccess(`Order created: ${created.uniqid}`);
+    notifySuccess(isCommunityServerQueued(nextOrder) ? `Order queued. ${COMMUNITY_SERVER_QUEUE_MESSAGE}` : `Order created: ${created.uniqid}`);
     const providerQuery = payloadIsBoost ? "&provider=dcord" : "&provider=community";
     navigate(`/orders?uniqid=${encodeURIComponent(created.uniqid)}${providerQuery}`);
   }

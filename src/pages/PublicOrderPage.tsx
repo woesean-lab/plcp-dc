@@ -1,6 +1,8 @@
 import { MonitorHumanizer } from "../components/MonitorHumanizer";
 import type { PublicBoostToken } from "../lib/public-humanizer";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
+import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
+import { COMMUNITY_SERVER_QUEUE_MESSAGE, isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedPresetDelay } from "../../shared/community-speed.mjs";
 import { PaginatedList } from "../components/ListPagination";
@@ -420,6 +422,7 @@ export default function PublicOrderPage() {
     : null;
   const isCompleted = normalizedStatus === "COMPLETED";
   const isWaiting = normalizedStatus === "WAITING";
+  const isServerQueued = isCommunityServerQueued(status);
   const isWaitingForBot = isWaiting && ["discord_401", "discord_403", "discord_404", "discord_missing"].includes(String(status?.waitingCode ?? ""));
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
   const isDeliveryPaused = isCommunityOrder && normalizedStatus === "PAUSED";
@@ -965,9 +968,9 @@ export default function PublicOrderPage() {
                 <div className="monitor-live-progress-heading">
                   <div>
                     <p className="app-kicker">Live delivery</p>
-                    <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
+                    <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
                     <p className="monitor-progress-summary">
-                      {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isErrorStatus ? "Delivery failed." : "Delivery status updates automatically."}
+                      {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isErrorStatus ? "Delivery failed." : isServerQueued ? COMMUNITY_SERVER_QUEUE_MESSAGE : "Delivery status updates automatically."}
                     </p>
                     {transferMonitorPath ? <Button asChild variant="link" size="sm"><Link to={transferMonitorPath} target="_blank" rel="noopener noreferrer">Open new monitor<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /></Link></Button> : null}
                   </div>
@@ -982,7 +985,7 @@ export default function PublicOrderPage() {
                   <div className="is-remaining">
                     <small>Remaining</small>
                     <strong>{formatNumber(membersRemaining)}</strong>
-                    {!isBoostOrder && !isDeliveryPaused && !isInvitesPaused && currentDelay !== 0 && estimatedCompletionSeconds !== undefined ? <span className="monitor-estimate">ETA {formatDuration(estimatedCompletionSeconds)}</span> : null}
+                    {!isBoostOrder && !isServerQueued && !isDeliveryPaused && !isInvitesPaused && currentDelay !== 0 && estimatedCompletionSeconds !== undefined ? <span className="monitor-estimate">ETA {formatDuration(estimatedCompletionSeconds)}</span> : null}
                   </div>
                 </div>
                 {categoryAllocations.length > 1 ? (
@@ -1022,6 +1025,7 @@ export default function PublicOrderPage() {
                 </div>
               ) : null}
 
+              {isServerQueued ? <CommunityServerQueueNotice /> : null}
               <div className={`monitor-workspace ${isBoostOrder ? "is-boost" : isCommunityOrder ? "is-community" : ""}`.trim()}>
                 {boostDeliveryControl}
                 {delayUpdatePanel || transferPanel || (isCommunityOrder && status?.customerReactions?.enabled) ? <div className={`monitor-order-controls ${delayUpdatePanel ? (transferPanel || (isCommunityOrder && status?.customerReactions?.enabled) ? "is-paired" : "is-delay-only") : ""}`.trim()}>

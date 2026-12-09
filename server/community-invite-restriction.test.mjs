@@ -61,7 +61,7 @@ test("the real single-member replacement saves the same restriction evidence wit
     normalizeCommunityJoinMethod: () => "create_invite", addCommunityGuildMember: async () => response, loadCommunityAccessToken: async () => "test-credential",
     isCommunityMembershipScreeningResponse: () => false, isDiscordMemberAuthorizationInactive: () => false,
     createCommunityBotInvite: () => "https://discord.com/oauth2/authorize", getCommunityOrderJoinMethod: () => "create_invite" };
-  vm.runInNewContext(`${fn("isDiscordGuildInviteLimited").getText(ast)}\n${fn("processCommunityReplacement").getText(ast)}; this.run = processCommunityReplacement;`, scope);
+  vm.runInNewContext(`${fn("isDiscordGuildInviteLimited").getText(ast)}\n${fn("runCommunityReplacement").getText(ast)}; this.run = runCommunityReplacement;`, scope);
   await scope.run("order", 0, { discord_user_id: "member" }, { guildId: "guild" });
   assert.equal(saved.status, "INVITES PAUSED"); assert.equal(saved.inviteRestriction.discordCode, 400002);
   assert.equal(saved.inviteRestriction.source, "join_response"); assert.equal(saved.added, 1);

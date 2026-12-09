@@ -48,6 +48,8 @@ import { isCommunityDeliverySettled } from "../shared/community-delivery-state.m
 import { authorizeCommunityStockAccount, getReusableAuthorizationGatewayUser, onlinerAuthorizationRouteKey, pruneStockAuthProxyPool, validateStockAuthProxy } from "./community-stock-authorization.mjs";
 import { getActiveStockHumanizerJob, getLatestStockHumanizerJob, pruneHumanizerJobs, stopHumanizerJob } from "./humanizer-job-control.mjs";
 import { createCommunityOrderCategoryTransferHandler } from "./community-order-category-transfer.mjs";
+import { createCommunityServerQueue, COMMUNITY_SERVER_QUEUE_SQL } from "./community-server-queue.mjs";
+import { COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
 import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
 import { BOOST_CONCURRENCY_MAX, registerBoostConcurrencySettings } from "./boost-concurrency-settings.mjs";
@@ -501,6 +503,8 @@ const pool = new Pool({
   connectionTimeoutMillis: 10_000,
   ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: false } : undefined
 });
+
+const communityServerQueue = createCommunityServerQueue({ pool, leaseSeconds: communityWorkerLeaseSeconds });
 
 pool.on("error", (error) => {
   console.error("Unexpected PostgreSQL pool error:", error instanceof Error ? error.message : error);
@@ -1174,7 +1178,7 @@ async function runWithHumanizerGatewaySession(account, task) {
     });
     socket.once("error", (error) => finish(error));
     socket.once("unexpected-response", (_request, response) => {
-      finish(new Error(`Gateway session fallback was rejected (HTTP ${response.statusCode ?? "unknown"}).`));
+      finish(Object.assign(new Error(`Gateway session fallback was rejected (HTTP ${response.statusCode ?? "unknown"}).`), { syncHttpStatus: response.statusCode }));
       response.resume();
     });
     socket.once("close", (code) => {
@@ -5380,6 +5384,8 @@ async function exchangeCommunityOAuthAuthorizationCode(config, code, redirectUri
   if (accessToken.length < 20 || refreshToken.length < 20 || !Number.isFinite(expiresIn) || expiresIn <= 0) {
     const error = new Error("Discord returned an incomplete OAuth authorization response.");
     error.statusCode = 502;
+    error.syncStage = "oauth_exchange";
+    error.syncInvalidResponse = true;
     throw error;
   }
   return { accessToken, refreshToken, expiresAt: new Date(Date.now() + expiresIn * 1000), expiresIn };
@@ -7656,7 +7662,7 @@ function getCommunityBotUnavailableStatus(result) {
     : null;
 }
 
-async function runCommunityOrder(order, members, config) {
+async function runCommunityOrder(order, members, config, canContinue = async () => true) {
   const joinMethod = getCommunityOrderJoinMethod(order);
   const savedResults = Array.isArray(order.communityResults) ? order.communityResults : [];
   const results = savedResults.length
@@ -7722,6 +7728,7 @@ async function runCommunityOrder(order, members, config) {
       const latestDelay = Number.parseInt(currentPayload.delay, 10);
       const latestSpeedProfile = normalizeCommunitySpeedProfile(currentPayload.speedProfile ?? order.speedProfile);
       const deliveryPaused = currentStatus === "PAUSED";
+      const deliveryQueued = currentStatus === "WAITING" && currentPayload.waitingCode === "server_order_queue";
       const nextPayload = {
         ...payload,
         reactionMessageLink: currentPayload.reactionMessageLink ?? payload.reactionMessageLink ?? null,
@@ -7736,8 +7743,9 @@ async function runCommunityOrder(order, members, config) {
         reactionSettingsRevision: currentPayload.reactionSettingsRevision ?? payload.reactionSettingsRevision ?? 0,
         reactionRequests: Array.isArray(currentPayload.reactionRequests) ? currentPayload.reactionRequests : (payload.reactionRequests ?? []),
         added: mergedAdded,
-        status: deliveryPaused ? "PAUSED" : status,
-        details: deliveryPaused ? "Delivery paused." : details,
+        status: deliveryPaused ? "PAUSED" : deliveryQueued ? "WAITING" : status,
+        details: deliveryPaused ? "Delivery paused." : deliveryQueued ? COMMUNITY_SERVER_QUEUE_MESSAGE : details,
+        ...(deliveryQueued ? { waitingCode: "server_order_queue" } : {}),
         delay: Number.isFinite(latestDelay) && latestDelay >= 0 ? latestDelay : order.delay,
         speedProfile: latestSpeedProfile,
         activeDelay: terminalStatusRequested ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
@@ -7766,7 +7774,7 @@ async function runCommunityOrder(order, members, config) {
       await client.query("COMMIT");
       order.delay = nextPayload.delay;
       order.speedProfile = nextPayload.speedProfile;
-      return !deliveryPaused;
+      return !deliveryPaused && !deliveryQueued;
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;
@@ -7819,6 +7827,7 @@ async function runCommunityOrder(order, members, config) {
       : Date.now();
     let lastBotCheckAt = Date.now();
     while (true) {
+      if (typeof canContinue === "function" && !await canContinue()) return false;
       const control = await pool.query(
         "SELECT payload->>'status' AS status, payload->>'delay' AS delay, payload->>'speedProfile' AS speed_profile, payload->>'added' AS added FROM tracked_orders WHERE uniqid = $1 LIMIT 1",
         [order.uniqid]
@@ -7885,6 +7894,7 @@ async function runCommunityOrder(order, members, config) {
   }
 
   for (let index = 0; index < members.length; index += 1) {
+    if (!await canContinue()) return;
     const member = members[index];
     const missingBotStatus = joinMethod === "directly" ? null : await detectMissingCommunityBot();
     if (missingBotStatus) {
@@ -7914,6 +7924,7 @@ async function runCommunityOrder(order, members, config) {
     let botPauseIssue = null;
     let memberAuthorizationInvalid = false;
     try {
+      if (!await canContinue()) return;
       if (joinMethod === "directly") {
         const directJoin = await joinCommunityDirectly(config, order.serverInvite, member, order.uniqid);
         if (directJoin.alreadyMember) {
@@ -8078,52 +8089,72 @@ async function runCommunityOrder(order, members, config) {
 }
 
 async function processCommunityOrder(order, members, config) {
+  return withCommunityServerDeliveryLease(order, (latest, canContinue) => runCommunityOrder(latest, members, config, canContinue));
+}
+
+async function withCommunityServerDeliveryLease(order, work, queueIfBusy = false) {
   const orderId = String(order?.uniqid ?? "").trim();
   if (!orderId) return false;
-  const ownerToken = `${communityWorkerInstanceId}-${crypto.randomBytes(8).toString("hex")}`;
-  const lock = await pool.query(
-    `INSERT INTO community_order_worker_leases (order_id, owner_token, expires_at)
-     VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 second'))
-     ON CONFLICT (order_id) DO UPDATE SET
-       owner_token = EXCLUDED.owner_token,
-       expires_at = EXCLUDED.expires_at
-     WHERE community_order_worker_leases.expires_at <= NOW()
-     RETURNING order_id`,
-    [orderId, ownerToken, communityWorkerLeaseSeconds]
-  );
-  if (!lock.rowCount) return false;
-
-  const heartbeat = setInterval(() => {
-    void pool.query(
-      `UPDATE community_order_worker_leases
-       SET expires_at = NOW() + ($3 * INTERVAL '1 second')
-       WHERE order_id = $1 AND owner_token = $2`,
-      [orderId, ownerToken, communityWorkerLeaseSeconds]
-    ).catch((error) => {
-      console.error(`Members worker lease heartbeat failed for ${orderId}:`, error instanceof Error ? error.message : error);
-    });
-  }, 15_000);
-  heartbeat.unref();
-
+  const ownerToken = communityWorkerInstanceId + "-" + crypto.randomBytes(8).toString("hex");
+  const turn = await communityServerQueue.acquire(orderId, ownerToken, queueIfBusy);
+  if (!turn.claimed) return false;
+  let heartbeat;
+  let healthy = true;
   try {
-    await runCommunityOrder(order, members, config);
+    const lock = await pool.query(
+      `INSERT INTO community_order_worker_leases (order_id, owner_token, expires_at)
+       VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 second'))
+       ON CONFLICT (order_id) DO UPDATE SET owner_token = EXCLUDED.owner_token, expires_at = EXCLUDED.expires_at
+       WHERE community_order_worker_leases.expires_at <= NOW() RETURNING order_id`,
+      [orderId, ownerToken, communityWorkerLeaseSeconds]
+    );
+    if (!lock.rowCount) return false;
+    heartbeat = setInterval(() => {
+      void (async () => {
+        const renewed = await communityServerQueue.renew(turn.serverId, orderId, ownerToken);
+        const lease = await pool.query(
+          `UPDATE community_order_worker_leases SET expires_at = NOW() + ($3 * INTERVAL '1 second')
+           WHERE order_id = $1 AND owner_token = $2 AND expires_at > NOW() RETURNING order_id`,
+          [orderId, ownerToken, communityWorkerLeaseSeconds]);
+        if (!renewed || !lease.rowCount) healthy = false;
+      })().catch(error => {
+        healthy = false;
+        console.error("Members worker lease heartbeat failed:", error instanceof Error ? error.message : error);
+      });
+    }, 15_000);
+    heartbeat.unref();
+    const canContinue = async () => {
+      if (!healthy) return false;
+      try { return await communityServerQueue.owns(turn.serverId, orderId, ownerToken); }
+      catch { healthy = false; return false; }
+    };
+    if (!await canContinue()) return false;
+    await work(turn.order, canContinue);
     return true;
   } finally {
     clearInterval(heartbeat);
-    await pool.query(
-      "DELETE FROM community_order_worker_leases WHERE order_id = $1 AND owner_token = $2",
-      [orderId, ownerToken]
-    ).catch(() => {});
+    await pool.query("DELETE FROM community_order_worker_leases WHERE order_id = $1 AND owner_token = $2", [orderId, ownerToken]).catch(() => {});
+    await communityServerQueue.release(turn.serverId, orderId, ownerToken).catch(() => {});
   }
 }
 
 async function processCommunityReplacement(orderId, resultIndex, member, config, joinMethod = "create_invite", serverInvite = "") {
+  const order = (await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [orderId])).rows[0]?.payload;
+  if (!order) return false;
+  return withCommunityServerDeliveryLease(order, async (_latest, canContinue) => {
+    if (!await canContinue()) return;
+    await runCommunityReplacement(orderId, resultIndex, member, config, joinMethod, serverInvite, canContinue);
+  }, true);
+}
+
+async function runCommunityReplacement(orderId, resultIndex, member, config, joinMethod = "create_invite", serverInvite = "", canContinue = async () => true) {
   const normalizedJoinMethod = normalizeCommunityJoinMethod(joinMethod);
   let state = "failed";
   let details = "Replacement member could not be added.";
   let botPauseIssue = null;
   let memberAuthorizationInvalid = false;
   try {
+    if (!await canContinue()) return;
     if (normalizedJoinMethod === "directly") {
       const directJoin = await joinCommunityDirectly(config, serverInvite, member, orderId);
       if (directJoin.alreadyMember) {
@@ -8137,6 +8168,7 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
       }
     } else if (normalizedJoinMethod === "experimental_join") {
       if (config.orderBotId) await loadCommunityAccessToken(member, config);
+      if (!await canContinue()) return;
       const application = await submitCommunityJoinRequest(config, serverInvite, member);
       if (application.alreadyMember) {
         state = "already_member";
@@ -8149,7 +8181,9 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
           : "Replacement member joined through Apply to Join and is approved.";
       }
     } else {
-      const joined = await addCommunityGuildMember(config, member.discord_user_id, await loadCommunityAccessToken(member, config));
+      const accessToken = await loadCommunityAccessToken(member, config);
+      if (!await canContinue()) return;
+      const joined = await addCommunityGuildMember(config, member.discord_user_id, accessToken);
       if (isCommunityMembershipScreeningResponse(joined)) {
         if (joined.response.status === 201 && joined.payload?.pending === true) {
           state = "joined";
@@ -8235,6 +8269,8 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
       return;
     }
     const results = [...order.communityResults];
+    const deliveryQueued = order.status === "WAITING" && order.waitingCode === "server_order_queue";
+    const deliveryPaused = order.status === "PAUSED";
     const current = results[resultIndex];
     if (!current || current.discordUserId !== member.discord_user_id || String(current.state).toLowerCase() !== "replacing") {
       await client.query("ROLLBACK");
@@ -8251,11 +8287,11 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
       const waitingOrder = {
         ...order,
         added,
-        status: botPauseIssue.status ?? "WAITING",
-        waitingCode: botPauseIssue.waitingCode,
+        status: deliveryQueued ? "WAITING" : deliveryPaused ? "PAUSED" : botPauseIssue.status ?? "WAITING",
+        waitingCode: deliveryQueued ? "server_order_queue" : botPauseIssue.waitingCode,
         ...(botPauseIssue.inviteRestriction ? { inviteRestriction: { ...botPauseIssue.inviteRestriction, added, configuredDelay: order.delay, speedProfile: order.speedProfile } } : {}),
         botInvite: createCommunityBotInvite(config, config.guildId, getCommunityOrderJoinMethod(order)),
-        details: botPauseIssue.details,
+        details: deliveryQueued ? COMMUNITY_SERVER_QUEUE_MESSAGE : deliveryPaused ? "Delivery paused." : botPauseIssue.details,
         ...(botPauseIssue.status === "PAUSED" ? { pausedAt: new Date().toISOString(), pausedFromStatus: "PROCESS" } : {}),
         communityResults: results
       };
@@ -8303,8 +8339,8 @@ async function processCommunityReplacement(orderId, resultIndex, member, config,
     const updatedOrder = {
       ...order,
       added,
-      status: nextStatus,
-      details: nextStatus === "PROCESS"
+      status: deliveryQueued ? "WAITING" : deliveryPaused ? "PAUSED" : nextStatus,
+      details: deliveryQueued ? COMMUNITY_SERVER_QUEUE_MESSAGE : deliveryPaused ? "Delivery paused." : nextStatus === "PROCESS"
         ? `${added}/${amount} members delivered.`
         : added >= amount ? `${added}/${amount} members delivered.` : `${added}/${amount} members delivered. Review the member results.`,
       communityResults: results
@@ -9279,6 +9315,7 @@ async function initializeDatabase() {
   `);
   await pool.query("CREATE INDEX IF NOT EXISTS community_order_worker_leases_expires_at_idx ON community_order_worker_leases (expires_at)");
   await pool.query("DELETE FROM community_order_worker_leases WHERE expires_at <= NOW()");
+  await pool.query(COMMUNITY_SERVER_QUEUE_SQL);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS admin_sessions (
       token_hash TEXT PRIMARY KEY,
@@ -12466,6 +12503,7 @@ async function createCommunityOrder(req, res, next) {
       [uniqid, JSON.stringify(order)]
     );
     if (customConfig) await orderBotService.save(client, { ...config, botName: customConfig.botName });
+    Object.assign(order, await communityServerQueue.prepare(order, client, true));
     await client.query("COMMIT");
     if (!waitingForBot && !invitesPaused) {
       void processCommunityOrder(order, selectedMembers, config).catch(async (error) => {
@@ -12477,6 +12515,9 @@ async function createCommunityOrder(req, res, next) {
     res.json({
       uniqid,
       bot_invite: botInvite,
+      status: order.status,
+      details: order.details,
+      waitingCode: order.waitingCode,
       botApplicationId: order.botApplicationId, botName: order.botName, poolBotId: order.poolBotId, customBot: order.customBot, automaticBot: order.automaticBot,
       serverId: order.serverId,
       serverName: order.serverName,
@@ -12542,6 +12583,9 @@ async function activateWaitingCommunityOrder(order) {
   const activationStatus = String(order.status ?? "").toUpperCase();
   if (!["WAITING", "RECOVERING"].includes(activationStatus)) return order;
 
+  order = await communityServerQueue.prepare(order);
+  if (order.waitingCode === "server_order_queue") return order;
+
   const latestConfig = await getCommunityOAuthConfig(order);
   const targetGuildId = String(order.serverId ?? "").trim();
   const joinMethod = getCommunityOrderJoinMethod(order);
@@ -12582,7 +12626,7 @@ async function activateWaitingCommunityOrder(order) {
   const poolGrantUserIds = targetConfig.poolBotId && joinMethod === "create_invite" ? await communityBotPool.grantUserIds(targetConfig.poolBotId) : [];
   const shouldUseStoredGuildRecovery = joinMethod !== "directly" && targetConfig.configured && (
     activationStatus === "RECOVERING"
-    || ["server_restart_resume", "inventory_recovery_retry", "restriction_check", "delivery_transfer"].includes(String(order.waitingCode ?? ""))
+    || ["server_restart_resume", "server_queue_ready", "inventory_recovery_retry", "restriction_check", "delivery_transfer"].includes(String(order.waitingCode ?? ""))
     || ["discord_403", "discord_404", "discord_unknown", "discord_missing"].includes(waitingCode)
   );
   if (shouldUseStoredGuildRecovery) {
@@ -12809,6 +12853,7 @@ async function activateWaitingCommunityOrder(order) {
     };
     await client.query("UPDATE tracked_orders SET payload = $2::jsonb, updated_at = NOW() WHERE uniqid = $1", [current.uniqid, JSON.stringify(activeOrder)]);
     await client.query("COMMIT");
+    Object.assign(activeOrder, await communityServerQueue.prepare(activeOrder, client));
     void processCommunityOrder(activeOrder, members, resolved.config).catch(async (error) => {
       console.error("Members order failed:", error instanceof Error ? error.message : error);
       await pool.query("UPDATE community_oauth_joins SET reserved_order_id = NULL WHERE reserved_order_id = $1", [activeOrder.uniqid]).catch(() => {});
@@ -12877,6 +12922,11 @@ async function recoverInterruptedCommunityOrders() {
       } catch (error) {
         console.error(`Could not resume Members order ${order.uniqid}:`, error instanceof Error ? error.message : error);
       }
+    }
+    // No Monitor or admin polling is needed to advance a server's queue.
+    for (const order of await communityServerQueue.waiting()) {
+      try { await activateWaitingCommunityOrder(order); }
+      catch (error) { console.error("Members server queue recovery failed:", error instanceof Error ? error.message : error); }
     }
   } finally {
     communityRecoveryRunning = false;
@@ -14248,6 +14298,7 @@ app.post("/api/community/orders/:uniqid/retry-failed", requireSession, async (re
     await client.query("COMMIT");
 
     const config = normalizeCommunityOAuthConfig({ ...(await getCommunityOAuthConfig(order)), guildId: String(order.serverId ?? "") });
+    Object.assign(retryOrder, await communityServerQueue.prepare(retryOrder, client));
     void processCommunityOrder(retryOrder, memberResult.rows, config).catch(async (error) => {
       console.error("Members retry failed:", error instanceof Error ? error.message : error);
       await saveTrackedOrderPayload({ ...retryOrder, status: "ERROR", details: error instanceof Error ? error.message : "Members retry failed." }).catch(() => {});
@@ -14442,6 +14493,7 @@ async function replaceAllCommunityMembersHandler(req, res, next, { automatic = f
     await client.query("COMMIT");
     if (!isAdminRequest) publicCommunityReplaceCooldowns.set(publicCooldownKey, Date.now() + publicCommunityReplaceCooldownMs);
 
+    Object.assign(activeOrder, await communityServerQueue.prepare(activeOrder, client));
     void processCommunityOrder(activeOrder, replacementPairs.map((pair) => pair.member), config).catch(async (error) => {
       console.error("Members bulk replacement failed:", error instanceof Error ? error.message : error);
       await saveTrackedOrderPayload({
@@ -14656,6 +14708,7 @@ app.post("/api/community/orders/:uniqid/replace-member", async (req, res, next) 
       publicCommunityReplaceCooldowns.set(publicCooldownKey, Date.now() + publicCommunityReplaceCooldownMs);
     }
 
+    Object.assign(activeOrder, await communityServerQueue.prepare(activeOrder, client));
     void processCommunityReplacement(uniqid, resultIndex, member, config, getCommunityOrderJoinMethod(order), order.serverInvite).catch(async (error) => {
       console.error("Members replacement failed:", error instanceof Error ? error.message : error);
       await pool.query(

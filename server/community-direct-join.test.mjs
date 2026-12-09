@@ -199,7 +199,7 @@ test("replacement defers an uncertain Directly join without releasing or invalid
     joinCommunityDirectly: async (...args) => { assert.equal(args[3], "order"); throw Object.assign(new Error("Waiting for Salta7"), { directJoinDeferred: true }); },
     communityJoinMethodUsesAccountToken: () => true, isCommunityAccountTokenInvalid: () => false,
     getCommunityOrderJoinMethod: () => "directly", createCommunityBotInvite: () => null };
-  vm.runInNewContext(`${code("processCommunityReplacement")}; this.run = processCommunityReplacement;`, scope);
+  vm.runInNewContext(`${code("runCommunityReplacement")}; this.run = runCommunityReplacement;`, scope);
   await scope.run("order", 0, { discord_user_id: user }, { guildId: guild }, "directly", "invite");
   assert.equal(saved.status, "PAUSED"); assert.equal(saved.waitingCode, "salta7_join_pending");
   assert.equal(saved.communityResults[0].state, "queued");

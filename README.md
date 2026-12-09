@@ -83,6 +83,20 @@ npm install --prefix output/category-transfer-test --no-save --package-lock=fals
 node --test server/community-order-category-guard.test.mjs
 ```
 
+## Ayni sunucuda sirali Members teslimati
+
+Discord sunucu ID'si ayni olan Members siparisleri (Online/Offline, farkli botlar ve
+join yontemleri dahil) paralel uye gondermez. Aktif siparis calisirken digerleri
+Waiting/Queued olur; Orders ve Monitor bekleme nedenini gosterir. Baska musterinin
+siparis numarasi veya monitor baglantisi paylasilmaz. Mevcut ilerleme, stok ayirmasi
+ve destek tarihleri korunur. Duraklatilan aktif siparis siradaki yerini tutar;
+tamamlanma, Partial, Error veya iptal sonrasi isci temizligi bitince sira acilir.
+Web servisinin mevcut 10 saniyelik kurtarma taramasi, Monitor kapali olsa da sirayi
+ilerletir. PostgreSQL sunucu kilidi ve sureli isci kayitlari farkli web replikalarini
+da kapsar; siparisler yeniden baslatma sonrasinda kayitli yerinden devam eder.
+Backend yeniden baslatildiginda `community_server_delivery_leases` tablosu ve kuyruk
+indeksi otomatik kurulur. Kontrol: `node --test server/community-server-queue.test.mjs`.
+
 ## Kategoriye gore monitor Leave all izni
 
 Kategori ayarlarindaki **Monitor Leave all > Enabled** secenegi musteriye bu

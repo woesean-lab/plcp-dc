@@ -156,6 +156,9 @@ export interface CreateOrderPayload {
 }
 
 export interface CreateOrderResponse {
+  status?: OrderStatus;
+  details?: string;
+  waitingCode?: string | null;
   rotatingDurationDays?: number;
   concurrency?: number;
   automaticBot?: boolean;
@@ -201,6 +204,7 @@ export interface OrderTransferRecord {
 }
 
 export interface OrderStatusResponse {
+  waitingCode?: string | null;
   deliveryCancelled?: boolean;
   humanizer?: import("./lib/public-humanizer").PublicHumanizerState;
   deliveryTransferStatuses?: string[];
@@ -306,6 +310,7 @@ export interface OrderStatusResponse {
 }
 
 export interface TrackedOrder {
+  waitingCode?: string | null;
   automaticBot?: boolean;
   poolBotId?: string;
   customBot?: boolean;
