@@ -1390,7 +1390,7 @@ export default function OrderPage() {
             </div>
             <div className="lookup-progress-foot">
               <span><Activity className="h-3.5 w-3.5" /> {formatTemplateNumber(remainingAmount)} remaining</span>
-              {estimatedCompletion ? <span><Timer className="h-3.5 w-3.5" /> {estimatedCompletion}</span> : null}
+              {!isServerQueued && estimatedCompletion ? <span><Timer className="h-3.5 w-3.5" /> {estimatedCompletion}</span> : null}
             </div>
           </section>
 
@@ -1424,8 +1424,7 @@ export default function OrderPage() {
           ) : null}
 
           <div className="lookup-context-row">
-            {isServerQueued ? <CommunityServerQueueNotice /> : null}
-            <section className={`lookup-order-note ${isWaitingForBot ? "is-action" : ""} ${isErrorStatus ? "is-error" : ""}`}>
+            {isServerQueued ? <CommunityServerQueueNotice variant="admin" /> : <section className={`lookup-order-note ${isWaitingForBot ? "is-action" : ""} ${isErrorStatus ? "is-error" : ""}`}>
               <span className="lookup-note-icon" aria-hidden="true">
                 {isWaitingForBot ? <Bot className="h-4 w-4" /> : isErrorStatus ? <TriangleAlert className="h-4 w-4" /> : <Hash className="h-4 w-4" />}
               </span>
@@ -1469,7 +1468,7 @@ export default function OrderPage() {
                   </Button>
                 </div>
               ) : null}
-            </section>
+            </section>}
 
             {!terminal && isDcordProvider ? (
               <section className="lookup-delay-control">

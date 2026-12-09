@@ -142,7 +142,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
         </div>
       </td>
     </tr>
-    {serverQueued ? <tr className="od-notice-row"><td colSpan={6}><CommunityServerQueueNotice compact /></td></tr> : null}
+    {serverQueued ? <tr className="od-notice-row"><td colSpan={6}><CommunityServerQueueNotice variant="orders" /></td></tr> : null}
     {botInvite || invitesPaused ? <tr className="od-notice-row"><td colSpan={6}><div className="od-order-alert" data-tone={invitesPaused ? "danger" : "waiting"}>
       <TriangleAlert aria-hidden="true" />
       <div className="od-alert-copy"><strong>{botInvite ? "Bot invite required" : "Invites paused"}</strong><span>{botInvite ? "Add the bot to start delivery." : communityInviteRestrictionSummary(order.inviteRestriction)}</span></div>
