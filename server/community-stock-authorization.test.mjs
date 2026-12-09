@@ -121,7 +121,7 @@ test("stock authorization exposes safe failure stages and codes instead of a gen
     { stage: "OAuth code exchange", exchange: failure({ syncHttpStatus: 401, syncDiscordCode: "invalid_client", syncStage: "oauth_exchange", statusCode: 409 }), expected: /bot's OAuth credentials.*HTTP 401.*invalid_client/, status: 409 },
     { stage: "OAuth code exchange", exchange: failure({ syncInvalidResponse: true, statusCode: 502 }), expected: /incomplete OAuth response/, status: 502 },
     { stage: "OAuth permission check", path: "oauth2/@me", response: { status: 502, syncErrorSource: "discord_response" }, expected: /Discord returned a server error.*HTTP 502/, status: 502 },
-    { stage: "Gateway connection", gateway: Error("Gateway session fallback closed before READY (code 4004)."), expected: /Gateway 4004.*token was rejected/, status: 502 },
+    { stage: "Gateway connection", gateway: Error("Gateway session fallback closed before READY (code 4004)."), expected: /Gateway 4004.*token was rejected/, status: 401 },
     { stage: "Gateway connection", gateway: failure({ syncHttpStatus: 403 }), expected: /WebSocket upgrade was rejected.*HTTP 403/, status: 502 },
     { stage: "Gateway connection", gateway: failure({}), expected: /No recognized HTTP or network error code.*server logs/, status: 502 }
   ];
@@ -223,6 +223,40 @@ test("Gateway rejection or wrong READY identity prevents auth and closes tempora
     if(mode==="close")sockets[0].emit("close",4004);
     else sockets[0].emit("message",JSON.stringify({op:0,t:"READY",d:{user:{id:"999999999999999999"}}}));
     await rejection;assert.equal(sockets[0].closed,true);
+  }
+});
+
+test("a real Gateway 4004 is returned as a detailed HTTP 401 without starting OAuth", async () => {
+  const gateway = gatewayFixture();
+  const { dependencies } = fixture({
+    withGatewaySession: gateway.context.withGateway,
+    requestThroughProxy: async () => assert.fail("A rejected Gateway must not start OAuth")
+  });
+  const pending = authorizeCommunityStockAccount(input, dependencies).catch(error => error);
+  await new Promise(setImmediate);
+  gateway.sockets[0].emit("close", 4004);
+  const error = await pending;
+  assert.equal(error.statusCode, 401);
+  assert.equal(error.expose, true);
+  assert.equal(error.syncGatewayCloseCode, 4004);
+  assert.equal(error.syncHttpStatus, undefined, "a WebSocket close code is not an upstream HTTP status");
+  const middleware = ast.statements.filter(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(ast) === "app.use").map(node => node.expression.arguments[0])
+    .find(node => ts.isArrowFunction(node) && node.parameters.length === 4);
+  const handler = vm.runInNewContext(`(${middleware.getText(ast)})`, { console: { error() {} } });
+  const res = response(); handler(error, {}, res, () => {});
+  assert.equal(res.statusCode, 401);
+  assert.match(res.body.message, /Gateway 4004.*account token was rejected/);
+  assert.doesNotMatch(JSON.stringify(res.body), /stack|cause|sample-account-token|assigned-proxy/);
+});
+
+test("other Gateway disconnects remain upstream failures and are never labelled token rejections", async () => {
+  for (const closeCode of [1006, 4000, 4009]) {
+    const { dependencies } = fixture({ withGatewaySession: async () => { throw Error(`Gateway session fallback closed before READY (code ${closeCode}).`); } });
+    await assert.rejects(authorizeCommunityStockAccount(input, dependencies), error => {
+      assert.equal(error.statusCode, 502); assert.equal(error.syncGatewayCloseCode, closeCode);
+      assert.doesNotMatch(error.message, /token was rejected/); return true;
+    });
   }
 });
 

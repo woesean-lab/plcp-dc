@@ -14,6 +14,7 @@ test("the account error presentation retains failure stage, codes and retry info
   for (const [title, message] of [
     ["Discord rate limit", "Discord OAuth authorization failed: Discord is rate limiting OAuth authorizations. (HTTP 429 · Retry after 8s)"],
     ["Token was rejected", "Account identity check failed: Discord rejected this account token. (HTTP 401)"],
+    ["Token was rejected", "Gateway connection failed: Discord closed the Gateway before READY (Gateway 4004). The account token was rejected."],
     ["Account verification required", "Discord OAuth authorization failed: Discord requires you to verify your account. (HTTP 403 · Code 50009)"],
     ["Authorization failed", "Account identity check failed: Discord refused this request; the token was not confirmed invalid. (HTTP 403)"],
     ["Authorization failed", "OAuth code exchange failed: Discord rejected the bot's OAuth credentials. (HTTP 401 · Code invalid_client)"],

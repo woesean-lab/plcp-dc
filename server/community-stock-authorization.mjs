@@ -4,6 +4,8 @@ import { describeBotSyncPause } from "./community-sync-route.mjs";
 const authorizationFailure = (message, facts = {}) => Object.assign(new Error(message), { statusCode: 409, stockAuthSafeMessage: true, ...facts });
 
 function exposeAuthorizationFailure(error, stage) {
+  const gatewayCloseCode = stage === "gateway"
+    ? String(error?.message ?? "").match(/^Gateway session fallback closed before READY \(code (\d{4})\)\.$/)?.[1] : undefined;
   // statusCode is our API status, not necessarily an upstream HTTP response.
   const diagnostic = describeBotSyncPause({ ...error, statusCode: undefined, message: error?.message, cause: error?.cause }, { mode: "authorization", transport: "proxy" }, null);
   const label = { gateway: "Gateway connection", identity: "Account identity check", authorization: "Discord OAuth authorization",
@@ -26,20 +28,21 @@ function exposeAuthorizationFailure(error, stage) {
   else if (stage === "gateway" && diagnostic.httpStatus) reason = "The Gateway WebSocket upgrade was rejected. Check the proxy and Gateway availability.";
   else if (diagnostic.httpStatus || diagnostic.code) reason = "Discord rejected the request. Review the HTTP and Discord codes below.";
   else if (stage === "gateway") {
-    const closed = String(error?.message ?? "").match(/^Gateway session fallback closed before READY \(code (\d{4})\)\.$/);
-    if (closed) reason = `Discord closed the Gateway before READY (Gateway ${closed[1]}).${closed[1] === "4004" ? " The account token was rejected." : ""}`;
+    if (gatewayCloseCode) reason = `Discord closed the Gateway before READY (Gateway ${gatewayCloseCode}).${gatewayCloseCode === "4004" ? " The account token was rejected." : ""}`;
     else if (error?.message === "Discord rejected the temporary Gateway session.") reason = "Discord rejected the temporary Gateway session before authorization.";
   }
   const facts = [diagnostic.httpStatus ? `HTTP ${diagnostic.httpStatus}` : "", diagnostic.code ? `Code ${diagnostic.code}` : "",
     diagnostic.proxyTunnelStatus ? `Proxy CONNECT ${diagnostic.proxyTunnelStatus}` : "",
     diagnostic.retryAfterSeconds ? `Retry after ${diagnostic.retryAfterSeconds}s` : ""].filter(Boolean).join(" · ");
-  const status = error?.statusCode;
+  // Authentication rejection is a client error, not a 502 that an edge proxy may replace.
+  const status = gatewayCloseCode === "4004" ? 401 : error?.statusCode;
   return Object.assign(new Error(`${label} failed: ${reason}${facts ? ` (${facts})` : ""}`, { cause: error }), {
     statusCode: diagnostic.httpStatus === 429 ? 429 : Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502, expose: true,
     syncStage: stage === "exchange" ? "oauth_exchange" : stage === "verification" ? "oauth_identity" : "authorization",
     syncHttpStatus: diagnostic.httpStatus, syncErrorSource: diagnostic.source, syncProxyTunnelStatus: diagnostic.proxyTunnelStatus,
     syncDiscordCode: /^\d+$/.test(diagnostic.code ?? "") ? Number(diagnostic.code) : diagnostic.code,
-    syncRetryAfterSeconds: diagnostic.retryAfterSeconds, syncInvalidResponse: error?.syncInvalidResponse === true
+    syncRetryAfterSeconds: diagnostic.retryAfterSeconds, syncInvalidResponse: error?.syncInvalidResponse === true,
+    ...(gatewayCloseCode ? { syncGatewayCloseCode: Number(gatewayCloseCode) } : {})
   });
 }
 
