@@ -526,9 +526,9 @@ export function removeRotatingBoostAccount(id: string) {
   return requestJson<{ removed: boolean }>(`/api/dcord/rotating-stock/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-export function moveThreeMonthToRotatingStock(count: number) {
+export function moveBoostStockToRotating(count: number, duration: 1 | 3 = 3) {
   return requestJson<{ accounts: RotatingBoostAccount[]; stock: BoostStock }>("/api/dcord/rotating-stock/move", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ count })
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ count, duration })
   });
 }
 

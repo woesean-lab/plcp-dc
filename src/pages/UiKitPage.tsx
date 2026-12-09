@@ -17,6 +17,7 @@ import { AutoLeaveActionButton } from "../components/AutoLeaveActionButton";
 import { ReactionPanel, REACTION_MIXED_VALUE, type ReactionPanelRequest } from "../components/ReactionPanel";
 import { OrderReactionOption } from "../components/OrderReactionOption";
 import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDialog";
+import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
@@ -471,6 +472,21 @@ function DirectJoinServiceExample() {
   return <div className="ui-ref-stack"><div className="ui-ref-row"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled join services" /><span>Disabled</span></div><BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} /></div>;
 }
 
+function RotatingStockTransferExample() {
+  const [stock, setStock] = useState({ oneMonth: 6, threeMonth: 12 });
+  const [fail, setFail] = useState(false);
+  return <div className="ui-ref-stack">
+    <div className="ui-ref-row"><Switch checked={fail} onCheckedChange={setFail} aria-label="Preview transfer error" /><span className="ui-ref-hint">Transfer error</span><Button size="xs" variant="secondary" onClick={() => setStock({ oneMonth: 6, threeMonth: 12 })}>Reset sample stock</Button></div>
+    <RotatingBoostStockPanel accounts={[]} availableOneMonth={stock.oneMonth} availableThreeMonth={stock.threeMonth} loading={false} error="" onRefresh={() => toast.success("Sample stock refreshed.")}
+      onMove={async (count, duration = 3) => {
+        await new Promise(resolve => window.setTimeout(resolve, 600));
+        if (fail) throw new Error("Sample transfer failed. Your selected source and count are retained.");
+        return { accounts: [], stock: { ...stock, [duration === 1 ? "oneMonth" : "threeMonth"]: (duration === 1 ? stock.oneMonth : stock.threeMonth) - count } };
+      }}
+      onChange={(_accounts, next) => { setStock(next); toast.success("Sample stock transferred."); }} />
+  </div>;
+}
+
 function RotatingDurationExample() {
   const [days, setDays] = useState("30");
   const [selected, setSelected] = useState(true);
@@ -794,6 +810,7 @@ export default function UiKitPage() {
 
         {visible("overlays") ? <Section id="overlays">
           <Example title="Account profile" source="src/components/ProfileDialog.tsx · ProfileDialog.css" code={'<ProfileDialog onClose={closeProfile} />\n// Native modal; password changes require the current password.\n// Header uses ProfileAvatarButton plus a separate dangerGhost icon-sm Sign out action; modal has no header X.'}><ProfileExample /></Example>
+          <Example title="Rotating stock transfer" source="src/components/RotatingBoostStockPanel.tsx" code={'// Transfer stock opens the existing modal with 1 month / 3 month source choices.\n// Each source has its own count/limit. A 30/90-day clock starts on first assignment.\n// Keep the 3-day buffer: fresh accounts cover up to 27/87 delivery days.\n// Busy locks source, count and dismissal; errors retain the draft.\n// This empty-inventory preview uses local transfers only.'}><RotatingStockTransferExample /></Example>
           <Example title="Rotating stock removal" source="src/components/RotatingStockRemoveDialog.tsx" code={'<RotatingStockRemoveDialog count={selected.length} onConfirm={removeSelected} onClose={close} />'}><Button type="button" size="sm" variant="dangerGhost" onClick={() => setRotatingRemovalPreview(true)}><Trash2 className="h-4 w-4" />Preview bulk removal</Button></Example>
           <Example title="Confirmation dialog & help tooltip" source="src/index.css · confirm-modal / member-check-control" code={'<div className="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmation-title">\n  <span className="confirm-modal-icon"><TriangleAlert /></span>\n  <h2 id="confirmation-title">Remove sample?</h2>\n  <p>Preview the existing confirmation style.</p>\n  <div className="confirm-modal-actions">\n    <Button variant="secondary">Cancel</Button><Button variant="destructive">Remove</Button>\n  </div>\n</div>'}>
             <div className="ui-ref-row"><Button type="button" variant="secondary" size="sm" onClick={() => dialogRef.current?.showModal()}>Open sample dialog</Button><span className="member-check-control ui-ref-help"><button type="button" className="member-check-help" aria-label="About this example" aria-describedby="ui-ref-help"><CircleHelp className="h-3.5 w-3.5" /></button><span className="member-check-tooltip" role="tooltip" id="ui-ref-help">This is the existing monitor help tooltip. Hover or focus the help button.</span></span></div>

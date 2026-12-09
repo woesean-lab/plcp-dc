@@ -15145,7 +15145,7 @@ app.delete("/api/dcord/rotating-stock/:id", requireSession, async (req, res, nex
 
 app.post("/api/dcord/rotating-stock/move", requireSession, async (req, res, next) => {
   try {
-    res.json(await rotatingBoostStock.moveFromThreeMonth(req.body?.count));
+    res.json(await rotatingBoostStock.moveFromStock(req.body?.count, req.body?.duration));
   } catch (error) { next(error); }
 });
 

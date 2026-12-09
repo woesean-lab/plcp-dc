@@ -13,7 +13,13 @@ export function getRotatingDurationDays(order) {
   return isValidRotatingDurationDays(order?.rotatingDurationDays) ? order.rotatingDurationDays : ROTATING_DEFAULT_DAYS;
 }
 
+// Older inventory rows were transferred exclusively from the 3-month pool.
+export function getRotatingSubscriptionDays(row) {
+  return row?.subscriptionMonths === 1 ? 30 : ROTATING_SUBSCRIPTION_DAYS;
+}
+
 export function isRotatingAccountAvailable(row, days = ROTATING_DEFAULT_DAYS, now = Date.now()) {
   return row.status === "available" && isValidRotatingDurationDays(days)
-    && (!row.expiresAt || Date.parse(row.expiresAt) >= now + (days + ROTATING_BUFFER_DAYS) * ROTATING_DAY_MS);
+    && (row.expiresAt ? Date.parse(row.expiresAt) >= now + (days + ROTATING_BUFFER_DAYS) * ROTATING_DAY_MS
+      : getRotatingSubscriptionDays(row) >= days + ROTATING_BUFFER_DAYS);
 }

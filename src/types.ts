@@ -425,6 +425,7 @@ export interface BoostStock {
 }
 
 export interface RotatingBoostAccount {
+  subscriptionMonths?: 1 | 3;
   tokenCheck?: {
     status: "submitting" | "running" | "valid" | "locked" | "invalid" | "error" | "unknown";
     startedAt: string;

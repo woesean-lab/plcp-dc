@@ -236,14 +236,14 @@ de uygulanir; sayfa yenilemek veya guncel job ID ile dogrudan istek atmak hakki 
 ## Rotating Boost Stock
 
 Boost Stock includes a separate **Rotating stock** inventory. Existing 1-month and
-3-month inventories keep their usual order flow. Use **Move from 3 month stock** and
-choose how many accounts to transfer, then select **Rotating** when creating
+3-month inventories keep their usual order flow. Use **Transfer stock**, choose
+**1 month** or **3 month** and how many accounts to transfer, then select **Rotating** when creating
 an order. Selecting Rotating automatically selects Salta7 and disables Dcord.
 New Rotating orders support
 Salta7 only; regular-stock provider choices and existing saved orders are unchanged.
 An attached section opens at the bottom of the card with four adjacent choices:
-7 / 14 / 30 / Custom (default 30). Type whole days from 7 to 87 directly into the fourth Custom box; it does not open another field. Transferred accounts are removed from 3-month inventory in the same database
-transaction. Each account's 90-day clock starts on its first order assignment;
+7 / 14 / 30 / Custom (default 30). Type whole days from 7 to 87 directly into the fourth Custom box; it does not open another field. Transferred accounts are removed from the chosen source inventory in the same database
+transaction. Each account retains its source subscription: 1 month starts a 30-day clock and 3 month starts a 90-day clock on its first order assignment;
 time spent unassigned in stock does not consume it. Later assignments do not reset
 the clock. No expiry date or token entry is required.
 Each account supplies two boosts to one order at a time. Reservations are protected
@@ -251,6 +251,10 @@ by a PostgreSQL transaction lock; the inventory and assignment history are encry
 in `app_settings`, so no additional migration is required.
 
 Accounts need the selected service period plus a 3-day buffer remaining.
+Fresh 1-month accounts can cover up to 27 delivery days; 3-month accounts up to 87.
+Capacity, reservation and replacement exclude accounts that cannot cover the chosen
+period, including unused 1-month accounts for the default 30-day delivery. Existing
+Rotating records without a source subscription remain 3-month accounts.
 The customer period starts when delivery succeeds. Accounts move through Available,
 Reserved, In use, and Insufficient time / expired. When the saved customer period
 ends, the previous assignment is archived and the account automatically returns to

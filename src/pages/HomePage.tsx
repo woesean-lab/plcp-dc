@@ -4201,7 +4201,7 @@ export default function HomePage() {
                 <label className="boost-stock-search"><Search className="h-4 w-4" /><Input aria-label="Search boost inventory" placeholder="Search tokens, servers or orders…" value={boostSearch} onChange={(event) => setBoostSearch(event.target.value)} /></label>
                 <span className="boost-toolbar-context">{stockView === "rotating" ? "Custom delivery periods · automatic reuse" : stockView === "rotating_used" ? "Rotating delivery history · automatic reuse" : stockView === "used" ? "Delivery & token history" : `${boostPool * 30}-day delivery · 2 boosts per token`}</span>
               </div>
-              {stockView === "rotating" ? <RotatingBoostStockPanel search={boostSearch} accounts={rotatingAccounts} availableThreeMonth={boostStock.threeMonth} loading={rotatingLoading} error={rotatingError} onRefresh={() => { void refreshRotatingStock(); void refreshBoostStockTokens(); }} onChange={(accounts, stock) => { setRotatingAccounts(accounts); setBoostStock(stock); void refreshRotatingStock(); void refreshBoostStockTokens(); }} /> : null}
+              {stockView === "rotating" ? <RotatingBoostStockPanel search={boostSearch} accounts={rotatingAccounts} availableOneMonth={boostStock.oneMonth} availableThreeMonth={boostStock.threeMonth} loading={rotatingLoading} error={rotatingError} onRefresh={() => { void refreshRotatingStock(); void refreshBoostStockTokens(); }} onChange={(accounts, stock) => { setRotatingAccounts(accounts); setBoostStock(stock); void refreshRotatingStock(); void refreshBoostStockTokens(); }} /> : null}
               {stockView === "active" ? (
                 <div className="stock-inventory-groups" role="tabpanel">
                     {[

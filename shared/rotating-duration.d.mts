@@ -6,4 +6,5 @@ export const ROTATING_SUBSCRIPTION_DAYS: number;
 export const ROTATING_MAX_DAYS: number;
 export function isValidRotatingDurationDays(value: unknown): value is number;
 export function getRotatingDurationDays(order?: { rotatingDurationDays?: number | null } | null): number;
-export function isRotatingAccountAvailable(row: { status: string; expiresAt?: string | null }, days?: number, now?: number): boolean;
+export function getRotatingSubscriptionDays(row?: { subscriptionMonths?: number } | null): number;
+export function isRotatingAccountAvailable(row: { status: string; expiresAt?: string | null; subscriptionMonths?: number }, days?: number, now?: number): boolean;

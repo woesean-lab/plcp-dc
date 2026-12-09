@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowRightLeft, ArrowUpRight, Copy, Download, Eye, LoaderCircle, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
-import { checkRotatingBoostToken, checkRotatingBoostTokens, moveThreeMonthToRotatingStock, removeRotatingBoostAccounts } from "../lib/integration";
+import { checkRotatingBoostToken, checkRotatingBoostTokens, moveBoostStockToRotating, removeRotatingBoostAccounts } from "../lib/integration";
+import { getRotatingSubscriptionDays, ROTATING_BUFFER_DAYS } from "../../shared/rotating-duration.mjs";
 import type { BoostStock, RotatingBoostAccount } from "../types";
 import { Button } from "./ui/button";
 import { BoostStockStatus, boostStockOrderLink } from "./BoostStockStatus";
@@ -18,17 +19,20 @@ const checking = (row: RotatingBoostAccount) => ["submitting", "running"].includ
 const checkLabel = (row: RotatingBoostAccount) => checking(row) ? "Checking…" : ({ valid: "Valid", locked: "Locked", invalid: "Invalid", error: "Check failed", unknown: "Unconfirmed" }[row.tokenCheck?.status as string] ?? "Not checked");
 const checkTone = (row: RotatingBoostAccount) => checking(row) ? "accent" : row.tokenCheck?.status === "valid" ? "success" : ["invalid", "locked", "error"].includes(row.tokenCheck?.status ?? "") ? "danger" : "neutral";
 
-export function RotatingBoostStockPanel({ search = "", accounts, availableThreeMonth, loading, error, onRefresh, onChange }: {
+export function RotatingBoostStockPanel({ search = "", accounts, availableOneMonth, availableThreeMonth, loading, error, onRefresh, onChange, onMove = moveBoostStockToRotating }: {
   search?: string;
   accounts: RotatingBoostAccount[];
+  availableOneMonth: number;
   availableThreeMonth: number;
   loading: boolean;
   error: string;
   onRefresh: () => void;
   onChange: (accounts: RotatingBoostAccount[], stock: BoostStock) => void;
+  onMove?: typeof moveBoostStockToRotating;
 }) {
   const [adding, setAdding] = useState(false);
   const [count, setCount] = useState(1);
+  const [sourceDuration, setSourceDuration] = useState<1 | 3>(3);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [filter, setFilter] = useState("all");
@@ -38,7 +42,9 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
   const [removalTargets, setRemovalTargets] = useState<RotatingBoostAccount[] | null>(null);
   const actionLock = useRef(false);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const moveLimit = Math.min(availableThreeMonth, 1000);
+  const availableSource = sourceDuration === 1 ? availableOneMonth : availableThreeMonth;
+  const subscriptionDays = getRotatingSubscriptionDays({ subscriptionMonths: sourceDuration });
+  const moveLimit = Math.min(availableSource, 1000);
   const validCount = Number.isInteger(count) && count >= 1 && count <= moveLimit;
   const hasPendingChecks = accounts.some(checking);
   useEffect(() => {
@@ -105,13 +111,14 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
   }, [adding, busy]);
 
   async function move() {
-    if (busy || !validCount) return;
+    if (busy || actionLock.current || !validCount) return;
+    actionLock.current = true;
     setBusy(true); setActionError("");
     try {
-      const result = await moveThreeMonthToRotatingStock(count);
+      const result = await onMove(count, sourceDuration);
       onChange(result.accounts, result.stock); setCount(1); setAdding(false);
     } catch (err) { setActionError(err instanceof Error ? err.message : "Stock could not be moved."); }
-    finally { setBusy(false); }
+    finally { actionLock.current = false; setBusy(false); }
   }
 
   const visible = accounts.filter((row) => (filter === "all" || row.status === filter) && [row.token, row.redactedToken, row.orderId, row.serverName, row.serverId].some((value) => value?.toLowerCase().includes(search.toLowerCase().trim())));
@@ -129,10 +136,10 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
   }
   return <section className="rotating-stock-panel" aria-label="Rotating inventory">
     <div className="boost-rotating-controls">
-      <details className="boost-rotation-help"><summary><ShieldCheck className="h-3.5 w-3.5" />Pool rules</summary><p>2 boosts per account for the selected duration, plus a 3-day buffer. The 90-day period starts on first use.</p></details>
+      <details className="boost-rotation-help"><summary><ShieldCheck className="h-3.5 w-3.5" />Pool rules</summary><p>2 boosts per account for the selected duration, plus a 3-day buffer. The 30-day or 90-day subscription starts on first use. New 1 month accounts support up to 27-day deliveries; 3 month accounts support up to 87 days.</p></details>
       <div className="boost-pool-actions">
-        <span>{availableThreeMonth} accounts available to transfer</span>
-        <Button size="xs" variant="secondary" disabled={!availableThreeMonth || loading} onClick={() => { setAdding(true); setCount(1); setActionError(""); }}><ArrowRightLeft className="h-3.5 w-3.5" />Transfer from 3 month</Button>
+        <span>{availableOneMonth + availableThreeMonth} accounts available to transfer</span>
+        <Button size="xs" variant="secondary" disabled={!(availableOneMonth + availableThreeMonth) || loading || busy} onClick={() => { setSourceDuration(availableThreeMonth ? 3 : 1); setAdding(true); setCount(1); setActionError(""); }}><ArrowRightLeft className="h-3.5 w-3.5" />Transfer stock</Button>
       </div>
     </div>
     <div className="stock-used-filterbar"><div className="stock-used-filter-group"><span>Status</span>
@@ -155,11 +162,11 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
     {error ? <div role="alert" className="rotating-transfer-error m-4">{error}<Button size="xs" variant="ghost" disabled={loading} onClick={onRefresh}><RefreshCw className="h-3.5 w-3.5" />Retry</Button></div> : null}
     <div className="boost-rotating-columns" aria-hidden="true"><span>Account / token</span><span>Current order</span><span>Status</span><span>Subscription</span><span>Actions</span></div>
     <div className="boost-rotating-list" aria-busy={loading}>
-      {!visible.length ? <div className="stock-empty-state"><ShieldCheck className="h-5 w-5" /><strong>{loading ? "Loading rotating stock…" : accounts.length ? "No matching accounts" : "Your rotating pool is empty"}</strong><span>{accounts.length ? "Try another status or search." : "Transfer 3 month accounts to start delivering Rotating boosts."}</span></div> : visible.map((row) => <article key={row.id} className={`boost-rotating-row ${selected.includes(row.id) ? "is-selected" : ""}`}>
+      {!visible.length ? <div className="stock-empty-state"><ShieldCheck className="h-5 w-5" /><strong>{loading ? "Loading rotating stock…" : accounts.length ? "No matching accounts" : "Your rotating pool is empty"}</strong><span>{accounts.length ? "Try another status or search." : "Transfer 1 month or 3 month accounts to start delivering Rotating boosts."}</span></div> : visible.map((row) => <article key={row.id} className={`boost-rotating-row ${selected.includes(row.id) ? "is-selected" : ""}`}>
         <div className="boost-rotating-line">
           <label className="boost-rotating-account">
             <input type="checkbox" aria-label={"Select account " + row.redactedToken} checked={selected.includes(row.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, row.id] : selected.filter((id) => id !== row.id))} />
-            <span><code title={row.token || row.redactedToken}>{row.token || row.redactedToken}</code><small>2 boosts · {row.history.length} previous deliveries</small></span>
+            <span><code title={row.token || row.redactedToken}>{row.token || row.redactedToken}</code><small>2 boosts · {getRotatingSubscriptionDays(row) / 30} month · {row.history.length} previous deliveries</small></span>
           </label>
           <div className="boost-current-order">{row.orderId ? <><Link target="_blank" rel="noopener noreferrer" to={boostStockOrderLink(row.orderId)} title={row.orderId}>{row.orderId}<ArrowUpRight className="h-3.5 w-3.5" /></Link><small>{row.serverName || row.serverId || "Server pending"}</small></> : <><span>Unassigned</span><small>{row.status === "available" ? "Ready for a new order" : "No current order"}</small></>}</div>
           <div className="boost-rotating-status"><BoostStockStatus tone={statusTone(row.status)}>{labels[row.status]}</BoostStockStatus>
@@ -187,7 +194,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
             {row.tokenCheck?.lockType ? <div><small>Verification required</small><strong>{row.tokenCheck.lockType}</strong></div> : null}
             <div><small>Current assignment</small><strong>{row.serverName || row.serverId || "Unassigned"}</strong>{row.orderId ? <Link target="_blank" rel="noopener noreferrer" className="boost-order-link" to={boostStockOrderLink(row.orderId)}>Open order <ArrowUpRight className="h-3.5 w-3.5" /></Link> : <span>No order assigned</span>}</div>
             <div><small>Customer period ends</small><strong>{formatDate(row.customerEndsAt)}</strong><span>{row.startedAt ? "Started " + formatDate(row.startedAt) : "Delivery has not started"}</span></div>
-            <div><small>Subscription ends</small><strong>{row.expiresAt ? formatDate(row.expiresAt) : "90 days from first assignment"}</strong><span>2 boosts per delivery</span></div>
+            <div><small>Subscription ends</small><strong>{row.expiresAt ? formatDate(row.expiresAt) : `${getRotatingSubscriptionDays(row)} days from first assignment`}</strong><span>2 boosts per delivery</span></div>
 
           </div>
           <div className="boost-assignment-history"><strong>{row.history.length} previous assignments</strong>{row.history.length ? row.history.map((entry, index) => <div key={index}><strong>{entry.serverName || "Previous assignment"}</strong>{entry.orderId ? <Link target="_blank" rel="noopener noreferrer" className="boost-order-link" to={boostStockOrderLink(entry.orderId)}>{entry.orderId}<ArrowUpRight className="h-3.5 w-3.5" /></Link> : null}<span>{formatDate(entry.startedAt)} → {formatDate(entry.customerEndsAt)}</span><small>Released {formatDate(entry.releasedAt)}</small></div>) : <p>No previous assignments yet.</p>}</div>
@@ -201,18 +208,24 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableThreeM
       <div ref={dialogRef} className="confirm-modal add-tokens-modal rotating-stock-modal" role="dialog" aria-modal="true" aria-labelledby="rotating-dialog-title" aria-describedby="rotating-dialog-description" aria-busy={busy}>
         <span className="confirm-modal-icon is-success" aria-hidden="true"><ArrowRightLeft className="h-5 w-5" /></span>
         <p className="app-kicker text-[var(--app-accent)]">Stock</p>
-        <h2 id="rotating-dialog-title">Move from 3 month stock</h2>
-        <p id="rotating-dialog-description">Moves accounts to reusable stock with custom delivery periods. The 90-day period starts on first use.</p>
+        <h2 id="rotating-dialog-title">Move from {sourceDuration} month stock</h2>
+        <p id="rotating-dialog-description">Moves accounts to reusable stock with custom delivery periods. The {subscriptionDays}-day subscription starts on first use. Supports up to {subscriptionDays - ROTATING_BUFFER_DAYS}-day deliveries with the 3-day buffer.</p>
         <form className="mt-5 grid gap-5" onSubmit={(event) => { event.preventDefault(); void move(); }}>
+          <div className="grid gap-2">
+            <span className="field-label">Source stock</span>
+            <div className="stock-duration-filter" role="group" aria-label="Source stock duration">
+              {([1, 3] as const).map(duration => <button key={duration} type="button" disabled={busy} aria-pressed={sourceDuration === duration} className={sourceDuration === duration ? "is-active" : undefined} onClick={() => { setSourceDuration(duration); setCount(1); setActionError(""); }}>{duration} month<span>{duration === 1 ? availableOneMonth : availableThreeMonth}</span></button>)}
+            </div>
+          </div>
           <div className="onliner-bulk-help rotating-transfer-summary">
-            <span><strong>3 month stock</strong><code>{availableThreeMonth} accounts</code></span>
+            <span><strong>{sourceDuration} month stock</strong><code>{availableSource} accounts</code></span>
             <span><strong>Moving</strong><code>{validCount ? count : 0} accounts · {validCount ? count * 2 : 0} boosts</code></span>
-            <span><strong>Stock after move</strong><code>{validCount ? availableThreeMonth - count : availableThreeMonth} accounts</code></span>
+            <span><strong>Stock after move</strong><code>{validCount ? availableSource - count : availableSource} accounts</code></span>
           </div>
           <label className="grid gap-2">
             <span className="field-label">Accounts to move</span>
             <Input autoFocus required disabled={busy} type="number" min={1} max={moveLimit} step={1} aria-describedby="rotating-count-help" value={count || ""} onChange={(event) => setCount(Number(event.target.value))} />
-            <span id="rotating-count-help" className="text-xs text-[var(--app-muted)]">Choose 1–{moveLimit} accounts from your available 3 month inventory.</span>
+            <span id="rotating-count-help" className="text-xs text-[var(--app-muted)]">{moveLimit ? `Choose 1–${moveLimit} accounts from your available ${sourceDuration} month inventory.` : `No accounts available in ${sourceDuration} month stock.`}</span>
           </label>
           {actionError ? <p role="alert" className="rotating-transfer-error">{actionError}</p> : null}
           <div className="confirm-modal-actions">

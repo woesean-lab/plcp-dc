@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { shuffleSelectedBoostStock } from "./boost-stock-shuffle.mjs";
-import { ROTATING_DAY_MS, ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, ROTATING_BUFFER_DAYS, ROTATING_SUBSCRIPTION_DAYS, getRotatingDurationDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
+import { ROTATING_DAY_MS, ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, ROTATING_BUFFER_DAYS, ROTATING_SUBSCRIPTION_DAYS, getRotatingDurationDays, getRotatingSubscriptionDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
 
 export const BOOST_PERIOD_MS = ROTATING_DEFAULT_DAYS * ROTATING_DAY_MS;
 export const BOOST_BUFFER_MS = ROTATING_BUFFER_DAYS * ROTATING_DAY_MS;
@@ -34,14 +34,14 @@ export function refreshRotatingRows(rows, now = Date.now()) {
       if (dates.length) {
         const firstAssignment = Math.min(...dates);
         row.subscriptionStartedAt = new Date(firstAssignment).toISOString();
-        row.expiresAt = new Date(firstAssignment + BOOST_SUBSCRIPTION_MS).toISOString();
+        row.expiresAt = new Date(firstAssignment + getRotatingSubscriptionDays(row) * ROTATING_DAY_MS).toISOString();
       } else if (!row.orderId && !(row.history ?? []).length) {
         row.subscriptionStartedAt = null;
         row.expiresAt = null;
         if (["available", "expired"].includes(row.status)) row.status = "available";
       } else {
         const expiry = Date.parse(row.expiresAt);
-        row.subscriptionStartedAt = Number.isFinite(expiry) ? new Date(expiry - BOOST_SUBSCRIPTION_MS).toISOString() : row.createdAt;
+        row.subscriptionStartedAt = Number.isFinite(expiry) ? new Date(expiry - getRotatingSubscriptionDays(row) * ROTATING_DAY_MS).toISOString() : row.createdAt;
       }
     }
     if (["in_use", "review"].includes(row.status) && Date.parse(row.customerEndsAt) <= now) {
@@ -90,12 +90,13 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
     }
     const now = Date.now();
     const available = rows.filter((row) => isRotatingAccountAvailable(row, days, now))
-      .sort((a, b) => (a.expiresAt ? Date.parse(a.expiresAt) : Infinity) - (b.expiresAt ? Date.parse(b.expiresAt) : Infinity));
+      .sort((a, b) => ((a.expiresAt ? Date.parse(a.expiresAt) : Infinity) - (b.expiresAt ? Date.parse(b.expiresAt) : Infinity))
+        || getRotatingSubscriptionDays(a) - getRotatingSubscriptionDays(b));
     if (available.length < count) fail(`Only ${available.length * 2} rotating boosts are available for ${days} days.`);
     const selected = available.slice(0, count);
     selected.forEach((row, index) => Object.assign(row, {
       subscriptionStartedAt: row.subscriptionStartedAt ?? new Date(now).toISOString(),
-      expiresAt: row.expiresAt ?? new Date(now + BOOST_SUBSCRIPTION_MS).toISOString(),
+      expiresAt: row.expiresAt ?? new Date(now + getRotatingSubscriptionDays(row) * ROTATING_DAY_MS).toISOString(),
       status: "reserved", orderId: order.uniqid, orderIndex: offset + index,
       serverName: order.serverName, serverId: order.serverId, reservedAt: new Date(now).toISOString(),
       startedAt: null, customerEndsAt: null, rotatingDurationDays: days
@@ -187,22 +188,28 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
       const ids = new Set(tokens.map(fingerprint));
       return rows.some((row) => ids.has(row.fingerprint));
     }),
-    moveFromThreeMonth: (count) => mutate(async (rows, client) => {
+    moveFromStock: (count, duration = 3) => mutate(async (rows, client) => {
+      if (duration !== 1 && duration !== 3) throw Object.assign(new Error("Choose 1 month or 3 month source stock."), { statusCode: 400 });
       if (!Number.isSafeInteger(count) || count < 1 || count > 1000) fail("Choose between 1 and 1000 accounts to move.");
       const result = await client.query("SELECT encrypted_value FROM app_settings WHERE setting_key = $1 FOR UPDATE", ["dcord_boost_token_stock"]);
       const raw = result.rows[0] ? JSON.parse(decrypt(result.rows[0].encrypted_value)) : {};
       const stock = { oneMonth: raw.oneMonth ?? [], threeMonth: raw.threeMonth ?? [] };
       const existing = new Set(rows.map((row) => row.fingerprint));
-      const oneMonth = new Set(stock.oneMonth.map(fingerprint));
-      const unique = new Map(stock.threeMonth.map((token) => [fingerprint(token), token]));
-      const selected = [...unique.entries()].filter(([id]) => !existing.has(id) && !oneMonth.has(id)).slice(0, count);
-      if (selected.length !== count) fail(`Only ${selected.length} accounts can be moved from 3 month stock.`);
+      const source = duration === 1 ? "oneMonth" : "threeMonth";
+      const other = new Set(stock[duration === 1 ? "threeMonth" : "oneMonth"].map(fingerprint));
+      const unique = new Map();
+      for (const token of stock[source]) {
+        const id = fingerprint(token), previous = unique.get(id);
+        if (!previous || token.split(":").length >= previous.split(":").length) unique.set(id, token);
+      }
+      const selected = [...unique.entries()].filter(([id]) => !existing.has(id) && !other.has(id)).slice(0, count);
+      if (selected.length !== count) fail(`Only ${selected.length} accounts can be moved from ${duration} month stock.`);
       const now = Date.now();
       const moved = new Set(selected.map(([id]) => id));
       for (const [id, token] of selected) {
-        rows.push({ id: crypto.randomUUID(), fingerprint: id, token, subscriptionStartedAt: null, expiresAt: null, status: "available", history: [], createdAt: new Date(now).toISOString() });
+        rows.push({ id: crypto.randomUUID(), fingerprint: id, token, subscriptionMonths: duration, subscriptionStartedAt: null, expiresAt: null, status: "available", history: [], createdAt: new Date(now).toISOString() });
       }
-      stock.threeMonth = stock.threeMonth.filter((token) => !moved.has(fingerprint(token)));
+      stock[source] = stock[source].filter((token) => !moved.has(fingerprint(token)));
       await client.query(
         `INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW())
          ON CONFLICT (setting_key) DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()`,
