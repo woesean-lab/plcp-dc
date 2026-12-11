@@ -206,6 +206,7 @@ export interface OrderTransferRecord {
 
 export interface OrderStatusResponse {
   waitingCode?: string | null;
+  queuedBehindOrderId?: string | null;
   deliveryCancelled?: boolean;
   humanizer?: import("./lib/public-humanizer").PublicHumanizerState;
   deliveryTransferStatuses?: string[];
@@ -312,6 +313,7 @@ export interface OrderStatusResponse {
 
 export interface TrackedOrder {
   waitingCode?: string | null;
+  queuedBehindOrderId?: string | null;
   automaticBot?: boolean;
   poolBotId?: string;
   customBot?: boolean;

@@ -26,23 +26,20 @@ function finishAssignment(row, now) {
 
 export function refreshRotatingRows(rows, now = Date.now()) {
   return rows.map((row) => {
-    // Migrate transfer-based clocks to the first known assignment.
-    if (row.subscriptionStartedAt === undefined) {
-      row = { ...row };
-      const dates = [row.reservedAt, row.startedAt, ...(row.history ?? []).flatMap((item) => [item.reservedAt, item.startedAt])]
-        .map((value) => Date.parse(value)).filter(Number.isFinite);
-      if (dates.length) {
-        const firstAssignment = Math.min(...dates);
-        row.subscriptionStartedAt = new Date(firstAssignment).toISOString();
-        row.expiresAt = new Date(firstAssignment + getRotatingSubscriptionDays(row) * ROTATING_DAY_MS).toISOString();
-      } else if (!row.orderId && !(row.history ?? []).length) {
-        row.subscriptionStartedAt = null;
-        row.expiresAt = null;
-        if (["available", "expired"].includes(row.status)) row.status = "available";
-      } else {
-        const expiry = Date.parse(row.expiresAt);
-        row.subscriptionStartedAt = Number.isFinite(expiry) ? new Date(expiry - getRotatingSubscriptionDays(row) * ROTATING_DAY_MS).toISOString() : row.createdAt;
-      }
+    // createdAt is the transfer time. Backfill old first-use clocks without
+    // extending an existing expiry or changing a customer's delivery period.
+    const period = getRotatingSubscriptionDays(row) * ROTATING_DAY_MS;
+    const knownStarts = [row.createdAt, row.subscriptionStartedAt].map(Date.parse).filter(Number.isFinite);
+    const previousExpiry = Date.parse(row.expiresAt);
+    const assignments = [row.reservedAt, row.startedAt, ...(row.history ?? []).flatMap(item => [item.reservedAt, item.startedAt])]
+      .map(Date.parse).filter(Number.isFinite);
+    const start = knownStarts.length ? Math.min(...knownStarts)
+      : Number.isFinite(previousExpiry) ? previousExpiry - period
+      : assignments.length ? Math.min(...assignments) : now;
+    const subscriptionStartedAt = new Date(start).toISOString();
+    const expiresAt = new Date(Math.min(start + period, Number.isFinite(previousExpiry) ? previousExpiry : Infinity)).toISOString();
+    if (row.subscriptionStartedAt !== subscriptionStartedAt || row.expiresAt !== expiresAt) {
+      row = { ...row, subscriptionStartedAt, expiresAt };
     }
     if (["in_use", "review"].includes(row.status) && Date.parse(row.customerEndsAt) <= now) {
       const released = { ...row };
@@ -95,8 +92,6 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
     if (available.length < count) fail(`Only ${available.length * 2} rotating boosts are available for ${days} days.`);
     const selected = available.slice(0, count);
     selected.forEach((row, index) => Object.assign(row, {
-      subscriptionStartedAt: row.subscriptionStartedAt ?? new Date(now).toISOString(),
-      expiresAt: row.expiresAt ?? new Date(now + getRotatingSubscriptionDays(row) * ROTATING_DAY_MS).toISOString(),
       status: "reserved", orderId: order.uniqid, orderIndex: offset + index,
       serverName: order.serverName, serverId: order.serverId, reservedAt: new Date(now).toISOString(),
       startedAt: null, customerEndsAt: null, rotatingDurationDays: days
@@ -207,7 +202,7 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
       const now = Date.now();
       const moved = new Set(selected.map(([id]) => id));
       for (const [id, token] of selected) {
-        rows.push({ id: crypto.randomUUID(), fingerprint: id, token, subscriptionMonths: duration, subscriptionStartedAt: null, expiresAt: null, status: "available", history: [], createdAt: new Date(now).toISOString() });
+        rows.push({ id: crypto.randomUUID(), fingerprint: id, token, subscriptionMonths: duration, subscriptionStartedAt: new Date(now).toISOString(), expiresAt: new Date(now + getRotatingSubscriptionDays({ subscriptionMonths: duration }) * ROTATING_DAY_MS).toISOString(), status: "available", history: [], createdAt: new Date(now).toISOString() });
       }
       stock[source] = stock[source].filter((token) => !moved.has(fingerprint(token)));
       await client.query(

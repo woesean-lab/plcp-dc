@@ -65,7 +65,7 @@ function fixture() {
   const write = (rows) => settings.set("dcord_rotating_boost_stock", Buffer.from(JSON.stringify(rows)).toString("base64"));
   const seed = async (tokens, expiresAt) => {
     const rows = settings.has("dcord_rotating_boost_stock") ? read() : [];
-    for (const token of tokens) rows.push({ id: crypto.randomUUID(), fingerprint: crypto.createHash("sha256").update(tokenIdentity(token)).digest("hex"), token, subscriptionStartedAt: new Date(Date.parse(expiresAt) - BOOST_SUBSCRIPTION_MS).toISOString(), expiresAt, status: "available", history: [], createdAt: new Date().toISOString() });
+    for (const token of tokens) rows.push({ id: crypto.randomUUID(), fingerprint: crypto.createHash("sha256").update(tokenIdentity(token)).digest("hex"), token, subscriptionStartedAt: new Date(Date.parse(expiresAt) - BOOST_SUBSCRIPTION_MS).toISOString(), expiresAt, status: "available", history: [], createdAt: new Date(Date.now()).toISOString() });
     write(rows);
     return stock.list();
   };
@@ -143,7 +143,8 @@ test("failed cleanup rolls back removal even for an in-use account", async () =>
   assert.equal(f.read()[0].id, row.id); assert.equal(f.read()[0].status, "in_use");
 });
 
-test("moving deduplicates account identities without starting the clock and removes source tokens", async () => {
+test("moving deduplicates account identities, starts the clock and removes source tokens", async t => {
+  const now = Date.now(); t.mock.method(Date, "now", () => now);
   const { stock, seedRegular, readRegular, settings } = fixture();
   seedRegular({ oneMonth: ["one-month"], threeMonth: ["account-token", "mail:pass:account-token:2fa", "keep-token"] });
   const { accounts: rows, stock: summary } = await stock.moveFromStock(1);
@@ -152,26 +153,28 @@ test("moving deduplicates account identities without starting the clock and remo
   assert.equal("token" in rows[0], false);
   assert.equal(JSON.stringify(rows).includes("mail:pass"), false);
   assert.equal(settings.get("dcord_rotating_boost_stock").includes("account-token"), false);
-  assert.equal(rows[0].expiresAt, null);
-  assert.equal(rows[0].subscriptionStartedAt, null);
+  assert.equal(Date.parse(rows[0].expiresAt), now + BOOST_SUBSCRIPTION_MS);
+  assert.equal(Date.parse(rows[0].subscriptionStartedAt), now);
+  assert.equal(rows[0].subscriptionStartedAt, rows[0].createdAt);
   assert.deepEqual(summary, { oneMonth: 1, threeMonth: 1 });
   assert.deepEqual(readRegular(), { oneMonth: ["one-month"], threeMonth: ["keep-token"] });
 });
 
-test("stock waiting time does not count; first assignment starts 90 days and reuse preserves expiry", async (t) => {
+test("stock waiting time counts toward 90 days and assignment/reuse preserve the transfer clock", async (t) => {
   let clock = Date.now();
   t.mock.method(Date, "now", () => clock);
   const { stock, seedRegular } = fixture();
   seedRegular({ oneMonth: [], threeMonth: ["token"] });
   await stock.moveFromStock(1);
-  clock += 120 * day;
+  const transferredAt = clock;
+  clock += 10 * day;
   const [waiting] = await stock.list();
   assert.equal(waiting.status, "available");
-  assert.equal(waiting.expiresAt, null);
+  assert.equal(Date.parse(waiting.expiresAt), transferredAt + BOOST_SUBSCRIPTION_MS);
   await stock.reserve(1, { uniqid: "first" });
   const [assigned] = await stock.list();
-  assert.equal(Date.parse(assigned.subscriptionStartedAt), clock);
-  assert.equal(Date.parse(assigned.expiresAt), clock + BOOST_SUBSCRIPTION_MS);
+  assert.equal(Date.parse(assigned.subscriptionStartedAt), transferredAt);
+  assert.equal(Date.parse(assigned.expiresAt), transferredAt + BOOST_SUBSCRIPTION_MS);
   await stock.sync({ uniqid: "first", dcordResults: [{ boosted: true, status: "success" }] });
   clock += BOOST_PERIOD_MS;
   await stock.reserve(1, { uniqid: "second" });
@@ -180,12 +183,13 @@ test("stock waiting time does not count; first assignment starts 90 days and reu
   assert.equal(reused.subscriptionStartedAt, assigned.subscriptionStartedAt);
 });
 
-test("1 month transfers deduplicate the chosen source, preserve credentials and leave 3 month stock untouched", async () => {
+test("1 month transfers start 30 days, preserve credentials and leave 3 month stock untouched", async t => {
+  const now = Date.now(); t.mock.method(Date, "now", () => now);
   const f = fixture();
   f.seedRegular({ oneMonth: ["mail:pass:one:2fa", "one", "two"], threeMonth: ["three"] });
   const result = await f.stock.moveFromStock(2, 1);
   assert.deepEqual(result.stock, { oneMonth: 0, threeMonth: 1 });
-  assert.ok(result.accounts.every(row => row.subscriptionMonths === 1 && row.expiresAt === null && row.subscriptionStartedAt === null));
+  assert.ok(result.accounts.every(row => row.subscriptionMonths === 1 && Date.parse(row.expiresAt) === now + 30 * day && Date.parse(row.subscriptionStartedAt) === now));
   assert.deepEqual(f.readRegular(), { oneMonth: [], threeMonth: ["three"] });
   assert.ok(f.read().some(row => row.token === "mail:pass:one:2fa"));
   assert.ok((await f.reopen().list()).every(row => row.subscriptionMonths === 1));
@@ -197,22 +201,23 @@ test("both transfer sources exclude identities present in the other pool or alre
     const source = duration === 1 ? "oneMonth" : "threeMonth", other = duration === 1 ? "threeMonth" : "oneMonth";
     f.seedRegular({ [source]: ["existing", "shared", "fresh"], [other]: ["shared"] });
     const result = await f.stock.moveFromStock(1, duration);
-    assert.equal(result.accounts.find(row => row.subscriptionMonths === duration)?.expiresAt, null);
+    const moved = result.accounts.find(row => row.subscriptionMonths === duration);
+    assert.equal(Date.parse(moved.expiresAt) - Date.parse(moved.createdAt), (duration === 1 ? 30 : 90) * day);
     assert.deepEqual(f.readRegular()[source], ["existing", "shared"]);
     assert.deepEqual(f.readRegular()[other], ["shared"]);
     await assert.rejects(f.stock.moveFromStock(1, duration), /Only 0/);
   }
 });
 
-test("1 month clocks start on first assignment, survive retry/reuse and retire with insufficient time", async t => {
+test("1 month clocks include stock waiting time, survive retry/reuse and retire with insufficient time", async t => {
   let clock = Date.now(); t.mock.method(Date, "now", () => clock);
   const f = fixture(); f.seedRegular({ oneMonth: ["one"], threeMonth: [] });
   await f.stock.moveFromStock(1, 1);
-  clock += 120 * day;
-  assert.equal((await f.stock.list())[0].expiresAt, null);
+  const expiresAt = new Date(clock + 30 * day).toISOString();
+  clock += 2 * day;
+  assert.equal((await f.stock.list())[0].expiresAt, expiresAt);
   await f.stock.reserve(1, { uniqid: "first", rotatingDurationDays: 7 });
   const [first] = await f.stock.list();
-  const expiresAt = new Date(clock + 30 * day).toISOString();
   assert.equal(first.expiresAt, expiresAt);
   await f.stock.sync({ uniqid: "first", dcordResults: [{ status: "failed", boostCount: 0 }] });
   await f.stock.retryFailed({ uniqid: "first" }, "one", 0);
@@ -230,7 +235,8 @@ test("1 month clocks start on first assignment, survive retry/reuse and retire w
   await assert.rejects(f.stock.reserve(1, { uniqid: "third", rotatingDurationDays: 7 }), /Only 0/);
 });
 
-test("mixed pool capacity and reservations respect a 1 month account's 27 day maximum", async () => {
+test("mixed pool capacity and reservations respect a 1 month account's 27 day maximum", async t => {
+  const now = Date.now(); t.mock.method(Date, "now", () => now);
   const f = fixture(); f.seedRegular({ oneMonth: ["one"], threeMonth: ["three"] });
   await f.stock.moveFromStock(1, 3); await f.stock.moveFromStock(1, 1);
   const rows = await f.stock.list();
@@ -287,17 +293,53 @@ test("the transfer API accepts 1/3 month sources, defaults old clients to 3 and 
   }
 });
 
-test("legacy unused clocks are cleared while assigned clocks start from the known assignment", () => {
+test("migration backdates unused and assigned subscriptions to transfer without extending expiry or changing delivery", () => {
   const now = Date.now();
-  const assignedAt = now - day;
+  const createdAt = new Date(now - 10 * day).toISOString();
+  const customerEndsAt = new Date(now + 20 * day).toISOString();
   const rows = refreshRotatingRows([
-    { status: "expired", expiresAt: new Date(now - day).toISOString(), history: [] },
-    { status: "reserved", orderId: "o", reservedAt: new Date(assignedAt).toISOString(), expiresAt: later(60), history: [] }
+    { status: "available", createdAt, subscriptionMonths: 1, subscriptionStartedAt: null, expiresAt: null, history: [] },
+    { status: "available", createdAt: new Date(now - 100 * day).toISOString(), subscriptionStartedAt: null, expiresAt: null, history: [] },
+    { status: "in_use", createdAt, orderId: "o", reservedAt: new Date(now - day).toISOString(), subscriptionStartedAt: new Date(now - day).toISOString(), expiresAt: new Date(now + 89 * day).toISOString(), customerEndsAt, history: [] },
+    { status: "available", createdAt, expiresAt: new Date(now - day).toISOString(), history: [] }
   ], now);
   assert.equal(rows[0].status, "available");
-  assert.equal(rows[0].expiresAt, null);
-  assert.equal(Date.parse(rows[1].expiresAt), assignedAt + BOOST_SUBSCRIPTION_MS);
-  assert.equal(Date.parse(rows[1].subscriptionStartedAt), assignedAt);
+  assert.equal(Date.parse(rows[0].expiresAt), now + 20 * day);
+  assert.equal(rows[0].subscriptionStartedAt, createdAt);
+  assert.equal(rows[1].status, "expired");
+  assert.equal(Date.parse(rows[1].expiresAt), now - 10 * day);
+  assert.equal(Date.parse(rows[2].expiresAt), now + 80 * day);
+  assert.equal(rows[2].customerEndsAt, customerEndsAt);
+  assert.equal(rows[2].status, "in_use");
+  assert.equal(Date.parse(rows[3].expiresAt), now - day);
+  assert.equal(rows[3].status, "expired");
+  assert.deepEqual(refreshRotatingRows(rows, now + day), rows);
+});
+
+test("unassigned stock expires while waiting and cannot be reserved after restart", async t => {
+  let clock = Date.now(); t.mock.method(Date, "now", () => clock);
+  const f = fixture(); f.seedRegular({ oneMonth: ["one"], threeMonth: ["three"] });
+  await f.stock.moveFromStock(1, 1); await f.stock.moveFromStock(1, 3);
+  const original = await f.stock.list();
+  clock += 120 * day;
+  const stock = f.reopen(), expired = await stock.list();
+  assert.ok(expired.every(row => row.status === "expired"));
+  assert.deepEqual(expired.map(row => row.expiresAt), original.map(row => row.expiresAt));
+  await assert.rejects(stock.reserve(1, { uniqid: "too-late", rotatingDurationDays: 7 }), /Only 0/);
+});
+
+test("legacy unstarted clocks use the saved transfer date and persist across refresh and restart", async t => {
+  let clock = Date.now(); t.mock.method(Date, "now", () => clock);
+  const f = fixture();
+  const createdAt = new Date(clock - 8 * day).toISOString();
+  f.write([{ id: "legacy", token: "one", status: "available", subscriptionMonths: 1, subscriptionStartedAt: null, expiresAt: null, createdAt, history: [] }]);
+  const [first] = await f.stock.list();
+  assert.equal(first.subscriptionStartedAt, createdAt);
+  assert.equal(Date.parse(first.expiresAt), clock + 22 * day);
+  clock += 5 * day;
+  const [reopened] = await f.reopen().list();
+  assert.equal(reopened.subscriptionStartedAt, first.subscriptionStartedAt);
+  assert.equal(reopened.expiresAt, first.expiresAt);
 });
 
 test("invalid counts and insufficient source stock leave both inventories unchanged", async () => {
@@ -852,6 +894,7 @@ test("availability enforces exact buffer boundaries and rejects invalid expiry d
     assert.equal(isRotatingAccountAvailable({ ...row, status: "reserved" }, days, now), false);
   }
   assert.equal(isRotatingAccountAvailable({ status: "available", expiresAt: "invalid" }, 7, now), false);
+  assert.equal(isRotatingAccountAvailable({ status: "available", expiresAt: null, subscriptionMonths: 3 }, 7, now), false);
 });
 
 test("invalid custom periods fail atomically and missing legacy periods still reserve 30 days", async () => {

@@ -47,6 +47,13 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
       } else if (head === orderId && !lease?.live && order.waitingCode === COMMUNITY_SERVER_QUEUE_CODE && String(order.status).toUpperCase() === "WAITING") {
         next = { ...order, status: "RECOVERING", waitingCode: "server_queue_ready", details: "The previous member order has finished. Preparing delivery." };
       }
+      // Publish only the actual queue head on this server. A terminal or moved
+      // lease holder can still block cleanup, but must not become a monitor link.
+      const linkableHead = head && head !== orderId && (head !== lease?.order_id
+        || (lease.holder?.provider === "community" && lease.holder.serverId === serverId
+          && pending.includes(String(lease.holder.status).toUpperCase())));
+      const queuedBehindOrderId = next.status === "WAITING" && next.waitingCode === COMMUNITY_SERVER_QUEUE_CODE && linkableHead ? head : null;
+      if ((next.queuedBehindOrderId ?? null) !== queuedBehindOrderId) next = { ...next, queuedBehindOrderId };
       if (next !== order) {
         await client.query("UPDATE tracked_orders SET payload = $2::jsonb, updated_at = NOW() WHERE uniqid = $1", [orderId, JSON.stringify(next)]);
       }

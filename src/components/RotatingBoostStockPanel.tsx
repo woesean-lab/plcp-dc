@@ -136,7 +136,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableOneMon
   }
   return <section className="rotating-stock-panel" aria-label="Rotating inventory">
     <div className="boost-rotating-controls">
-      <details className="boost-rotation-help"><summary><ShieldCheck className="h-3.5 w-3.5" />Pool rules</summary><p>2 boosts per account for the selected duration, plus a 3-day buffer. The 30-day or 90-day subscription starts on first use. New 1 month accounts support up to 27-day deliveries; 3 month accounts support up to 87 days.</p></details>
+      <details className="boost-rotation-help"><summary><ShieldCheck className="h-3.5 w-3.5" />Pool rules</summary><p>2 boosts per account for the selected duration, plus a 3-day buffer. The 30-day or 90-day subscription starts when accounts are transferred to Rotating stock. New 1 month accounts support up to 27-day deliveries; 3 month accounts support up to 87 days.</p></details>
       <div className="boost-pool-actions">
         <span>{availableOneMonth + availableThreeMonth} accounts available to transfer</span>
         <Button size="xs" variant="secondary" disabled={!(availableOneMonth + availableThreeMonth) || loading || busy} onClick={() => { setSourceDuration(availableThreeMonth ? 3 : 1); setAdding(true); setCount(1); setActionError(""); }}><ArrowRightLeft className="h-3.5 w-3.5" />Transfer stock</Button>
@@ -175,7 +175,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableOneMon
           <div className="boost-time-left" title={row.customerEndsAt ? "Delivery ends " + formatDate(row.customerEndsAt) : "Delivery has not started"}>
             <strong>{row.customerEndsAt ? Math.max(0, Math.ceil((Date.parse(row.customerEndsAt) - Date.now()) / 86400_000)) + " days left" : "Delivery not started"}</strong>
             {row.customerEndsAt ? <small>{"Delivery ends " + new Date(row.customerEndsAt).toLocaleDateString()}</small> : null}
-            <small title={row.expiresAt ? "Token subscription ends " + formatDate(row.expiresAt) : "Token subscription starts on first assignment"}>{row.expiresAt ? "Token: " + Math.max(0, Math.floor((Date.parse(row.expiresAt) - Date.now()) / 86400_000)) + " days left" : "Token: not started"}</small>
+            <small title={row.expiresAt ? "Token subscription ends " + formatDate(row.expiresAt) : "Token subscription date is unavailable"}>{row.expiresAt ? "Token: " + Math.max(0, Math.ceil((Date.parse(row.expiresAt) - Date.now()) / 86400_000)) + " days left" : "Token: date unavailable"}</small>
           </div>
           <div className="boost-row-actions community-member-row-actions">
             <Button size="icon-sm" className="stock-row-action" variant="ghost" disabled={!row.token} aria-label={"Copy account " + row.redactedToken} title="Copy token" onClick={() => void copy([row])}><Copy className="h-3.5 w-3.5" /></Button>
@@ -194,7 +194,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableOneMon
             {row.tokenCheck?.lockType ? <div><small>Verification required</small><strong>{row.tokenCheck.lockType}</strong></div> : null}
             <div><small>Current assignment</small><strong>{row.serverName || row.serverId || "Unassigned"}</strong>{row.orderId ? <Link target="_blank" rel="noopener noreferrer" className="boost-order-link" to={boostStockOrderLink(row.orderId)}>Open order <ArrowUpRight className="h-3.5 w-3.5" /></Link> : <span>No order assigned</span>}</div>
             <div><small>Customer period ends</small><strong>{formatDate(row.customerEndsAt)}</strong><span>{row.startedAt ? "Started " + formatDate(row.startedAt) : "Delivery has not started"}</span></div>
-            <div><small>Subscription ends</small><strong>{row.expiresAt ? formatDate(row.expiresAt) : `${getRotatingSubscriptionDays(row)} days from first assignment`}</strong><span>2 boosts per delivery</span></div>
+            <div><small>Subscription ends</small><strong>{row.expiresAt ? formatDate(row.expiresAt) : "Date unavailable"}</strong><span>2 boosts per delivery</span></div>
 
           </div>
           <div className="boost-assignment-history"><strong>{row.history.length} previous assignments</strong>{row.history.length ? row.history.map((entry, index) => <div key={index}><strong>{entry.serverName || "Previous assignment"}</strong>{entry.orderId ? <Link target="_blank" rel="noopener noreferrer" className="boost-order-link" to={boostStockOrderLink(entry.orderId)}>{entry.orderId}<ArrowUpRight className="h-3.5 w-3.5" /></Link> : null}<span>{formatDate(entry.startedAt)} → {formatDate(entry.customerEndsAt)}</span><small>Released {formatDate(entry.releasedAt)}</small></div>) : <p>No previous assignments yet.</p>}</div>
@@ -209,7 +209,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableOneMon
         <span className="confirm-modal-icon is-success" aria-hidden="true"><ArrowRightLeft className="h-5 w-5" /></span>
         <p className="app-kicker text-[var(--app-accent)]">Stock</p>
         <h2 id="rotating-dialog-title">Move from {sourceDuration} month stock</h2>
-        <p id="rotating-dialog-description">Moves accounts to reusable stock with custom delivery periods. The {subscriptionDays}-day subscription starts on first use. Supports up to {subscriptionDays - ROTATING_BUFFER_DAYS}-day deliveries with the 3-day buffer.</p>
+        <p id="rotating-dialog-description">Moves accounts to reusable stock with custom delivery periods. The {subscriptionDays}-day subscription starts when accounts are transferred to Rotating stock. Supports up to {subscriptionDays - ROTATING_BUFFER_DAYS}-day deliveries with the 3-day buffer.</p>
         <form className="mt-5 grid gap-5" onSubmit={(event) => { event.preventDefault(); void move(); }}>
           <div className="grid gap-2">
             <span className="field-label">Source stock</span>

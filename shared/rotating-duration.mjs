@@ -20,6 +20,5 @@ export function getRotatingSubscriptionDays(row) {
 
 export function isRotatingAccountAvailable(row, days = ROTATING_DEFAULT_DAYS, now = Date.now()) {
   return row.status === "available" && isValidRotatingDurationDays(days)
-    && (row.expiresAt ? Date.parse(row.expiresAt) >= now + (days + ROTATING_BUFFER_DAYS) * ROTATING_DAY_MS
-      : getRotatingSubscriptionDays(row) >= days + ROTATING_BUFFER_DAYS);
+    && Date.parse(row.expiresAt) >= now + (days + ROTATING_BUFFER_DAYS) * ROTATING_DAY_MS;
 }

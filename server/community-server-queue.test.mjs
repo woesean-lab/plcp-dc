@@ -54,7 +54,7 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       assert.equal(results.filter(result => result.claimed).length, 1);
       const waiting = await read("second");
       assert.equal(isCommunityServerQueued(waiting), true); assert.equal(waiting.added, 14); assert.equal(waiting.amount, 250);
-      assert.equal(waiting.details, COMMUNITY_SERVER_QUEUE_MESSAGE); assert.ok(!JSON.stringify(waiting).includes("first"));
+      assert.equal(waiting.details, COMMUNITY_SERVER_QUEUE_MESSAGE); assert.equal(waiting.queuedBehindOrderId, "first");
       assert.equal((await queue.acquire("first", "duplicate")).claimed, false);
     });
     await reset();
@@ -82,14 +82,17 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       await seed("paused", { status: "PAUSED" }); await seed("second", {}, 1); await seed("third", {}, 2);
       assert.equal((await queue.acquire("second", "b")).claimed, false);
       assert.equal((await queue.acquire("third", "c")).claimed, false);
+      assert.equal((await read("third")).queuedBehindOrderId, "paused");
       assert.equal((await queue.waiting()).length, 1);
       await status("paused", "COMPLETED");
       const ready = await queue.prepare(await read("second"));
       assert.equal(ready.status, "RECOVERING"); assert.equal(ready.waitingCode, "server_queue_ready");
+      assert.equal(ready.queuedBehindOrderId, null);
       assert.equal((await queue.waiting())[0].uniqid, "second");
       await status("second", "PROCESS");
       assert.equal((await queue.acquire("second", "b")).claimed, true);
-      assert.equal(isCommunityServerQueued(await queue.prepare(await read("third"))), true);
+      const third = await queue.prepare(await read("third"));
+      assert.equal(isCommunityServerQueued(third), true); assert.equal(third.queuedBehindOrderId, "second");
     });
     await reset();
     await t.test("live cancelled workers hold their slot until cleanup; terminal orders never block afterward", async () => {
@@ -97,10 +100,20 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
         await reset(); await seed("first"); await seed("second", {}, 1);
         await queue.acquire("first", "a"); await status("first", terminal);
         assert.equal((await queue.acquire("second", "b")).claimed, false);
+        assert.equal((await read("second")).queuedBehindOrderId ?? null, null);
         await queue.release(guild, "first", "a");
         assert.equal((await queue.prepare(await read("second"))).status, "RECOVERING");
         await status("second", "PROCESS"); assert.equal((await queue.acquire("second", "b")).claimed, true);
       }
+    });
+    await reset();
+    await t.test("a live lease moved to another server can block cleanup without exposing its monitor", async () => {
+      await seed("moved"); await seed("waiting", {}, 1);
+      await queue.acquire("moved", "owner");
+      assert.equal((await queue.prepare(await read("waiting"))).queuedBehindOrderId, "moved");
+      await query("UPDATE tracked_orders SET payload=jsonb_set(payload,'{serverId}',to_jsonb($2::text)) WHERE uniqid=$1", ["moved", otherGuild]);
+      const waiting = await queue.prepare(await read("waiting"));
+      assert.equal(isCommunityServerQueued(waiting), true); assert.equal(waiting.queuedBehindOrderId, null);
     });
     await reset();
     await t.test("expired leases resume their unfinished order; stale owners cannot release a new worker", async () => {
@@ -145,6 +158,7 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       await seed("first"); await queue.acquire("first", "a");
       assert.equal((await queue.acquire("first", "replacement", true)).claimed, false);
       assert.equal(isCommunityServerQueued(await read("first")), true);
+      assert.equal((await read("first")).queuedBehindOrderId ?? null, null);
       assert.equal(isCommunityServerQueued(await queue.prepare(await read("first"))), true);
       await queue.release(guild, "first", "a");
       assert.equal((await queue.prepare(await read("first"))).status, "RECOVERING");
@@ -173,6 +187,21 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       assert.equal((await queue.prepare(saved)).status, "RECOVERING");
     });
   } finally { await db.close(); }
+});
+
+test("public snapshots expose the queue head only while queued and explicitly clear stale monitor links", () => {
+  const scope = { canPublicLeaveAll: () => false, getCustomerReactionSummary: () => ({}), hideCommunityLeaveInformation: order => order };
+  vm.runInNewContext(code("sanitizePublicCommunityOrder") + ";this.sanitize=sanitizePublicCommunityOrder;", scope);
+  const queued = { uniqid: "waiting", provider: "community", status: "WAITING", waitingCode: "server_order_queue", queuedBehindOrderId: "active" };
+  const shown = scope.sanitize(queued);
+  assert.equal(shown.queuedBehindOrderId, "active");
+  for (const patch of [{ status: "PROCESS" }, { status: "COMPLETED" }, { waitingCode: "discord_missing" }, { provider: "dcord" },
+    { queuedBehindOrderId: "waiting" }, { queuedBehindOrderId: null }, { queuedBehindOrderId: "" }, { queuedBehindOrderId: "x".repeat(161) }]) {
+    const next = scope.sanitize({ ...queued, ...patch });
+    assert.equal(next.queuedBehindOrderId, null);
+    assert.equal({ ...shown, ...next }.queuedBehindOrderId, null, "merged live snapshots must clear the old link");
+  }
+  assert.equal(queued.queuedBehindOrderId, "active", "serialization must not mutate stored state");
 });
 
 test("the real recovery scanner advances persisted server queues without any status request", async () => {

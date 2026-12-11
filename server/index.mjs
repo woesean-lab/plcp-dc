@@ -13093,8 +13093,11 @@ function sanitizePublicCommunityOrder(order) {
   const customerReactions = getCustomerReactionSummary(order);
   order = hideCommunityLeaveInformation(order);
   // Customer history has counts only; raw assignments belong to the admin view.
-  const { reactionRequests: _reactionRequests, inviteRestriction: _inviteRestriction, ...publicOrder } = order;
-  order = { ...publicOrder, customerReactions };
+  const { reactionRequests: _reactionRequests, inviteRestriction: _inviteRestriction, queuedBehindOrderId, ...publicOrder } = order;
+  const showQueueMonitor = order.provider === "community" && String(order.status).toUpperCase() === "WAITING"
+    && order.waitingCode === "server_order_queue" && typeof queuedBehindOrderId === "string"
+    && queuedBehindOrderId.length > 0 && queuedBehindOrderId.length <= 160 && queuedBehindOrderId !== order.uniqid;
+  order = { ...publicOrder, customerReactions, queuedBehindOrderId: showQueueMonitor ? queuedBehindOrderId : null };
   if (!Array.isArray(order.communityResults)) return { ...order, canPublicLeaveAll: canLeaveAll };
   const generatedBotInvite = getCommunityOrderJoinMethod(order) !== "directly" && !order.botInvite && isDiscordGuildId(String(order.botApplicationId ?? "")) && isDiscordGuildId(String(order.serverId ?? ""))
     ? createCommunityBotInvite({ clientId: String(order.botApplicationId) }, String(order.serverId), getCommunityOrderJoinMethod(order))
