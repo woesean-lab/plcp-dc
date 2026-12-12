@@ -57,7 +57,7 @@ function reply(status, payload, headers) {
   return Response.json(payload, { status, headers });
 }
 
-function fixture(storage = fakeStorage(), { botToken = "", responses = [] } = {}) {
+function fixture(storage = fakeStorage(), { botToken = "", verifierToken, responses = [] } = {}) {
   const { state, pool } = storage;
   const calls = [];
   let preview, errorHandler;
@@ -68,6 +68,7 @@ function fixture(storage = fakeStorage(), { botToken = "", responses = [] } = {}
     createDiscordInviteRateLimitError: (until, now = state.now) => createDiscordInviteRateLimitError(until, now),
     discordInviteCooldownUntil: (response, payload, now = state.now) => discordInviteCooldownUntil(response, payload, now),
     getCommunityOAuthConfig: async () => ({ botToken }),
+    inviteVerificationBotSettings: { resolve: async (base = { botToken }) => verifierToken ? { ...base, botToken: verifierToken } : base },
     fetch: async (url, init) => {
       calls.push({ url, authorization: new Headers(init.headers).get("authorization") });
       assert.ok(responses.length, `Unexpected Discord request: ${url}`);
@@ -162,6 +163,40 @@ test("a bot cooldown stays with its authorization and does not fall back to the 
 
   assert.equal((await f.resolve("anonymous")).guildId, guild.id);
   assert.deepEqual(f.calls.map(call => call.authorization), ["Bot example", null]);
+});
+
+test("preview, conversion and guild checks use the selected bot and keep its invite cooldown", async () => {
+  const verifierToken = "selected-bot";
+  const f = fixture(fakeStorage(), { botToken: "default-bot", verifierToken, responses: [
+    reply(200, { guild }),
+    reply(200, { guild }),
+    reply(200, { guild }),
+    reply(200, { ...guild, features: [] }),
+    reply(200, guild),
+    reply(429, {}, { "Retry-After": "45" })
+  ] });
+
+  assert.equal((await f.preview("selected-preview")).statusCode, 200);
+  assert.equal((await f.preview("selected-fresh", true)).statusCode, 200);
+  const converted = await f.preview("selected-conversion", true, "create_invite", true);
+  assert.equal(converted.statusCode, 200);
+  assert.deepEqual({ ...converted.body.guildChecks }, { ageRestricted: false, joinApplicationEnabled: false });
+  assert.equal((await f.preview(guild.id, true)).statusCode, 200);
+  for (const code of ["selected-limited", "selected-still-limited"]) {
+    const limited = await f.preview(code, true);
+    assert.equal(limited.statusCode, 429);
+    assert.equal(limited.headers["Retry-After"], "45");
+  }
+
+  assert.deepEqual(f.calls.map(call => call.url), [
+    `${apiBase}/invites/selected-preview?with_counts=true`,
+    `${apiBase}/invites/selected-fresh?with_counts=true`,
+    `${apiBase}/invites/selected-conversion?with_counts=true`,
+    `${apiBase}/guilds/${guild.id}`,
+    `${apiBase}/guilds/${guild.id}`,
+    `${apiBase}/invites/selected-limited?with_counts=true`
+  ]);
+  assert.ok(f.calls.every(call => call.authorization === `Bot ${verifierToken}`));
 });
 
 test("a fresh preview and age check can reuse the same just-read Discord invite", async () => {

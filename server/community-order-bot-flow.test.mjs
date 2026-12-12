@@ -13,7 +13,7 @@ const stockId = "234567890123456789";
 const clientId = "345678901234567890";
 const userId = "456789012345678901";
 
-function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseForNewOrders = false, targetError = null } = {}) {
+function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseForNewOrders = false, targetError = null, verifierToken } = {}) {
   const calls = [];
   const member = { discord_user_id: userId, username: "Member", category_id: "offline", encrypted_account_token: "encrypted-account" };
   const query = async (sql, args = []) => {
@@ -24,12 +24,13 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
   };
   const client = { query, release() { calls.push({ sql: "RELEASE" }); } };
   const scope = {
-    async requireDiscordOrderAgeAcknowledgement(_req, _res, _config, verifiedServer) {
-      calls.push({ sql: "CHECK_AGE", verifiedServer });
+    async requireDiscordOrderAgeAcknowledgement(_req, _res, config, verifiedServer) {
+      calls.push({ sql: "CHECK_AGE", botToken: config.botToken, verifiedServer });
       return true;
     },
     console, Date, pool: { query, connect: async () => client },
     getCommunityOAuthConfig: async () => ({ configured: true, guildId: stockId, clientId: "shared", botToken: "stock-bot" }),
+    inviteVerificationBotSettings: { resolve: async base => verifierToken ? { ...base, clientId: "verifier", botToken: verifierToken } : base },
     async resolveCreateInviteOrderTarget(invite, botToken) {
       calls.push({ sql: "VERIFY_TARGET", invite, botToken });
       if (targetError) throw targetError;
@@ -110,6 +111,21 @@ test("Create Invite accepts a server ID without looking up an invite", async () 
   assert.equal(f.calls.some(call => call.sql === "VERIFY_TARGET"), false);
   assert.equal(f.calls.find(call => call.sql === "RESOLVE").invite, guildId);
   assert.equal(f.calls.find(call => call.sql === "PROCESS").order.serverId, guildId);
+});
+
+test("the selected invite verifier checks a new Members order while stock and delivery keep their own bots", async () => {
+  const f = fixture({ verifierToken: "verification-bot" });
+  delete f.req.body.newBot;
+  await f.run();
+
+  assert.equal(f.res.statusCode, 200);
+  assert.equal(f.calls.find(call => call.sql === "VERIFY_TARGET").botToken, "verification-bot");
+  assert.equal(f.calls.find(call => call.sql === "CHECK_AGE").botToken, "verification-bot");
+  assert.equal(f.calls.find(call => call.sql === "RESOLVE").options.inviteBotToken, "verification-bot");
+  assert.equal(f.calls.find(call => call.sql === "ACQUIRE_POOL").options.base.botToken, "stock-bot");
+  assert.equal(f.calls.find(call => call.sql === "PROCESS").config.poolBotId, clientId);
+  assert.equal(f.calls.find(call => call.sql === "PROCESS").order.botApplicationId, clientId);
+  assert.ok(!JSON.stringify(f.res.body).includes("verification-bot"));
 });
 
 test("a rate-limited Create Invite target stops creation before checking stock or assigning a bot", async () => {

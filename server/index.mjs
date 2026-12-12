@@ -2,6 +2,7 @@ import { registerEldoradoIntegration, ensureEldoradoIntegrationStorage } from ".
 import crypto from "node:crypto";
 import { createOrderBotService, ORDER_BOT_STORAGE_SQL } from "./community-order-bot.mjs";
 import { createBotOrderSettings, registerBotOrderSettings } from "./community-bot-order-settings.mjs";
+import { createInviteVerificationBotSettings, registerInviteVerificationBotSettings } from "./discord-invite-bot-settings.mjs";
 import { createCommunityBotPool, registerCommunityBotPool, loadBotDeliveryMetrics, BOT_POOL_STORAGE_SQL } from "./community-bot-pool.mjs";
 import { createManagedBotResolver, withoutManagedBotProfiles } from "./community-bot-management.mjs";
 import { createBotsOnliner, registerBotsOnliner } from "./bots-onliner.mjs";
@@ -640,6 +641,10 @@ const communityBotPool = createCommunityBotPool({ pool, encrypt: encryptCredenti
   verify: orderBotService.prepare, getSharedConfig: getCommunityOAuthConfig, getBotIdentity: loadCommunityBotSafe,
   getBotGuildCount: loadCommunityBotGuildCountSafe });
 const botOrderSettings = createBotOrderSettings({ load: loadEncryptedSetting, save: saveEncryptedSetting, getConfig: getCommunityOAuthConfig, bots: communityBotPool });
+const inviteVerificationBotSettings = createInviteVerificationBotSettings({
+  pool, load: loadEncryptedSetting, save: saveEncryptedSetting,
+  getDefaultConfig: getCommunityOAuthConfig, loadPoolBot: communityBotPool.load
+});
 const botAuthorizations = createBotAuthorizations({ pool, getConfig: getCommunityOAuthConfig,
   loadBot: communityBotPool.load, token: orderBotService.token, encrypt: encryptCredential, decrypt: decryptCredential,
   request: requestDiscord, refresh: exchangeCommunityOAuthRefreshToken, parseExpiry: parseCommunityAccessTokenExpiry,
@@ -4810,8 +4815,8 @@ async function requireDiscordOrderAgeAcknowledgement(req, res, config = null, ve
   return true;
 }
 
-async function checkDcordBoostMembershipScreening(invite, serverInfo) {
-  const config = await getCommunityOAuthConfig();
+async function checkDcordBoostMembershipScreening(invite, serverInfo, config = null) {
+  config ??= await getCommunityOAuthConfig();
   const guildId = String(serverInfo?.guildId ?? "");
   const inviteCode = extractDiscordInviteCode(invite);
   if (!isDiscordGuildId(guildId) || !inviteCode) {
@@ -10643,6 +10648,7 @@ app.delete("/api/onliner", requireSession, async (_req, res, next) => {
 
 registerCommunityBotPool(app, requireSession, communityBotPool);
 registerBotOrderSettings(app, requireSession, botOrderSettings);
+registerInviteVerificationBotSettings(app, requireSession, inviteVerificationBotSettings);
 const readDeliveryTransferSettings = registerDeliveryTransferSettings(app, {
   requireSession, load: loadEncryptedSetting, save: saveEncryptedSetting
 });
@@ -12167,7 +12173,7 @@ function createCommunityBotGuildAccessError(status, context = {}) {
   return error;
 }
 
-async function resolveConfiguredCommunityInvite(inviteValue, { allowWaitingForBot = false, joinMethod = "create_invite", resolvedServerInfo = null, configOverride = null } = {}) {
+async function resolveConfiguredCommunityInvite(inviteValue, { allowWaitingForBot = false, joinMethod = "create_invite", resolvedServerInfo = null, configOverride = null, inviteBotToken } = {}) {
   const normalizedJoinMethod = normalizeCommunityJoinMethod(joinMethod);
   let config = configOverride ?? await getCommunityOAuthConfig();
   if (!config.configured) {
@@ -12185,6 +12191,7 @@ async function resolveConfiguredCommunityInvite(inviteValue, { allowWaitingForBo
   }
   let targetGuildAccess = null;
   let serverInfo;
+  const lookupBotToken = inviteBotToken ?? config.botToken;
   if (targetIsGuildId) {
     targetGuildAccess = await checkCommunityBotGuildAccess(config, rawTarget);
     const payload = targetGuildAccess?.payload ?? {};
@@ -12199,11 +12206,11 @@ async function resolveConfiguredCommunityInvite(inviteValue, { allowWaitingForBo
   } else {
     serverInfo = isDiscordGuildId(String(resolvedServerInfo?.guildId ?? ""))
       ? resolvedServerInfo
-      : await resolveDiscordInviteWithBot(invite, config.botToken)
+      : await resolveDiscordInviteWithBot(invite, lookupBotToken)
         ?? await resolveDiscordInvite(invite, { allowWebFallback: normalizedJoinMethod === "create_invite" });
   }
   if (normalizedJoinMethod !== "create_invite" || !resolvedServerInfo) {
-    serverInfo = await enrichDiscordResolutionWithBotInvite(invite, serverInfo, config.botToken);
+    serverInfo = await enrichDiscordResolutionWithBotInvite(invite, serverInfo, lookupBotToken);
   }
   if (normalizedJoinMethod === "directly") {
     const directConfig = normalizeCommunityOAuthConfig({ ...config, guildId: serverInfo.guildId });
@@ -12444,12 +12451,13 @@ async function createCommunityOrder(req, res, next) {
     if (req.body?.useBotPool && joinMethod === "directly") return res.status(400).json({ message: "Bot pool is available for bot-based join methods." });
     const automaticBot = !req.body?.newBot && joinMethod !== "directly";
     const stockConfig = await getCommunityOAuthConfig();
+    const verificationConfig = await inviteVerificationBotSettings.resolve(stockConfig);
     const target = String(req.body?.id ?? "").trim();
     const verifiedServer = joinMethod === "create_invite" && !isDiscordGuildId(target)
-      ? await resolveCreateInviteOrderTarget(target, stockConfig.botToken) : null;
-  if (!await requireDiscordOrderAgeAcknowledgement(req, res, stockConfig, verifiedServer)) return;
-  let submittedServer = joinMethod === "create_invite" ? verifiedServer : normalizeSubmittedDiscordResolution(req.body);
-    if (automaticBot && !submittedServer && !isDiscordGuildId(target)) submittedServer = await resolveDiscordInviteWithBot(target, stockConfig.botToken) ?? await resolveDiscordInvite(target, { allowWebFallback: true });
+      ? await resolveCreateInviteOrderTarget(target, verificationConfig.botToken) : null;
+    if (!await requireDiscordOrderAgeAcknowledgement(req, res, verificationConfig, verifiedServer)) return;
+    let submittedServer = joinMethod === "create_invite" ? verifiedServer : normalizeSubmittedDiscordResolution(req.body);
+    if (automaticBot && !submittedServer && !isDiscordGuildId(target)) submittedServer = await resolveDiscordInviteWithBot(target, verificationConfig.botToken) ?? await resolveDiscordInvite(target, { allowWebFallback: true });
     const { defaultUseForNewOrders } = automaticBot ? await botOrderSettings.read(stockConfig) : { defaultUseForNewOrders: false };
     const assignment = automaticBot ? await communityBotPool.acquire({ orderId: uniqid, amount, includeDefault: defaultUseForNewOrders,
       stockAllocations: Array.isArray(req.body?.categoryAllocations) && req.body.categoryAllocations.length
@@ -12470,6 +12478,7 @@ async function createCommunityOrder(req, res, next) {
       allowWaitingForBot: true,
       joinMethod,
       configOverride: assignment,
+      inviteBotToken: verificationConfig === stockConfig ? undefined : verificationConfig.botToken,
       resolvedServerInfo: submittedServer
     });
     const { config, serverInfo, invitesPaused } = resolvedInvite;
@@ -15680,11 +15689,11 @@ app.post("/api/discord/resolve", requireSession, async (req, res, next) => {
       return res.status(400).json({ message: "Server ID or Discord invite link is required." });
     }
 
+    const config = await inviteVerificationBotSettings.resolve();
     if (isDiscordGuildId(value)) {
-      return res.json({ guildId: value, ...await checkDiscordOrderAgeRestriction(value) });
+      return res.json({ guildId: value, ...await checkDiscordOrderAgeRestriction(value, config) });
     }
 
-    const config = await getCommunityOAuthConfig();
     if (req.body?.fresh !== true) {
       return res.json(await resolveDiscordInvite(value, { allowWebFallback: true, botToken: config.botToken }));
     }
@@ -15808,15 +15817,15 @@ async function createBoostOrder(req, res, next) {
       return res.status(400).json({ message: "A valid Discord invite, even boost amount, and duration are required." });
     }
 
-    const communityConfig = await getCommunityOAuthConfig();
-    if (!await requireDiscordOrderAgeAcknowledgement(req, res, communityConfig)) return;
+    const verificationConfig = await inviteVerificationBotSettings.resolve();
+    if (!await requireDiscordOrderAgeAcknowledgement(req, res, verificationConfig)) return;
     let serverInfo = normalizeSubmittedDiscordResolution(req.body)
-      ?? await resolveDiscordInviteWithBot(invite, communityConfig.botToken)
+      ?? await resolveDiscordInviteWithBot(invite, verificationConfig.botToken)
       ?? await resolveDiscordInvite(invite, { allowWebFallback: true });
     if (!normalizeDiscordGuildName(serverInfo.guildName)) {
-      serverInfo = await enrichDiscordResolutionWithBotInvite(invite, serverInfo, communityConfig.botToken);
+      serverInfo = await enrichDiscordResolutionWithBotInvite(invite, serverInfo, verificationConfig.botToken);
     }
-    const memberVerification = await checkDcordBoostMembershipScreening(invite, serverInfo);
+    const memberVerification = await checkDcordBoostMembershipScreening(invite, serverInfo, verificationConfig);
     if (memberVerification.status === "open" && !allowMembershipScreening) {
       return res.status(409).json({ message: "Membership screening is enabled on this server. Disable the join form before boosting." });
     }
@@ -15945,7 +15954,7 @@ app.post("/api/dcord/boost-orders", requireSession, createBoostOrder);
 
 async function validateEldoradoIntegrationInvite(input) {
   if (!["members", "boosts"].includes(input?.kind) || !extractDiscordInviteCode(input?.invite)) throw Object.assign(new Error("A valid Discord invite link is required."), { statusCode: 400, code: "invalid_invite" });
-  const config = await getCommunityOAuthConfig();
+  const config = await inviteVerificationBotSettings.resolve();
   let info;
   try {
     info = await resolveDiscordInviteWithBot(input.invite, config.botToken) ?? await resolveDiscordInvite(input.invite, { allowWebFallback: false });
@@ -15954,7 +15963,7 @@ async function validateEldoradoIntegrationInvite(input) {
     throw error;
   }
   if (input.kind === "boosts") {
-    const screening = await checkDcordBoostMembershipScreening(extractDiscordInviteCode(input.invite), info);
+    const screening = await checkDcordBoostMembershipScreening(extractDiscordInviteCode(input.invite), info, config);
     if (screening.status === "open") throw Object.assign(new Error("Create a new invite with Bypass Join Application enabled and send us that new invite link."), { statusCode: 409, code: "join_application" });
     if (screening.status === "unknown") throw Object.assign(new Error("Could not verify this invite's join application settings. No order was created. Please try again."), { statusCode: 503, code: "screening_unavailable" });
     return { screening: "closed" };

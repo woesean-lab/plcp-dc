@@ -57,6 +57,21 @@ export function saveDeliveryTransferSettings(settings: DeliveryTransferSettings)
   return requestJson<DeliveryTransferSettings>("/api/settings/delivery-transfer", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings) });
 }
 
+export type InviteVerificationBotSettings = {
+  botClientId: string | null;
+  bots: { clientId: string; name: string }[];
+};
+
+export function getInviteVerificationBotSettings() {
+  return requestJson<InviteVerificationBotSettings>("/api/settings/invite-verification-bot");
+}
+
+export function saveInviteVerificationBotSettings(settings: Pick<InviteVerificationBotSettings, "botClientId">) {
+  return requestJson<InviteVerificationBotSettings>("/api/settings/invite-verification-bot", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings)
+  });
+}
+
 export type AutoReplaceLimits = { members: number; boosts: number };
 export type BoostConcurrencySettings = { boosts: number };
 export function getBoostConcurrencySettings() {

@@ -18,15 +18,16 @@ const failure = status => ({ response: { ok: false, status }, payload: {} });
 const invite = (flags = 0, features = applicationFeatures) => ok({ flags, guild: { id: guildId, features } });
 const plain = value => JSON.parse(JSON.stringify(value));
 
-function fixture(replies = [invite()], { botToken = "test-bot", info = serverInfo } = {}) {
-  const calls = [], saved = [], delivered = [];
+function fixture(replies = [invite()], { botToken = "test-bot", info = serverInfo, verifierToken } = {}) {
+  const calls = [], saved = [], delivered = [], inviteLookups = [], ageChecks = [];
   let stockReads = 0, stockWrites = 0;
   const stock = { oneMonth: ["stock-token"], threeMonth: [] };
   const scope = {
-    requireDiscordOrderAgeAcknowledgement: async () => true,
+    requireDiscordOrderAgeAcknowledgement: async (_req, _res, config) => { ageChecks.push(config.botToken); return true; },
     ...rotatingDuration,
     URL,
     getCommunityOAuthConfig: async () => ({ botToken }),
+    inviteVerificationBotSettings: { resolve: async (base = { botToken }) => verifierToken ? { ...base, botToken: verifierToken } : base },
     requestDiscord: async (path, options) => {
       calls.push({ path, options });
       const reply = replies[calls.length - 1];
@@ -34,7 +35,7 @@ function fixture(replies = [invite()], { botToken = "test-bot", info = serverInf
       assert.ok(reply, `Unexpected Discord request: ${path}`);
       return reply;
     },
-    resolveDiscordInviteWithBot: async () => info,
+    resolveDiscordInviteWithBot: async (_invite, token) => { inviteLookups.push(token); return info; },
     resolveDiscordInvite: async () => assert.fail("Unexpected cached invite fallback"),
     normalizeDiscordGuildName: value => value,
     loadSalta7ApiKey: async () => "test-key",
@@ -59,7 +60,7 @@ function fixture(replies = [invite()], { botToken = "test-bot", info = serverInf
     "createBoostOrder", "validateEldoradoIntegrationInvite"
   ].map(fn).join("\n"), scope);
   return {
-    calls, saved, delivered,
+    calls, saved, delivered, inviteLookups, ageChecks,
     get stockReads() { return stockReads; },
     get stockWrites() { return stockWrites; },
     check: async (overrides = {}, value = "customer") => plain(await scope.checkDcordBoostMembershipScreening(value, { ...info, ...overrides })),
@@ -222,4 +223,17 @@ test("Eldorado uses the same distinction and bypass refresh as regular Boost ord
   await assert.rejects(fixture([invite(0)]).validate(), error => error.code === "join_application" && error.statusCode === 409);
   await assert.rejects(fixture([ok({ guild: { id: guildId, features: applicationFeatures } })]).validate(), error => error.code === "join_application" && error.statusCode === 409);
   await assert.rejects(fixture([failure(403)]).validate(), error => error.code === "screening_unavailable" && error.statusCode === 503);
+});
+
+test("Boost and Eldorado use the selected verifier for resolution and fresh invite screening", async () => {
+  const verifierToken = "selected-verifier";
+  const api = fixture([invite(8), invite(8)], { verifierToken });
+
+  assert.equal((await api.create({ boostProvider: "salta7", resolvedGuildId: undefined })).statusCode, 200);
+  assert.equal((await api.validate()).screening, "closed");
+
+  assert.deepEqual(api.ageChecks, [verifierToken]);
+  assert.deepEqual(api.inviteLookups, [verifierToken, verifierToken]);
+  assert.deepEqual(api.calls.map(call => call.options.headers.Authorization), [`Bot ${verifierToken}`, `Bot ${verifierToken}`]);
+  assert.equal(api.saved[0].serverInvite, "https://discord.gg/customer");
 });

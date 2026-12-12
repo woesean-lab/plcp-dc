@@ -21,7 +21,7 @@ function createRoute(stockOverride, rotatingTokens = ["rotating-token"], boosts 
     requireDiscordOrderAgeAcknowledgement: async () => true,
     readBoostConcurrencySettings: async () => ({ boosts }),
     BOOST_CONCURRENCY_MAX,
-    getCommunityOAuthConfig:async()=>({}),normalizeSubmittedDiscordResolution:()=>({guildId:"guild",guildName:"Sample server"}),normalizeDiscordGuildName:value=>value,
+    inviteVerificationBotSettings: { resolve: async () => ({}) },normalizeSubmittedDiscordResolution:()=>({guildId:"guild",guildName:"Sample server"}),normalizeDiscordGuildName:value=>value,
     checkDcordBoostMembershipScreening:async()=>({status:"closed"}),loadBoostTokenStock:async()=>stock,saveBoostTokenStock:async value=>{remaining=value;return value},
     createDcordOrderId:()=>"boost-test",reserveDcordProxies:async count=>{proxyReservations.push(count);return ["proxy1","proxy2"]},
     saveDcordOrderTokens:async(_id,tokens)=>assigned.push(Array.from(tokens)),saveDcordOrderProxies:async()=>{},saveTrackedOrderPayload:async order=>saved.push(structuredClone(order)),

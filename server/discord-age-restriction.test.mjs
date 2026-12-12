@@ -14,7 +14,9 @@ const ok = payload => ({ response: { ok: true }, payload });
 const plain = value => JSON.parse(JSON.stringify(value));
 function fixture(replies = []) {
   const calls = [];
-  const scope = { ...age, ...rotating, Error, URL, getCommunityOAuthConfig: async () => ({ botToken: "sample-bot", configured: true }),
+  const getCommunityOAuthConfig = async () => ({ botToken: "sample-bot", configured: true });
+  const scope = { ...age, ...rotating, Error, URL, getCommunityOAuthConfig,
+    inviteVerificationBotSettings: { resolve: async base => base ?? await getCommunityOAuthConfig() },
     resolveCreateInviteOrderTarget: async () => ({ guildId, ageRestricted: null }),
     requestDiscord: async (path, options) => { calls.push({ path, options }); const reply = replies.shift(); if (reply instanceof Error) throw reply; assert.ok(reply, path); return reply; },
     loadSalta7ApiKey: async () => "sample", readBoostConcurrencySettings: async () => ({ boosts: 4 }), BOOST_CONCURRENCY_MAX: 15,

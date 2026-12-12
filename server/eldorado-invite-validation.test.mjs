@@ -10,7 +10,7 @@ function validator({ status = "unknown", resolveError } = {}) {
   let checks = 0;
   const scope = {
     extractDiscordInviteCode: invite => String(invite || "").match(/^https:\/\/discord\.gg\/([a-z0-9]+)$/i)?.[1],
-    getCommunityOAuthConfig: async () => ({}),
+    inviteVerificationBotSettings: { resolve: async () => ({}) },
     resolveDiscordInviteWithBot: async () => { if (resolveError) throw resolveError; return { guildId: "guild" }; },
     resolveDiscordInvite: async () => assert.fail("Unexpected second invite resolution"),
     checkDcordBoostMembershipScreening: async () => { checks++; return { status }; },
@@ -19,9 +19,10 @@ function validator({ status = "unknown", resolveError } = {}) {
   return { validate: scope.validate, get checks() { return checks; } };
 }
 const request = { kind: "boosts", invite: "https://discord.gg/customer" };
-test("a valid invite with unreadable screening follows the normal Boost policy without claiming screening is closed", async () => {
-  const f = validator(); const result = await f.validate(request);
-  assert.equal(result.screening, "unknown"); assert.equal(f.checks, 1);
+test("a valid invite with unreadable screening fails closed under the normal Boost policy", async () => {
+  const f = validator();
+  await assert.rejects(f.validate(request), { code: "screening_unavailable", statusCode: 503 });
+  assert.equal(f.checks, 1);
 });
 test("confirmed open screening still requires a bypass invite; closed screening passes", async () => {
   await assert.rejects(validator({ status: "open" }).validate(request), error => error.code === "join_application" && error.statusCode === 409);

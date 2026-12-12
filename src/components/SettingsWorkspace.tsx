@@ -14,6 +14,7 @@ import EldoradoIntegrationSettings from "./EldoradoIntegrationSettings";
 import AutoReplaceSettings from "./AutoReplaceSettings";
 import BoostConcurrencySettings from "./BoostConcurrencySettings";
 import DeliveryTransferSettings from "./DeliveryTransferSettings";
+import InviteVerificationBotSettings from "./InviteVerificationBotSettings";
 
 export type SettingsWorkspaceProps = {
   loading: boolean;
@@ -161,6 +162,7 @@ export default function SettingsWorkspace({ loading, error, onRefresh, inviteCon
             <AutoReplaceSettings preview={integrationPreview} />
             <BoostConcurrencySettings preview={integrationPreview} />
             <DeliveryTransferSettings preview={integrationPreview} />
+            <InviteVerificationBotSettings active={section === "connections"} defaultBotName={members.config?.botName} preview={integrationPreview} />
             {inviteConversion ? <section className="app-panel settings-card" aria-labelledby={`${id}-invite-conversion-title`}>
               <header className="settings-card-heading">
                 <span className="monitor-panel-icon" aria-hidden="true"><Link2 className="h-4 w-4" /></span>
