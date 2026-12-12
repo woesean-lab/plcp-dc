@@ -7,6 +7,10 @@ test("pending requests distinguish queued, connecting and recorded errors withou
   const feedback = detail => getReactionRequestFeedback({ assignments: [{ reactionState: "pending", reactionDetails: detail }] });
   assert.equal(feedback("Waiting for the delivered member's Onliner Gateway connection before reacting.").pendingWarning, false);
   assert.match(feedback("Connecting this member to the Onliner Gateway before reacting.").pendingMessage, /^Connecting/);
+  assert.match(getReactionRequestFeedback({ assignments: [
+    { reactionState: "pending", reactionDetails: "Queued." },
+    { reactionState: "pending", reactionDetails: "Sending this member's reaction to Discord." }
+  ] }).pendingMessage, /^Sending/, "current processing must take priority over the other queued members");
   const retrying = feedback("ETIMEDOUT through http://fake-user:fake-password@proxy.invalid/private?token=fake-token for member private-member");
   assert.equal(retrying.pendingWarning, true);
   assert.equal(retrying.pendingMessage, "The member connection timed out. Another attempt is queued.");

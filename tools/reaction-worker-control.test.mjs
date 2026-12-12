@@ -1,0 +1,96 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+
+const source = ts.createSourceFile("index.mjs", fs.readFileSync(new URL("../server/index.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+const code = name => source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(source);
+
+function fixture() {
+  const releases = [], queries = [];
+  let acquired = true, unlock = true, acquisitionError = false, work = async () => {};
+  const scope = { communityReactionJobsActive: false, communityReactionJobsLockKey: 123,
+    console: { error() {} }, processCommunityReactionJobsUnlocked: () => work(), pool: { async connect() {
+      return { async query(input) {
+        queries.push(input); assert.equal(input.query_timeout, 5_000);
+        if (input.text.includes("pg_try_advisory_lock")) {
+          if (acquisitionError) throw Error("acquisition timeout");
+          return { rows: [{ acquired }] };
+        }
+        if (unlock === "error") throw Error("unlock timeout");
+        return { rows: [{ released: unlock }] };
+      }, release(discard) { releases.push(discard); } };
+    } }
+  };
+  vm.runInNewContext(code("processCommunityReactionJobs") + ";this.run=processCommunityReactionJobs;", scope);
+  return { scope, releases, queries, run: scope.run, work(fn) { work = fn; }, lock(value) { acquired = value; }, unlock(value) { unlock = value; }, failAcquisition(value) { acquisitionError = value; } };
+}
+
+test("overlapping ticks never send concurrently and the next tick runs after completion", async () => {
+  const f = fixture(); let finish, entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  let calls = 0;
+  f.work(() => { calls++; entered(); return new Promise(resolve => { finish = resolve; }); });
+  const first = f.run(); await started;
+  await f.run(); assert.equal(calls, 1);
+  finish(); await first;
+  assert.deepEqual(f.releases, [false]);
+  f.work(async () => { calls++; }); await f.run();
+  assert.equal(calls, 2); assert.equal(f.scope.communityReactionJobsActive, false);
+});
+
+test("failed or timed-out unlocks destroy the session so a pooled lock cannot survive until restart", async () => {
+  for (const failure of [false, "error"]) {
+    const f = fixture(); f.unlock(failure);
+    await f.run();
+    assert.deepEqual(f.releases, [true]);
+    assert.equal(f.scope.communityReactionJobsActive, false);
+    f.unlock(true); await f.run(); assert.deepEqual(f.releases, [true, false]);
+  }
+});
+
+test("uncertain lock acquisition discards its session and a worker failure still releases a valid lock", async () => {
+  const f = fixture(); f.failAcquisition(true);
+  await assert.rejects(f.run(), /acquisition timeout/);
+  assert.deepEqual(f.releases, [true]); assert.equal(f.scope.communityReactionJobsActive, false);
+  f.failAcquisition(false); f.work(async () => { throw Error("account work failed"); });
+  await assert.rejects(f.run(), /account work failed/);
+  assert.deepEqual(f.releases, [true, false]); assert.equal(f.scope.communityReactionJobsActive, false);
+});
+
+test("a replica that does not own the queue neither sends nor unlocks another worker", async () => {
+  const f = fixture(); f.lock(false); f.work(async () => assert.fail("must not send"));
+  await f.run(); assert.deepEqual(f.releases, [false]); assert.equal(f.queries.length, 1);
+});
+
+test("optional read-only diagnosis stops delaying the queue after its deadline", async () => {
+  let expire, cleared = false;
+  const scope = { diagnoseCommunityReactionFailure: () => new Promise(() => {}),
+    getDiscordRequestFailureDetails: () => "Discord reaction HTTP 403.",
+    setTimeout(fn, delay) { assert.equal(delay, 15_000); expire = fn; return 1; },
+    clearTimeout(id) { assert.equal(id, 1); cleared = true; } };
+  vm.runInNewContext(code("diagnoseCommunityReactionFailureWithDeadline") + ";this.run=diagnoseCommunityReactionFailureWithDeadline;", scope);
+  const result = scope.run({}, {}, {}); expire();
+  assert.match(await result, /HTTP 403.*Diagnosis timed out/); assert.equal(cleared, true);
+});
+
+test("a failed diagnosis preserves the original Discord error instead of changing the send result", async () => {
+  const scope = { diagnoseCommunityReactionFailure: async () => { throw Error("diagnostic failure"); },
+    getDiscordRequestFailureDetails: () => "Discord reaction HTTP 404.", setTimeout: () => 1, clearTimeout() {} };
+  vm.runInNewContext(code("diagnoseCommunityReactionFailureWithDeadline") + ";this.run=diagnoseCommunityReactionFailureWithDeadline;", scope);
+  assert.match(await scope.run({}, {}, {}), /HTTP 404.*Diagnosis could not complete/);
+});
+
+test("progress updates bound the order row lock and roll back instead of holding the reaction queue indefinitely", async () => {
+  const statements = []; let released = false;
+  const scope = { pool: { async connect() { return { async query(sql) {
+    statements.push(sql);
+    if (sql.includes("FOR UPDATE")) throw Error("lock timeout");
+    return { rows: [] };
+  }, release() { released = true; } }; } } };
+  vm.runInNewContext(code("updateCommunityReactionResult") + ";this.run=updateCommunityReactionResult;", scope);
+  await assert.rejects(scope.run({ order_id: "order" }, {}), /lock timeout/);
+  assert.ok(statements.indexOf("SET LOCAL lock_timeout = '5s'") < statements.findIndex(sql => sql.includes("FOR UPDATE")));
+  assert.equal(statements.at(-1), "ROLLBACK"); assert.equal(released, true);
+});

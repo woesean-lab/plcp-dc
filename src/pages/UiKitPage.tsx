@@ -651,6 +651,7 @@ function ReactionExample({ locked = false }: { locked?: boolean }) {
   const sampleFailed = feedbackSample === "failed";
   const sampleTime = new Date(Date.now() - (feedbackSample === "stalled" ? 5 * 60_000 : 10_000)).toISOString();
   const sampleMessage = feedbackSample === "retrying" ? "The member connection timed out. Another attempt is queued."
+    : feedbackSample === "sending" ? "Sending a member's reaction to Discord."
     : feedbackSample === "connecting" ? "Connecting a member before sending the reaction."
     : "Queued. Waiting for reaction processing.";
   const previewRequests: ReactionPanelRequest[] = feedbackSample === "none" ? requests : [{ id: "feedback-sample", messageLink: "https://discord.com/channels/1/2/3", requestedCount: 1, assignedCount: 1,
@@ -659,7 +660,7 @@ function ReactionExample({ locked = false }: { locked?: boolean }) {
   const previewCompleted = 15 + previewRequests.reduce((total, request) => total + request.completedCount, 0);
   const previewPending = previewRequests.reduce((total, request) => total + Math.max(0, request.assignedCount - request.completedCount - (request.failedCount ?? 0) - (request.cancelledCount ?? 0)), 0);
   return <div className="ui-ref-stack"><div className="ui-ref-row"><FilterDropdown label="Request feedback" value={feedbackSample} onChange={setFeedbackSample} options={[
-    { value: "none", label: "Interactive sample" }, { value: "queued", label: "Queued" }, { value: "connecting", label: "Connecting" },
+    { value: "none", label: "Interactive sample" }, { value: "queued", label: "Queued" }, { value: "connecting", label: "Connecting" }, { value: "sending", label: "Sending" },
     { value: "retrying", label: "Retrying after error" }, { value: "stalled", label: "No progress update" }, { value: "failed", label: "Failed" }
   ]} /></div><ReactionPanel collapsible resetsAt={resetsAt}
     limit={500} completed={previewCompleted} used={previewCompleted + previewPending} failed={previewRequests.reduce((total, request) => total + (request.failedCount ?? 0), 0)} remaining={Math.max(0, 500 - previewCompleted - previewPending)} eligibleMembers={locked ? 0 : 500}

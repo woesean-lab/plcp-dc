@@ -3578,6 +3578,7 @@ async function updateCommunityReactionResult(job, fields) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await client.query("SET LOCAL lock_timeout = '5s'");
     const tracked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [job.order_id]);
     const order = tracked.rows[0]?.payload;
     if (!order || !Array.isArray(order.communityResults)) {
@@ -3731,16 +3732,30 @@ async function diagnoseCommunityReactionFailure(job, account, reactionResult) {
   }
 }
 
+async function diagnoseCommunityReactionFailureWithDeadline(job, account, result) {
+  // Diagnosis only performs GET requests. It must not hold the sending queue
+  // for multiple additional transport timeouts after a failed PUT.
+  let timer;
+  try {
+    return await Promise.race([
+      diagnoseCommunityReactionFailure(job, account, result),
+      new Promise(resolve => { timer = setTimeout(() => resolve(`${getDiscordRequestFailureDetails("Discord reaction", result)} Diagnosis timed out.`), 15_000); })
+    ]);
+  } catch {
+    return `${getDiscordRequestFailureDetails("Discord reaction", result)} Diagnosis could not complete.`;
+  } finally { clearTimeout(timer); }
+}
+
 async function processCommunityReactionJobsUnlocked() {
   const jobs = await pool.query(
     `SELECT order_id, request_id, discord_user_id, account_id, channel_id, message_id, emoji, attempts
      FROM community_reaction_jobs
      WHERE (status = 'pending' OR status = 'processing') AND next_attempt_at <= NOW()
-     ORDER BY created_at ASC
-     LIMIT 20`
+     ORDER BY next_attempt_at ASC, created_at ASC
+     LIMIT 1`
   );
   if (!jobs.rowCount) return;
-  const config = discordOnlinerWorkerCurrentConfig ?? await getDiscordOnlinerConfig();
+  const config = discordOnlinerWorkerCurrentConfig ?? await getDiscordOnlinerConfig({ hydrateMedia: false });
   const [persistedRuntimeResult, workerStateResult] = await Promise.all([
     pool.query("SELECT account_id, payload FROM discord_onliner_runtime"),
     pool.query("SELECT status, heartbeat_at, connection_paused FROM discord_onliner_worker_state WHERE singleton = TRUE LIMIT 1")
@@ -3826,6 +3841,7 @@ async function processCommunityReactionJobsUnlocked() {
       };
       let result;
       if (localGatewayConnected || persistedGatewayConnected) {
+        await updateCommunityReactionResult(job, { reactionState: "pending", reactionEmoji: job.emoji, reactionDetails: "Sending this member's reaction to Discord." });
         result = await sendReaction();
       } else {
         const connectingDetails = "Connecting this member to the Onliner Gateway before reacting.";
@@ -3847,7 +3863,10 @@ async function processCommunityReactionJobsUnlocked() {
         appendDiscordOnlinerLog("success", `Reaction ${job.emoji} added for Members order ${job.order_id}.`, account.id);
         continue;
       }
-      const message = String(await diagnoseCommunityReactionFailure(job, account, result)).slice(0, 700);
+      // Publish the original response before optional diagnostics so a failed
+      // request never looks like it has not started while diagnosis is running.
+      await updateCommunityReactionResult(job, { reactionState: "pending", reactionEmoji: job.emoji, reactionDetails: getDiscordRequestFailureDetails("Discord reaction", result) });
+      const message = String(await diagnoseCommunityReactionFailureWithDeadline(job, account, result)).slice(0, 700);
       const terminal = [401, 403, 404].includes(result.response.status) || Number(job.attempts) >= 5;
       await pool.query(
         `UPDATE community_reaction_jobs
@@ -3891,16 +3910,33 @@ async function processCommunityReactionJobs() {
   communityReactionJobsActive = true;
   let lockClient = null;
   let acquired = false;
+  let discardConnection = false;
   try {
     lockClient = await pool.connect();
-    const lock = await lockClient.query("SELECT pg_try_advisory_lock($1) AS acquired", [communityReactionJobsLockKey]);
+    const lock = await lockClient.query({ text: "SELECT pg_try_advisory_lock($1) AS acquired", values: [communityReactionJobsLockKey], query_timeout: 5_000 });
     acquired = lock.rows[0]?.acquired === true;
     if (!acquired) return;
     await processCommunityReactionJobsUnlocked();
+  } catch (error) {
+    // A timed-out acquisition may still have reached PostgreSQL. Close that
+    // session instead of returning a potentially locked connection to the pool.
+    if (!acquired) discardConnection = true;
+    throw error;
   } finally {
-    if (acquired) await lockClient?.query("SELECT pg_advisory_unlock($1)", [communityReactionJobsLockKey]).catch(() => {});
-    lockClient?.release();
-    communityReactionJobsActive = false;
+    try {
+      if (acquired) {
+        const released = await lockClient.query({ text: "SELECT pg_advisory_unlock($1) AS released", values: [communityReactionJobsLockKey], query_timeout: 5_000 });
+        discardConnection = released.rows[0]?.released !== true;
+      }
+    } catch (error) {
+      discardConnection = true;
+      console.error("Members reaction queue unlock failed:", error instanceof Error ? error.message : error);
+    } finally {
+      // A failed unlock must destroy its PostgreSQL session, otherwise a pooled
+      // connection can retain the global lock until the next server restart.
+      try { lockClient?.release(discardConnection); }
+      finally { communityReactionJobsActive = false; }
+    }
   }
 }
 

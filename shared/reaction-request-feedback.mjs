@@ -8,6 +8,9 @@ function describeReactionAttempt(value, failed = false) {
   if (!failed && /^connecting this member/i.test(detail)) {
     return { message: "Connecting a member before sending the reaction.", warning: false };
   }
+  if (!failed && /^sending this member/i.test(detail)) {
+    return { message: "Sending a member's reaction to Discord.", warning: false };
+  }
   const retry = failed ? "" : " Another attempt is queued.";
   let message;
   if (/missing access|missing permissions|\b403\b/i.test(detail)) message = "Members cannot access this message or add reactions.";
@@ -27,7 +30,7 @@ export function getReactionRequestFeedback(request) {
   const assignments = Array.isArray(request?.assignments) ? request.assignments : [];
   const pending = assignments.filter(item => !["completed", "failed", "cancelled"].includes(item?.reactionState));
   const attempts = pending.map(item => describeReactionAttempt(item?.reactionDetails));
-  const active = attempts.find(item => item.warning) ?? attempts.find(item => item.message.startsWith("Connecting")) ?? attempts[0];
+  const active = attempts.find(item => item.warning) ?? attempts.find(item => /^(Connecting|Sending)/.test(item.message)) ?? attempts[0];
   const dates = assignments.flatMap(item => [item?.reactionUpdatedAt, item?.reactionCompletedAt]).map(Date.parse).filter(Number.isFinite);
   const lastProgressAt = dates.length ? new Date(Math.max(...dates)).toISOString() : undefined;
   const failureMessages = [...new Set(assignments.filter(item => item?.reactionState === "failed")
