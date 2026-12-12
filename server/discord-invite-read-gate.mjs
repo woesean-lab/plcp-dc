@@ -4,6 +4,15 @@ const maxCachedReads = 512;
 const successfulReadTtlMs = 1_000;
 const unknownInviteTtlMs = 60_000;
 
+export const DISCORD_INVITE_COOLDOWN_STORAGE_SQL = `
+  CREATE TABLE IF NOT EXISTS discord_invite_auth_cooldowns (
+    scope_key TEXT PRIMARY KEY,
+    limited_until TIMESTAMPTZ NOT NULL,
+    details JSONB NOT NULL
+  );
+  DELETE FROM discord_invite_auth_cooldowns WHERE limited_until <= NOW();
+`;
+
 function readHeader(response, name) {
   return response?.headers?.get?.(name) ?? response?.headers?.[name] ?? null;
 }
@@ -49,7 +58,7 @@ export function createDiscordInviteRateLimitError(until, now = Date.now()) {
     { statusCode: 429, retryAfterSeconds, expose: true });
 }
 
-export function createDiscordInviteReadGate({ now = Date.now } = {}) {
+export function createDiscordInviteReadGate({ now = Date.now, pool = null } = {}) {
   const cache = new Map();
   const pending = new Map();
   const scopes = new Map();
@@ -60,7 +69,8 @@ export function createDiscordInviteReadGate({ now = Date.now } = {}) {
       if (!match || String(init?.method ?? "GET").toUpperCase() !== "GET") return perform(pathname);
 
       const headers = new Headers(init?.headers);
-      const scopeKey = createHash("sha256").update(headers.get("authorization") ?? "").digest("hex");
+      const authorization = headers.get("authorization");
+      const scopeKey = createHash("sha256").update(authorization ?? "").digest("hex");
       const params = new URLSearchParams(match[2]);
       params.set("with_counts", "true");
       params.sort();
@@ -84,6 +94,17 @@ export function createDiscordInviteReadGate({ now = Date.now } = {}) {
       }
 
       const work = scope.tail.then(async () => {
+        if (pool && authorization && scope.limitedUntil <= now()) {
+          const { rows } = await pool.query(
+            `SELECT limited_until, details FROM discord_invite_auth_cooldowns
+             WHERE scope_key = $1 AND limited_until > $2`,
+            [scopeKey, new Date(now())]
+          );
+          if (rows[0]) {
+            scope.limitedUntil = new Date(rows[0].limited_until).getTime();
+            scope.cooldown = rows[0].details;
+          }
+        }
         const startedAt = now();
         if (scope.limitedUntil > startedAt) {
           const error = createDiscordInviteRateLimitError(scope.limitedUntil, startedAt);
@@ -98,7 +119,7 @@ export function createDiscordInviteReadGate({ now = Date.now } = {}) {
         if (scope.limitedUntil > receivedAt) {
           const discordScope = readHeader(value.response, "x-ratelimit-scope");
           scope.cooldown = {
-            authentication: headers.get("authorization") ? "authenticated" : "anonymous",
+            authentication: authorization ? "authenticated" : "anonymous",
             upstreamStatus: value.response.status,
             scope: ["user", "global", "shared"].includes(discordScope) ? discordScope : null,
             receivedAt: new Date(receivedAt).toISOString(),
@@ -108,6 +129,15 @@ export function createDiscordInviteReadGate({ now = Date.now } = {}) {
             resetAfterSeconds: parseSeconds(readHeader(value.response, "x-ratelimit-reset-after")),
             resetEpochSeconds: parseSeconds(readHeader(value.response, "x-ratelimit-reset"))
           };
+          if (pool && authorization && value.response.status === 429) {
+            await pool.query(
+              `INSERT INTO discord_invite_auth_cooldowns (scope_key, limited_until, details)
+               VALUES ($1, $2, $3::jsonb)
+               ON CONFLICT (scope_key) DO UPDATE SET limited_until = EXCLUDED.limited_until, details = EXCLUDED.details
+               WHERE discord_invite_auth_cooldowns.limited_until < EXCLUDED.limited_until`,
+              [scopeKey, new Date(scope.limitedUntil), JSON.stringify(scope.cooldown)]
+            ).catch(error => console.error("Could not persist Discord invite cooldown:", error instanceof Error ? error.message : error));
+          }
         }
         const unknownInvite = value.response.status === 404 && value.payload?.code === 10006;
         if (value.response.ok || unknownInvite) {

@@ -9,7 +9,7 @@ import { createBotSync, registerBotSync, startBotSyncWorker, BOT_SYNC_STORAGE_SQ
 import { createCommunityAccountProxies } from "./community-account-proxies.mjs";
 import { createBotAuthorizations, registerBotAuthorizations, BOT_AUTHORIZATION_STORAGE_SQL } from "./community-bot-authorizations.mjs";
 import { captureCommunityInviteRestriction, COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN, getCommunityInviteRestrictionFailures, isDiscordGuildInviteLimited } from "../shared/community-invite-restriction.mjs";
-import { createDiscordInviteRateLimitError, createDiscordInviteReadGate, discordInviteCooldownUntil } from "./discord-invite-read-gate.mjs";
+import { createDiscordInviteRateLimitError, createDiscordInviteReadGate, discordInviteCooldownUntil, DISCORD_INVITE_COOLDOWN_STORAGE_SQL } from "./discord-invite-read-gate.mjs";
 import { normalizeCommunitySpeedProfile, getCommunitySpeedDelay, getCommunitySpeedPresetDelay } from "../shared/community-speed.mjs";
 import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceRunner, invokeReplacement, withOrderReplacementLock } from "./order-auto-replace.mjs";
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
@@ -163,7 +163,6 @@ const discordInviteResolutionPending = new Map();
 const discordInviteResolutionCacheTtlMs = 5 * 60_000;
 const discordInviteResolutionStaleTtlMs = 6 * 60 * 60_000;
 const discordInviteNotFoundTtlMs = 60_000;
-const discordInviteReadGate = createDiscordInviteReadGate();
 const communityInviteReplacementAttempts = new Set();
 const communityInvalidInviteDetails = "Discord invite could not be found. Enter a new invite to resume delivery.";
 let discordInviteRateLimitedUntil = 0;
@@ -511,6 +510,7 @@ const pool = new Pool({
 });
 
 const communityServerQueue = createCommunityServerQueue({ pool, leaseSeconds: communityWorkerLeaseSeconds });
+const discordInviteReadGate = createDiscordInviteReadGate({ pool });
 
 pool.on("error", (error) => {
   console.error("Unexpected PostgreSQL pool error:", error instanceof Error ? error.message : error);
@@ -16635,9 +16635,9 @@ app.use((error, _req, res, _next) => {
     });
   }
 
-  console.error(error);
   const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
   const retryAfterSeconds = statusCode === 429 && Number.isFinite(error?.retryAfterSeconds) ? error.retryAfterSeconds : null;
+  if (statusCode !== 429 || !error?.inviteCooldown) console.error(error);
   if (retryAfterSeconds) res.set("Retry-After", String(retryAfterSeconds));
   res.status(statusCode).json({
     message: statusCode >= 500 && error?.expose !== true ? "Service is temporarily unavailable." : error.message,
@@ -16647,6 +16647,7 @@ app.use((error, _req, res, _next) => {
 
 if (serviceRunsWeb) { await initializeDatabase(); await ensureEldoradoIntegrationStorage(pool); }
 else await initializeDiscordOnlinerDatabase();
+await pool.query(DISCORD_INVITE_COOLDOWN_STORAGE_SQL);
 applyRotatingOnlinerChange(await rotatingBoostOnliner.retire());
 if (serviceRunsWeb) {
   void loadCommunityMemberServerMemberships().catch((error) => {

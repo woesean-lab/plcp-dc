@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDiscordInviteRateLimitError, createDiscordInviteReadGate, discordInviteCooldownUntil } from "./discord-invite-read-gate.mjs";
+import { existsSync } from "node:fs";
+import { createDiscordInviteRateLimitError, createDiscordInviteReadGate, DISCORD_INVITE_COOLDOWN_STORAGE_SQL, discordInviteCooldownUntil } from "./discord-invite-read-gate.mjs";
+
+const pgRuntime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
 
 function reply(status = 200, payload = {}, headers = {}) {
   return { response: { status, ok: status >= 200 && status < 300, headers: new Headers(headers) }, payload };
@@ -81,6 +84,77 @@ test("a cached wait identifies its upstream response without recording credentia
     assert.equal(error.inviteCooldown.authentication, "anonymous");
     assert.equal(error.inviteCooldown.upstreamStatus, 200);
     assert.equal(error.inviteCooldown.resetAfterSeconds, 30);
+    return true;
+  });
+});
+
+test("authenticated invite cooldowns persist across gates without affecting other credentials", { skip: !existsSync(pgRuntime) }, async t => {
+  const { PGlite } = await import(pgRuntime.href);
+  const pool = new PGlite();
+  t.after(() => pool.close());
+  await pool.exec(DISCORD_INVITE_COOLDOWN_STORAGE_SQL);
+
+  const receivedAt = Date.parse("2026-12-12T22:02:01.967Z");
+  const retryAt = receivedAt + 70_590_000;
+  let clock = receivedAt;
+  const newGate = () => createDiscordInviteReadGate({ now: () => clock, pool });
+  const authorization = { headers: { Authorization: "Bot private-token" } };
+  const limited = reply(429, { message: "Discord rate limited this invite", private: "upstream-private-data" }, { "Retry-After": "70590" });
+  assert.strictEqual(await newGate().read("invites/private-code", authorization, async () => limited), limited);
+
+  clock += 23_000;
+  const replica = newGate();
+  const blocked = () => assert.fail("A new gate sent a Discord request before the stored deadline");
+  const expected = {
+    statusCode: 429,
+    retryAfterSeconds: 70_567,
+    inviteCooldown: {
+      authentication: "authenticated",
+      upstreamStatus: 429,
+      scope: null,
+      receivedAt: new Date(receivedAt).toISOString(),
+      retryAt: new Date(retryAt).toISOString(),
+      retryAfterHeaderSeconds: 70_590,
+      retryAfterBodySeconds: null,
+      resetAfterSeconds: null,
+      resetEpochSeconds: null
+    }
+  };
+  await assert.rejects(replica.read("invites/different-code", authorization, blocked), expected);
+  await assert.rejects(newGate().read("invites/private-code", authorization, blocked), expected);
+
+  const otherBot = { headers: { Authorization: "Bot different-token" } };
+  assert.equal((await replica.read("invites/private-code", otherBot, async () => reply())).response.status, 200);
+  assert.equal((await replica.read("invites/private-code", {}, async () => reply())).response.status, 200);
+
+  const stored = await pool.query("SELECT scope_key, limited_until, details FROM discord_invite_auth_cooldowns");
+  assert.equal(stored.rows.length, 1);
+  assert.match(stored.rows[0].scope_key, /^[a-f0-9]{64}$/);
+  assert.equal(new Date(stored.rows[0].limited_until).toISOString(), expected.inviteCooldown.retryAt);
+  assert.deepEqual(stored.rows[0].details, expected.inviteCooldown);
+  assert.doesNotMatch(JSON.stringify(stored.rows), /private-token|private-code|upstream-private-data/);
+
+  clock = retryAt;
+  assert.equal((await replica.read("invites/private-code", authorization, async () => reply())).response.status, 200);
+
+  const { promise: shorterStarted, resolve: markShorterStarted } = Promise.withResolvers();
+  const { promise: shorterResponse, resolve: replyWithShorterWait } = Promise.withResolvers();
+  const shorterRead = newGate().read("invites/one", authorization, () => {
+    markShorterStarted();
+    return shorterResponse;
+  });
+  await Promise.race([shorterStarted, shorterRead]);
+  try {
+    await newGate().read("invites/two", authorization, async () => reply(429, {}, { "Retry-After": "90" }));
+  } finally {
+    replyWithShorterWait(reply(429, {}, { "Retry-After": "30" }));
+  }
+  await shorterRead;
+
+  await assert.rejects(newGate().read("invites/three", authorization, blocked), error => {
+    assert.equal(error.retryAfterSeconds, 90);
+    assert.equal(error.inviteCooldown.retryAfterHeaderSeconds, 90);
+    assert.equal(error.inviteCooldown.retryAt, new Date(clock + 90_000).toISOString());
     return true;
   });
 });
