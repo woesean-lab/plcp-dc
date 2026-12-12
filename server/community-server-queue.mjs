@@ -1,7 +1,7 @@
-import { COMMUNITY_SERVER_QUEUE_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
+import { canRecoverCreateInviteFromStoredGuild, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, COMMUNITY_SERVER_QUEUE_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
 
 const pending = ["PROCESS", "RECOVERING", "WAITING", "PAUSED", "INVITES PAUSED"];
-const recoverableWaitingCodes = ["server_queue_ready", "server_restart_resume", "manual_error_resume", "discord_unknown", "discord_408", "discord_429", "discord_invite_check_rate_limited"];
+const recoverableWaitingCodes = ["server_queue_ready", "server_restart_resume", "manual_error_resume", "discord_unknown", "discord_408", "discord_429", COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE];
 const missingInviteCode = "discord_invite_not_found";
 const missingInviteStatuses = ["PAUSED", "WAITING", "RECOVERING"];
 const liveOrderWorker = "EXISTS (SELECT 1 FROM community_order_worker_leases w WHERE w.order_id = o.uniqid AND w.expires_at > NOW())";
@@ -53,7 +53,16 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
       }
       let next = order;
       if (head && (head !== orderId || (queueIfBusy && lease?.live)) && ["PROCESS", "RECOVERING", "WAITING"].includes(String(order.status).toUpperCase())) {
-        next = { ...order, status: "WAITING", waitingCode: COMMUNITY_SERVER_QUEUE_CODE, details: COMMUNITY_SERVER_QUEUE_MESSAGE, activeDelay: null, nextMemberAt: null };
+        const clearInviteBackoff = order.waitingCode === COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE && canRecoverCreateInviteFromStoredGuild(order);
+        next = {
+          ...order,
+          status: "WAITING",
+          waitingCode: COMMUNITY_SERVER_QUEUE_CODE,
+          details: COMMUNITY_SERVER_QUEUE_MESSAGE,
+          activeDelay: null,
+          nextMemberAt: null,
+          ...(clearInviteBackoff ? { recoveryRetryAt: null } : {})
+        };
       } else if (head === orderId && !lease?.live && order.waitingCode === COMMUNITY_SERVER_QUEUE_CODE && String(order.status).toUpperCase() === "WAITING") {
         next = { ...order, status: "RECOVERING", waitingCode: "server_queue_ready", details: "The previous member order has finished. Preparing delivery." };
       }
@@ -121,10 +130,14 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
             (o.payload->>'waitingCode' = ANY($2::text[]) OR o.payload->>'waitingCode' ~ '^discord_5[0-9]{2}$')))
         ORDER BY o.payload->>'serverId', (l.order_id IS NOT NULL) DESC, o.created_at ASC, o.uniqid ASC
       ) queued
-      WHERE CASE WHEN jsonb_typeof(queued.payload->'recoveryRetryAt') = 'number'
+      WHERE (queued.payload->>'status' = 'RECOVERING'
+        AND queued.payload->>'waitingCode' = $3
+        AND queued.payload->>'joinMethod' = 'create_invite'
+        AND BTRIM(queued.payload->>'serverId') ~ '^[0-9]{17,20}$')
+      OR CASE WHEN jsonb_typeof(queued.payload->'recoveryRetryAt') = 'number'
         THEN (queued.payload->>'recoveryRetryAt')::numeric <= EXTRACT(EPOCH FROM NOW()) * 1000
         ELSE TRUE END
-      ORDER BY queued.payload->>'serverId'`, [COMMUNITY_SERVER_QUEUE_CODE, recoverableWaitingCodes]);
+      ORDER BY queued.payload->>'serverId'`, [COMMUNITY_SERVER_QUEUE_CODE, recoverableWaitingCodes, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE]);
       return result.rows.map(row => row.payload);
     }
   };

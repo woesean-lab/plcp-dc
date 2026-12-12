@@ -50,7 +50,7 @@ import { authorizeCommunityStockAccount, getReusableAuthorizationGatewayUser, on
 import { getActiveStockHumanizerJob, getLatestStockHumanizerJob, pruneHumanizerJobs, stopHumanizerJob } from "./humanizer-job-control.mjs";
 import { createCommunityOrderCategoryTransferHandler } from "./community-order-category-transfer.mjs";
 import { createCommunityServerQueue, COMMUNITY_SERVER_QUEUE_SQL } from "./community-server-queue.mjs";
-import { COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
+import { canRecoverCreateInviteFromStoredGuild, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
 import { describeDiscordAgeRestriction, DISCORD_AGE_RESTRICTION_MESSAGE } from "../shared/discord-age-restriction.mjs";
 import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
@@ -12674,6 +12674,7 @@ function pauseCommunityActivationForInvalidInvite(order, details = communityInva
 }
 
 function isCommunityRecoveryDeferred(order) {
+  if (order.waitingCode === COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE && canRecoverCreateInviteFromStoredGuild(order)) return false;
   return Number.isFinite(order.recoveryRetryAt) && order.recoveryRetryAt > Date.now();
 }
 
@@ -12681,7 +12682,7 @@ function deferCommunityInviteRecovery(order, error) {
   const waitSeconds = Number.isFinite(error.retryAfterSeconds) ? Math.max(1, error.retryAfterSeconds) : 60;
   return updateWaitingCommunityActivation(order, {
     status: "RECOVERING",
-    waitingCode: "discord_invite_check_rate_limited",
+    waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE,
     details: "Discord is rate limiting invite checks. Delivery will retry after the wait ends.",
     recoveryRetryAt: Date.now() + waitSeconds * 1_000
   });
@@ -12765,10 +12766,11 @@ async function activateWaitingCommunityOrder(order) {
   const targetConfig = normalizeCommunityOAuthConfig({ ...latestConfig, guildId: targetGuildId });
   const poolGrantUserIds = targetConfig.poolBotId && joinMethod === "create_invite" ? await communityBotPool.grantUserIds(targetConfig.poolBotId) : [];
   const shouldUseStoredGuildRecovery = joinMethod !== "directly" && targetConfig.configured && isDiscordGuildId(targetGuildId);
-  // Create Invite delivers through OAuth directly to the pinned guild. Prior
-  // delivered members establish the destination for these older orders.
+  // Create Invite resumes OAuth delivery to the saved guild, even before the first join.
+  // Prior deliveries also establish the destination on orders without a saved join method.
   const hasDeliveredToStoredGuild = isRecovering && joinMethod === "create_invite" && Number(order.added) > 0;
-  if (shouldUseStoredGuildRecovery && !hasDeliveredToStoredGuild && order.serverInvite && order.activationVerifiedInvite !== order.serverInvite
+  const recoverFromStoredGuild = canRecoverCreateInviteFromStoredGuild(order) || hasDeliveredToStoredGuild;
+  if (shouldUseStoredGuildRecovery && !recoverFromStoredGuild && order.serverInvite && order.activationVerifiedInvite !== order.serverInvite
     && !isDiscordGuildId(String(order.serverInvite).trim()) && extractDiscordInviteCode(order.serverInvite)) {
     let currentInvite;
     try {
@@ -12917,6 +12919,7 @@ async function activateWaitingCommunityOrder(order) {
     const locked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [order.uniqid]);
     const current = locked.rows[0]?.payload;
     if (!current || current.provider !== "community" || current.serverInvite !== order.serverInvite || current.serverId !== order.serverId
+      || (recoverFromStoredGuild && current.botApplicationId !== order.botApplicationId)
       || current.waitingCode === "discord_invite_not_found" || isCommunityRecoveryDeferred(current)
       || !["WAITING", "RECOVERING"].includes(String(current.status).toUpperCase())) {
       await client.query("COMMIT");

@@ -5,7 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import crypto from "node:crypto";
 import { createCommunityServerQueue, COMMUNITY_SERVER_QUEUE_SQL } from "./community-server-queue.mjs";
-import { COMMUNITY_SERVER_QUEUE_MESSAGE, isCommunityServerQueued } from "../shared/community-server-queue.mjs";
+import { COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE, isCommunityServerQueued } from "../shared/community-server-queue.mjs";
 
 const runtime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
 const guild = "111111111111111111", otherGuild = "222222222222222222";
@@ -194,6 +194,47 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["other-recovery"]);
       await patchOrder("recovering", { recoveryRetryAt: 1 });
       assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["recovering", "other-recovery"]);
+    });
+    await reset();
+    await t.test("Create Invite recovery can verify its saved guild during an invite-only backoff", async () => {
+      const inviteBackoff = { status: "RECOVERING", waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, recoveryRetryAt: Date.now() + 60_000, added: 0 };
+      await seed("create-invite", { ...inviteBackoff, joinMethod: "create_invite" });
+      await seed("follower", { status: "WAITING", waitingCode: "server_order_queue" }, 1);
+      await seed("experimental", { ...inviteBackoff, joinMethod: "experimental_join", serverId: otherGuild });
+      await seed("directly", { ...inviteBackoff, joinMethod: "directly", serverId: "333333333333333333" });
+      await seed("guild-backoff", { ...inviteBackoff, joinMethod: "create_invite", waitingCode: "discord_429", serverId: "444444444444444444" });
+      await seed("invalid-guild", { ...inviteBackoff, joinMethod: "create_invite", serverId: "invalid" });
+      await seed("legacy", { ...inviteBackoff, serverId: "555555555555555555" });
+
+      assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["create-invite"]);
+      assert.equal((await queue.prepare(await read("follower"))).queuedBehindOrderId, "create-invite");
+      assert.equal((await read("create-invite")).added, 0);
+    });
+    await reset();
+    await t.test("requeue only clears obsolete invite backoff for Create Invite recovery", async () => {
+      const cases = [
+        { joinMethod: "create_invite", waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, clearBackoff: true },
+        { joinMethod: "create_invite", waitingCode: "discord_429", clearBackoff: false },
+        { joinMethod: "directly", waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, clearBackoff: false }
+      ];
+      for (const { joinMethod, waitingCode, clearBackoff } of cases) {
+        await reset();
+        await seed("active");
+        assert.equal((await queue.acquire("active", "owner")).claimed, true);
+        const retryAt = Date.now() + 60_000;
+        const recovering = await seed("recovering", { status: "RECOVERING", waitingCode, joinMethod, recoveryRetryAt: retryAt }, 1);
+        const queued = await queue.prepare(recovering);
+        assert.equal(isCommunityServerQueued(queued), true);
+        assert.equal(queued.queuedBehindOrderId, "active");
+        assert.equal((await read("recovering")).recoveryRetryAt, clearBackoff ? null : retryAt);
+
+        await status("active", "COMPLETED");
+        await queue.release(guild, "active", "owner");
+        const ready = await queue.prepare(queued);
+        assert.equal(ready.waitingCode, "server_queue_ready");
+        assert.equal(ready.recoveryRetryAt, clearBackoff ? null : retryAt);
+        assert.deepEqual((await queue.waiting()).map(order => order.uniqid), clearBackoff ? ["recovering"] : []);
+      }
     });
     await reset();
     await t.test("live cancelled workers hold their slot until cleanup; terminal orders never block afterward", async () => {

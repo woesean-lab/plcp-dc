@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { canRecoverCreateInviteFromStoredGuild, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE } from "../shared/community-server-queue.mjs";
 
 const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -250,6 +251,8 @@ function activationFixture(original, { discordResult = { guildId }, guildAccess 
   const checkedGuilds = [], checkedInvites = [], saved = [], started = [];
   const scope = {
     Date: class extends Date { static now() { return now; } },
+    canRecoverCreateInviteFromStoredGuild,
+    COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE,
     communityInvalidInviteDetails: invalidInviteDetails,
     communityServerQueue: { prepare: async order => order },
     getCommunityOAuthConfig: async () => ({ configured: true, clientId, guildId: stockId }),
@@ -350,20 +353,47 @@ test("a recovering Create Invite order with progress checks the pinned guild dur
   assert.deepEqual(blocked.checkedGuilds, []);
 });
 
+test("a new Create Invite order can recover on the saved guild before its first delivery", async () => {
+  const member = { discord_user_id: userId, category_id: "offline" };
+  const limit = Object.assign(new Error("Discord rate limited the invite"), { statusCode: 429, retryAfterSeconds: 76_515 });
+  const recovering = { ...waitingInviteOrder, status: "RECOVERING", added: 0, amount: 1,
+    communityResults: [{ discordUserId: userId, state: "queued" }] };
+  for (const retry of [
+    { waitingCode: "server_restart_resume" },
+    { waitingCode: "server_queue_ready" },
+    { waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, recoveryRetryAt: 76_525_000 }
+  ]) {
+    const order = { ...recovering, ...retry };
+    const f = activationFixture(order, {
+      discordResult: limit, guildAccess: [{ accessible: true, payload: { name: "Nova" } }],
+      guildRestricted: false, resumeMembers: [member]
+    });
+    const active = await f.activate(order);
+    assert.equal(active.status, "PROCESS");
+    assert.equal(active.added, 0);
+    assert.equal(active.recoveryRetryAt, null);
+    assert.equal(active.activationVerifiedInvite, undefined);
+    assert.deepEqual(f.checkedInvites, []);
+    assert.deepEqual(f.checkedGuilds, [guildId]);
+    assert.deepEqual(f.started.map(start => [start.guildId, start.members]), [[guildId, [member]]]);
+  }
+});
+
 test("invite and guild rate limits keep recovery waiting until the respective Discord deadline", async () => {
   const order = { ...waitingInviteOrder, status: "RECOVERING", waitingCode: "server_restart_resume", added: 34 };
   const experimental = { ...order, joinMethod: "experimental_join" };
   const limit = Object.assign(new Error("Discord rate limited the invite"), { statusCode: 429, retryAfterSeconds: 76_515 });
   const invite = activationFixture(experimental, { discordResult: limit });
   const blockedInvite = await invite.activate(experimental);
-  assert.equal(blockedInvite.waitingCode, "discord_invite_check_rate_limited");
+  assert.equal(blockedInvite.waitingCode, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE);
   assert.equal(blockedInvite.recoveryRetryAt, 76_525_000);
   const restarted = activationFixture(blockedInvite);
   assert.equal(await restarted.activate(blockedInvite), blockedInvite);
   assert.deepEqual(restarted.checkedInvites, []);
 
-  const guild = activationFixture(order, { guildAccess: [{ accessible: false, status: 429, retryAt: 75_000 }, { accessible: true, payload: {} }] });
-  const blockedGuild = await guild.activate(order);
+  const recovering = { ...order, added: 0, waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, recoveryRetryAt: 76_525_000 };
+  const guild = activationFixture(recovering, { guildAccess: [{ accessible: false, status: 429, retryAt: 75_000 }, { accessible: true, payload: {} }] });
+  const blockedGuild = await guild.activate(recovering);
   assert.equal(blockedGuild.waitingCode, "discord_429");
   assert.equal(blockedGuild.recoveryRetryAt, 75_000);
   guild.advance(64_999);
