@@ -1,6 +1,7 @@
 import { COMMUNITY_SERVER_QUEUE_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
 
 const pending = ["PROCESS", "RECOVERING", "WAITING", "PAUSED", "INVITES PAUSED"];
+const recoverableWaitingCodes = ["server_queue_ready", "server_restart_resume", "manual_error_resume", "discord_unknown", "discord_408", "discord_429", "discord_invite_check_rate_limited"];
 const missingInviteCode = "discord_invite_not_found";
 const missingInviteStatuses = ["PAUSED", "WAITING", "RECOVERING"];
 const liveOrderWorker = "EXISTS (SELECT 1 FROM community_order_worker_leases w WHERE w.order_id = o.uniqid AND w.expires_at > NOW())";
@@ -110,12 +111,20 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
       [serverId, orderId, ownerToken, pending, missingInviteCode, missingInviteStatuses]);
     },
     async waiting() {
-      const result = await pool.query(`SELECT DISTINCT ON (o.payload->>'serverId') o.payload FROM tracked_orders o
+      // Pick the queue head before checking its deadline so a recovering head can retain its slot during backoff.
+      const result = await pool.query(`SELECT queued.payload FROM (
+        SELECT DISTINCT ON (o.payload->>'serverId') o.payload FROM tracked_orders o
         LEFT JOIN community_server_delivery_leases l ON l.server_id = o.payload->>'serverId' AND l.order_id = o.uniqid
         WHERE o.payload->>'provider' = 'community' AND (
           (o.payload->>'status' = 'WAITING' AND o.payload->>'waitingCode' IN ($1, 'invite_replaced'))
-          OR (o.payload->>'status' = 'RECOVERING' AND o.payload->>'waitingCode' IN ('server_queue_ready', 'server_restart_resume')))
-        ORDER BY o.payload->>'serverId', (l.order_id IS NOT NULL) DESC, o.created_at ASC, o.uniqid ASC`, [COMMUNITY_SERVER_QUEUE_CODE]);
+          OR (o.payload->>'status' = 'RECOVERING' AND
+            (o.payload->>'waitingCode' = ANY($2::text[]) OR o.payload->>'waitingCode' ~ '^discord_5[0-9]{2}$')))
+        ORDER BY o.payload->>'serverId', (l.order_id IS NOT NULL) DESC, o.created_at ASC, o.uniqid ASC
+      ) queued
+      WHERE CASE WHEN jsonb_typeof(queued.payload->'recoveryRetryAt') = 'number'
+        THEN (queued.payload->>'recoveryRetryAt')::numeric <= EXTRACT(EPOCH FROM NOW()) * 1000
+        ELSE TRUE END
+      ORDER BY queued.payload->>'serverId'`, [COMMUNITY_SERVER_QUEUE_CODE, recoverableWaitingCodes]);
       return result.rows.map(row => row.payload);
     }
   };

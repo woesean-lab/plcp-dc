@@ -171,6 +171,31 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       assert.equal(isCommunityServerQueued(await read("older")), true);
     });
     await reset();
+    await t.test("background recovery includes transient and manual recovery without selecting blocked orders", async () => {
+      for (const waitingCode of ["discord_429", "discord_502", "discord_unknown", "discord_invite_check_rate_limited", "manual_error_resume"]) {
+        await reset();
+        await seed("interrupted", { status: "RECOVERING", waitingCode, recoveryRetryAt: "invalid deadline" });
+        await seed("missing", { serverId: otherGuild, status: "RECOVERING", waitingCode: "discord_invite_not_found" });
+        await seed("manual-wait", { serverId: "333333333333333333", status: "WAITING", waitingCode: "discord_unknown" });
+        await seed("blocked", { serverId: "444444444444444444", status: "RECOVERING", waitingCode: "order_blocked" });
+        assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["interrupted"]);
+      }
+    });
+    await reset();
+    await t.test("recovery backoff defers the server head and leaves an independent server ready", async () => {
+      await seed("recovering", {}, 1);
+      assert.equal((await queue.acquire("recovering", "interrupted")).claimed, true);
+      await seed("older", { status: "WAITING", waitingCode: "server_order_queue" });
+      const { retryAt } = (await query("SELECT (EXTRACT(EPOCH FROM NOW()) * 1000 + 60000)::bigint AS \"retryAt\"")).rows[0];
+      await patchOrder("recovering", { status: "RECOVERING", waitingCode: "discord_429", recoveryRetryAt: Number(retryAt) });
+      await query("UPDATE community_server_delivery_leases SET expires_at=NOW()-INTERVAL '1 second'");
+      await seed("other-recovery", { serverId: otherGuild, status: "RECOVERING", waitingCode: "discord_502" });
+
+      assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["other-recovery"]);
+      await patchOrder("recovering", { recoveryRetryAt: 1 });
+      assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["recovering", "other-recovery"]);
+    });
+    await reset();
     await t.test("live cancelled workers hold their slot until cleanup; terminal orders never block afterward", async () => {
       for (const terminal of ["COMPLETED", "PARTIAL", "ERROR", "CANCELLED"]) {
         await reset(); await seed("first"); await seed("second", {}, 1);

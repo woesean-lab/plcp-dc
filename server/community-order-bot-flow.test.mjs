@@ -244,10 +244,10 @@ const invalidInvite = Object.assign(new Error("Discord invite could not be found
 const invalidInviteDetails = "Discord invite could not be found. Enter a new invite to resume delivery.";
 const inviteCode = value => String(value ?? "").split("/").at(-1);
 
-function activationFixture(original, { discordResult = { guildId }, guildAccess = [] } = {}) {
+function activationFixture(original, { discordResult = { guildId }, guildAccess = [], guildRestricted = true, resumeMembers = [] } = {}) {
   let now = 10_000;
   let persisted = original;
-  const checkedGuilds = [], checkedInvites = [], saved = [];
+  const checkedGuilds = [], checkedInvites = [], saved = [], started = [];
   const scope = {
     Date: class extends Date { static now() { return now; } },
     communityInvalidInviteDetails: invalidInviteDetails,
@@ -269,14 +269,31 @@ function activationFixture(original, { discordResult = { guildId }, guildAccess 
       return discordResult;
     },
     resolveConfiguredCommunityInvite: () => assert.fail("Unexpected configured invite check"),
-    isCommunityGuildInvitesRestricted: () => true,
+    isCommunityGuildInvitesRestricted: () => guildRestricted,
     captureCommunityInviteRestriction: () => ({}),
-    pool: { query: async (sql, [id, changes, status, invite, waitingCode, serverId]) => {
+    loadCommunityAtServerCapacityUserIds: async () => [], communityJoinMethodUsesAccountToken: () => false,
+    getCommunityResultAllocation: () => null,
+    processCommunityOrder: async (order, members, config) => started.push({ order, members, guildId: config.guildId }),
+    pool: { connect: async () => ({ release() {}, query: async (sql, params = []) => {
+      if (["BEGIN", "COMMIT"].includes(sql)) return {};
+      if (sql.startsWith("SELECT payload FROM tracked_orders")) return { rows: [{ payload: persisted }] };
+      if (sql.includes("FROM community_oauth_joins")) {
+        assert.equal(params[0], guildId);
+        assert.deepEqual(Array.from(params[1]), resumeMembers.map(member => member.discord_user_id));
+        return { rows: resumeMembers };
+      }
+      if (sql.startsWith("UPDATE tracked_orders")) {
+        persisted = JSON.parse(params[1]);
+        return {};
+      }
+      assert.fail(`Unexpected activation query ${sql}`);
+    } }), query: async (sql, [id, changes, status, invite, waitingCode, serverId, recoveryRetryAt]) => {
       assert.equal(id, original.uniqid);
       if (sql.startsWith("SELECT")) return { rows: [{ payload: persisted }] };
       assert.match(sql, /payload->>'status' = \$3/);
       assert.match(sql, /payload->>'serverInvite' IS NOT DISTINCT FROM \$4/);
-      if (persisted.status !== status || persisted.serverInvite !== invite || persisted.waitingCode !== waitingCode || persisted.serverId !== serverId) {
+      if (persisted.status !== status || persisted.serverInvite !== invite || persisted.waitingCode !== waitingCode || persisted.serverId !== serverId
+        || (persisted.recoveryRetryAt == null ? null : String(persisted.recoveryRetryAt)) !== recoveryRetryAt) {
         return { rows: [] };
       }
       persisted = { ...persisted, ...JSON.parse(changes) };
@@ -284,9 +301,10 @@ function activationFixture(original, { discordResult = { guildId }, guildAccess 
       return { rows: [{ payload: persisted }] };
     } }
   };
-  const activate = vm.runInNewContext(["updateWaitingCommunityActivation", "pauseCommunityActivationForInvalidInvite", "activateWaitingCommunityOrder"]
+  const activate = vm.runInNewContext(["updateWaitingCommunityActivation", "pauseCommunityActivationForInvalidInvite", "isCommunityRecoveryDeferred",
+    "deferCommunityInviteRecovery", "activateWaitingCommunityOrder"]
     .map(code).join("\n") + "\nactivateWaitingCommunityOrder;", scope);
-  return { activate, checkedGuilds, checkedInvites, saved, advance() { now += 5_000; }, setStored(order) { persisted = order; } };
+  return { activate, checkedGuilds, checkedInvites, saved, started, advance(ms = 5_000) { now += ms; }, setStored(order) { persisted = order; } };
 }
 
 const waitingInviteOrder = { provider: "community", uniqid: "invite-resume", status: "WAITING", waitingCode: "discord_missing",
@@ -304,6 +322,59 @@ test("a waiting order confirms its invite once, then waits on the saved target g
   assert.equal(restricted.status, "INVITES PAUSED");
   assert.deepEqual(f.checkedGuilds, [guildId, guildId]);
   assert.deepEqual(f.checkedInvites, [waitingInviteOrder.serverInvite]);
+});
+
+test("a recovering Create Invite order with progress checks the pinned guild during an invite rate limit", async () => {
+  const completedUserId = "567890123456789012";
+  const order = { ...waitingInviteOrder, status: "RECOVERING", waitingCode: "server_restart_resume", added: 1, amount: 2,
+    communityResults: [{ discordUserId: completedUserId, state: "joined" }, { discordUserId: userId, state: "queued" }] };
+  const limit = Object.assign(new Error("Discord rate limited the invite"), { statusCode: 429, retryAfterSeconds: 76_515 });
+  const member = { discord_user_id: userId, category_id: "offline" };
+  const guildAccess = { accessible: true, payload: { name: "Nova" } };
+  const f = activationFixture(order, { discordResult: limit, guildAccess: [guildAccess], guildRestricted: false, resumeMembers: [member] });
+  const current = await f.activate(order);
+  assert.equal(current.status, "PROCESS");
+  assert.equal(current.added, 1);
+  assert.equal(current.communityResults[0].state, "joined");
+  assert.deepEqual(f.started.map(start => [start.guildId, start.members]), [[guildId, [member]]]);
+  assert.deepEqual(f.checkedInvites, []);
+  assert.deepEqual(f.checkedGuilds, [guildId]);
+
+  const restricted = activationFixture(order, { discordResult: limit, guildAccess: [guildAccess] });
+  assert.equal((await restricted.activate(order)).status, "INVITES PAUSED", "the existing guild restriction check still applies");
+  assert.deepEqual(restricted.started, []);
+
+  const knownInvalid = { ...order, waitingCode: invalidInvite.code };
+  const blocked = activationFixture(knownInvalid);
+  assert.equal((await blocked.activate(knownInvalid)).status, "PAUSED");
+  assert.deepEqual(blocked.checkedGuilds, []);
+});
+
+test("invite and guild rate limits keep recovery waiting until the respective Discord deadline", async () => {
+  const order = { ...waitingInviteOrder, status: "RECOVERING", waitingCode: "server_restart_resume", added: 34 };
+  const experimental = { ...order, joinMethod: "experimental_join" };
+  const limit = Object.assign(new Error("Discord rate limited the invite"), { statusCode: 429, retryAfterSeconds: 76_515 });
+  const invite = activationFixture(experimental, { discordResult: limit });
+  const blockedInvite = await invite.activate(experimental);
+  assert.equal(blockedInvite.waitingCode, "discord_invite_check_rate_limited");
+  assert.equal(blockedInvite.recoveryRetryAt, 76_525_000);
+  const restarted = activationFixture(blockedInvite);
+  assert.equal(await restarted.activate(blockedInvite), blockedInvite);
+  assert.deepEqual(restarted.checkedInvites, []);
+
+  const guild = activationFixture(order, { guildAccess: [{ accessible: false, status: 429, retryAt: 75_000 }, { accessible: true, payload: {} }] });
+  const blockedGuild = await guild.activate(order);
+  assert.equal(blockedGuild.waitingCode, "discord_429");
+  assert.equal(blockedGuild.recoveryRetryAt, 75_000);
+  guild.advance(64_999);
+  assert.equal(await guild.activate(blockedGuild), blockedGuild);
+  assert.deepEqual(guild.checkedGuilds, [guildId]);
+  guild.advance(1);
+  const checked = await guild.activate(blockedGuild);
+  assert.equal(checked.status, "INVITES PAUSED");
+  assert.equal(checked.recoveryRetryAt, null);
+  assert.deepEqual(guild.checkedGuilds, [guildId, guildId]);
+  assert.deepEqual(guild.checkedInvites, []);
 });
 
 test("a confirmed missing invite pauses bot-based and Directly orders and survives monitor reloads without new Discord calls", async () => {
