@@ -1,5 +1,6 @@
 import { getCommunityResultAllocation } from "../shared/community-order-allocations.mjs";
 import { CUSTOMER_REACTION_LIMITS } from "../shared/reaction-limits.mjs";
+import { getReactionRequestFeedback } from "../shared/reaction-request-feedback.mjs";
 
 // Member checks/reconciliation save older snapshots through the generic upsert.
 // Reaction handlers and workers already update fresh rows under FOR UPDATE.
@@ -76,7 +77,7 @@ export function getCustomerReactionSummary(order, now = Date.now()) {
     return { id: request.id, messageLink: request.messageLink, requestedCount: request.requestedCount,
       assignedCount: assignments.length || Math.max(0, Number(request.assignedCount) || 0),
       emojiCount: request.emojiCount, emojis: request.emojis, createdAt: request.createdAt,
-      completedCount, failedCount, cancelledCount };
+      completedCount, failedCount, cancelledCount, ...getReactionRequestFeedback(request) };
   };
   // History spans the full order; only quota accounting belongs to the current day.
   const requests = allRequests.map(summarizeRequest);

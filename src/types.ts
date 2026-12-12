@@ -87,6 +87,10 @@ export interface CustomerOrderReactions {
     completedCount: number;
     failedCount: number;
     cancelledCount: number;
+    pendingMessage?: string;
+    pendingWarning?: boolean;
+    lastProgressAt?: string;
+    failureMessages?: string[];
   }>;
 }
 
@@ -374,6 +378,7 @@ export interface ReactionWorkspaceAssignment {
   reactionEmoji?: string;
   reactionDetails?: string;
   reactionCompletedAt?: string;
+  reactionUpdatedAt?: string;
 }
 
 export interface ReactionWorkspaceRequest {

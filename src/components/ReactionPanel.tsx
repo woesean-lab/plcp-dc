@@ -38,6 +38,9 @@ export type ReactionPanelRequest = {
   failedCount?: number;
   cancelledCount?: number;
   failureMessages?: string[];
+  pendingMessage?: string;
+  pendingWarning?: boolean;
+  lastProgressAt?: string;
   autoStopReason?: string;
   createdAt: string;
 };
@@ -147,6 +150,8 @@ export function ReactionPanel({
   const activeRequestIds = JSON.stringify(requests.filter((request) =>
     request.assignedCount > request.completedCount + (request.failedCount ?? 0) + (request.cancelledCount ?? 0)
   ).map((request) => request.id));
+  const hasPendingRequests = activeRequestIds !== "[]";
+  const [feedbackNow, setFeedbackNow] = useState(Date.now);
   const assigned = Math.max(0, used ?? limit - remaining);
   const pending = Math.max(0, assigned - completed);
   const requestAmountLimit = Math.max(1, remaining);
@@ -167,6 +172,13 @@ export function ReactionPanel({
   const statusState = failed > 0 ? "warning" : completed >= limit && limit > 0 ? "complete" : assigned > 0 ? "active" : "ready";
   const progressStyle = { "--reaction-progress": `${progress * 3.6}deg` } as CSSProperties;
   const isValidMessageUrl = /^https:\/\/(?:www\.)?discord(?:app)?\.com\/channels\/.+/i.test(messageDraft.trim());
+
+  useEffect(() => {
+    if (!hasPendingRequests) return;
+    setFeedbackNow(Date.now());
+    const timer = window.setInterval(() => setFeedbackNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [hasPendingRequests]);
 
   useEffect(() => {
     const activeIds = JSON.parse(activeRequestIds) as string[];
@@ -568,12 +580,19 @@ export function ReactionPanel({
               const index = pageStart + pageIndex;
               const requestProgress = request.assignedCount > 0 ? Math.min(100, Math.round((request.completedCount / request.assignedCount) * 100)) : 0;
               const requestPending = Math.max(0, request.assignedCount - request.completedCount - (request.failedCount ?? 0) - (request.cancelledCount ?? 0));
+              const lastProgressAt = Date.parse(request.lastProgressAt || request.createdAt);
+              const stalledMinutes = Number.isFinite(lastProgressAt) ? Math.max(0, Math.floor((feedbackNow - lastProgressAt) / 60_000)) : 0;
+              const hasFailure = (request.failedCount ?? 0) > 0;
+              const feedback = hasFailure ? request.failureMessages?.[0] ?? `${request.failedCount} reactions failed. No further detail is available.`
+                : requestPending > 0 ? `${request.pendingMessage ?? "Queued. Waiting for reaction processing."}${stalledMinutes >= 2 ? ` No progress update for ${stalledMinutes} min.` : ""}` : null;
+              const feedbackTone = hasFailure ? "danger" : request.pendingWarning || stalledMinutes >= 2 ? "warning" : "muted";
               return (
                 <div key={request.id} className="monitor-reaction-history-row">
                   <span className="monitor-reaction-history-index">{String(requests.length - index).padStart(2, "0")}</span>
                   <span className="monitor-reaction-history-copy">
                     <strong>{request.requestedCount} reactions{request.emojis?.includes(REACTION_MIXED_VALUE) ? " · Mixed" : request.emojis?.length ? ` · ${request.emojis.map(formatReactionEmoji).join(" ")}` : request.emojiCount ? ` · ${request.emojiCount} emoji` : ""}</strong>
                     <small>{formatReactionDate(request.createdAt)}</small>
+                    {feedback ? <small className="monitor-reaction-history-feedback" data-tone={feedbackTone} role="status">{feedbackTone !== "muted" ? <TriangleAlert aria-hidden="true" /> : <Clock3 aria-hidden="true" />}{feedback}</small> : null}
                     {request.autoStopReason ? <small className="monitor-reaction-history-stop">{request.autoStopReason}</small> : null}
                   </span>
                   <span className="monitor-reaction-history-progress">

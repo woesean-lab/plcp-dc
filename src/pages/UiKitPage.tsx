@@ -643,21 +643,35 @@ function ReactionExample({ locked = false }: { locked?: boolean }) {
   const [count, setCount] = useState(1);
   const [emojis, setEmojis] = useState<string[]>([REACTION_MIXED_VALUE]);
   const [requests, setRequests] = useState<ReactionPanelRequest[]>([]);
+  const [feedbackSample, setFeedbackSample] = useState("none");
   const [resetsAt] = useState(() => {
     const day = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
     return new Date(Date.parse(`${day}T00:00:00+03:00`) + 86_400_000).toISOString();
   });
-  return <ReactionPanel collapsible resetsAt={resetsAt}
-    limit={500} completed={15} used={15} failed={0} remaining={485} eligibleMembers={locked ? 0 : 500}
+  const sampleFailed = feedbackSample === "failed";
+  const sampleTime = new Date(Date.now() - (feedbackSample === "stalled" ? 5 * 60_000 : 10_000)).toISOString();
+  const sampleMessage = feedbackSample === "retrying" ? "The member connection timed out. Another attempt is queued."
+    : feedbackSample === "connecting" ? "Connecting a member before sending the reaction."
+    : "Queued. Waiting for reaction processing.";
+  const previewRequests: ReactionPanelRequest[] = feedbackSample === "none" ? requests : [{ id: "feedback-sample", messageLink: "https://discord.com/channels/1/2/3", requestedCount: 1, assignedCount: 1,
+    completedCount: 0, failedCount: sampleFailed ? 1 : 0, createdAt: sampleTime, pendingMessage: sampleMessage, pendingWarning: feedbackSample === "retrying",
+    failureMessages: sampleFailed ? ["Members cannot access this message or add reactions."] : undefined }];
+  const previewCompleted = 15 + previewRequests.reduce((total, request) => total + request.completedCount, 0);
+  const previewPending = previewRequests.reduce((total, request) => total + Math.max(0, request.assignedCount - request.completedCount - (request.failedCount ?? 0) - (request.cancelledCount ?? 0)), 0);
+  return <div className="ui-ref-stack"><div className="ui-ref-row"><FilterDropdown label="Request feedback" value={feedbackSample} onChange={setFeedbackSample} options={[
+    { value: "none", label: "Interactive sample" }, { value: "queued", label: "Queued" }, { value: "connecting", label: "Connecting" },
+    { value: "retrying", label: "Retrying after error" }, { value: "stalled", label: "No progress update" }, { value: "failed", label: "Failed" }
+  ]} /></div><ReactionPanel collapsible resetsAt={resetsAt}
+    limit={500} completed={previewCompleted} used={previewCompleted + previewPending} failed={previewRequests.reduce((total, request) => total + (request.failedCount ?? 0), 0)} remaining={Math.max(0, 500 - previewCompleted - previewPending)} eligibleMembers={locked ? 0 : 500}
     requestEnabled={!locked} lockReason={locked ? "No members are currently available to react." : undefined}
     onEditLimit={() => toast.success("Sample reaction settings previewed")} limitActionLabel="Manage reactions"
-    messageDraft={message} countDraft={count} selectedEmojis={emojis} saving={false} requests={requests}
+    messageDraft={message} countDraft={count} selectedEmojis={emojis} saving={false} requests={previewRequests}
     onMessageChange={setMessage} onCountChange={setCount} onEmojiSelectionChange={setEmojis}
-    onCancelPending={(id) => setRequests((current) => current.map((request) => !id || request.id === id ? { ...request, cancelledCount: request.assignedCount } : request))}
+    onCancelPending={(id) => { setFeedbackSample("none"); setRequests((current) => current.map((request) => !id || request.id === id ? { ...request, cancelledCount: Math.max(0, request.assignedCount - request.completedCount - (request.failedCount ?? 0)) } : request)); }}
     onSubmit={() => {
       setRequests((current) => [...current, { id: `sample-${current.length}`, messageLink: message, requestedCount: count, assignedCount: count, completedCount: 0, emojis, createdAt: new Date().toISOString() }]);
-      toast.success("Sample reaction request previewed");
-    }} />;
+      setFeedbackSample("none"); toast.success("Sample reaction request previewed");
+    }} /></div>;
 }
 
 export default function UiKitPage() {

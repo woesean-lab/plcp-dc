@@ -3574,6 +3574,7 @@ async function processDiscordOnlinerWorkerCommands() {
 }
 
 async function updateCommunityReactionResult(job, fields) {
+  fields = { ...fields, reactionUpdatedAt: new Date().toISOString() };
   const client = await pool.connect();
   try {
     await client.query("BEGIN");

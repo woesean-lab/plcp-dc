@@ -23,6 +23,24 @@ function render(props) {
   }));
 }
 
+test("request history displays queued, stalled, retry and failure explanations in the actual panel", () => {
+  const base = { id: "feedback", messageLink: "https://discord.com/channels/1/2/3", requestedCount: 1, assignedCount: 1, completedCount: 0, createdAt: new Date().toISOString() };
+  const history = request => render({ limit: 50, completed: 0, remaining: 49, requests: [request] });
+  assert.match(history(base), /Queued\. Waiting for reaction processing\./);
+  const waiting = history({ ...base, createdAt: new Date(Date.now() - 5 * 60_000).toISOString() });
+  assert.match(waiting, /No progress update for 5 min\./);
+  assert.match(waiting, /monitor-reaction-history-feedback" data-tone="warning"/);
+  const retry = history({ ...base, pendingMessage: "The member connection timed out. Another attempt is queued.", pendingWarning: true });
+  assert.match(retry, /The member connection timed out/);
+  const failed = history({ ...base, failedCount: 1, failureMessages: ["Members cannot access this message or add reactions."] });
+  assert.match(failed, /Members cannot access this message or add reactions\./);
+  assert.match(failed, /Show 1 failed reaction details/);
+  assert.match(failed, /monitor-reaction-history-feedback" data-tone="danger"/);
+  assert.equal(history({ ...base, completedCount: 1 }).includes("Queued. Waiting"), false);
+  assert.equal(history({ ...base, cancelledCount: 1 }).includes("No progress update"), false);
+  assert.equal(history({ ...base, lastProgressAt: new Date().toISOString(), createdAt: "2020-01-01" }).includes("No progress update"), false);
+});
+
 test("lowering the cap below usage preserves actual queued and delivered counts in the panel", () => {
   const html = render({ limit: 20, used: 100, completed: 50, remaining: 0 });
   const pending = html.match(/data-tone="pending"[\s\S]*?<small>/)?.[0] || "";

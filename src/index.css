@@ -8196,6 +8196,10 @@
 .monitor-reaction-history-copy strong { font-size: 10px; font-weight: 650; }
 .monitor-reaction-history-copy small { margin-top: 2px; color: var(--app-subtle); font-size: 8px; }
 .monitor-reaction-history-copy .monitor-reaction-history-stop { overflow: hidden; color: var(--app-danger-text); text-overflow: ellipsis; white-space: nowrap; }
+.monitor-reaction-history-copy .monitor-reaction-history-feedback { display: flex; align-items: flex-start; gap: 5px; overflow: visible; white-space: normal; overflow-wrap: anywhere; color: var(--app-muted); font-size: 10px; line-height: 1.5; }
+.monitor-reaction-history-feedback > svg { width: 12px; height: 12px; flex-shrink: 0; margin-top: 1px; }
+.monitor-reaction-history-copy .monitor-reaction-history-feedback[data-tone="warning"] { color: var(--app-accent-bright); }
+.monitor-reaction-history-copy .monitor-reaction-history-feedback[data-tone="danger"] { color: var(--app-danger); }
 .monitor-reaction-history-progress { display: grid; grid-template-columns: minmax(50px, 1fr) auto; align-items: center; gap: 7px; }
 .monitor-reaction-history-progress > span { height: 4px; overflow: hidden; border-radius: 99px; background: rgba(255,255,255,.07); }
 .monitor-reaction-history-progress i { display: block; height: 100%; border-radius: inherit; background: var(--app-accent); }

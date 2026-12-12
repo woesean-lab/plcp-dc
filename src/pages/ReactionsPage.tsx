@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { extractBotInviteFromError } from "../lib/bot-invite";
 import { cancelReactionWorkspaceRequest, checkReactionWorkspaceMembers, createReactionWorkspaceRequest, getReactionWorkspaceMemberCheckProgress, inspectReactionWorkspace } from "../lib/integration";
 import type { ReactionMemberCheckProgress, ReactionWorkspaceSummary } from "../types";
+import { getReactionRequestFeedback } from "../../shared/reaction-request-feedback.mjs";
 
 const DISCORD_MESSAGE_LINK = /^https:\/\/(?:www\.)?discord(?:app)?\.com\/channels\/\d{16,22}\/\d{16,22}\/\d{16,22}(?:[/?#].*)?$/i;
 const PAGE_SKELETON_DELAY = 300;
@@ -77,6 +78,7 @@ function toPanelRequests(summary: ReactionWorkspaceSummary): ReactionPanelReques
       completedCount: assignments.filter((assignment) => assignment.reactionState === "completed").length,
       failedCount: failedAssignments.length,
       cancelledCount: assignments.filter((assignment) => assignment.reactionState === "cancelled").length,
+      ...getReactionRequestFeedback(request),
       failureMessages: [...new Set(failedAssignments.map((assignment) => `${assignment.reactionEmoji ?? "Reaction"}${assignment.discordUserId ? ` · ${assignment.discordUserId}` : ""}: ${assignment.reactionDetails || "Discord returned no detail."}`))]
     };
   });
