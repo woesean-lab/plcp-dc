@@ -53,6 +53,38 @@ test("a live 429 blocks queued reads in its own authorization scope only", async
   assert.equal((await gate.read("invites/shared", bot, async () => reply())).response.status, 200);
 });
 
+test("a cached wait identifies its upstream response without recording credentials or invite codes", async () => {
+  const now = Date.parse("2026-12-12T00:00:00Z");
+  const gate = createDiscordInviteReadGate({ now: () => now });
+  const options = { headers: { Authorization: "Bot private-token" } };
+  const read = { "Retry-After": "76515", "X-RateLimit-Scope": "shared", "X-RateLimit-Reset-After": "15" };
+  await gate.read("invites/private-code", options, async () => reply(429, { retry_after: 76514.5 }, read));
+
+  await assert.rejects(gate.read("invites/private-code", options, () => assert.fail("Request attempted during cooldown")), {
+    statusCode: 429,
+    retryAfterSeconds: 76515,
+    inviteCooldown: {
+      authentication: "authenticated",
+      upstreamStatus: 429,
+      scope: "shared",
+      receivedAt: new Date(now).toISOString(),
+      retryAt: new Date(now + 76_515_000).toISOString(),
+      retryAfterHeaderSeconds: 76515,
+      retryAfterBodySeconds: 76514.5,
+      resetAfterSeconds: 15,
+      resetEpochSeconds: null
+    }
+  });
+
+  await gate.read("invites/private-code", {}, async () => reply(200, {}, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset-After": "30" }));
+  await assert.rejects(gate.read("invites/another", {}, () => assert.fail("Request attempted during cooldown")), error => {
+    assert.equal(error.inviteCooldown.authentication, "anonymous");
+    assert.equal(error.inviteCooldown.upstreamStatus, 200);
+    assert.equal(error.inviteCooldown.resetAfterSeconds, 30);
+    return true;
+  });
+});
+
 test("only a confirmed unknown invite is cached for one minute", async () => {
   let clock = 1_000;
   const gate = createDiscordInviteReadGate({ now: () => clock });

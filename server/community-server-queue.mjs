@@ -1,6 +1,15 @@
 import { COMMUNITY_SERVER_QUEUE_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
 
 const pending = ["PROCESS", "RECOVERING", "WAITING", "PAUSED", "INVITES PAUSED"];
+const missingInviteCode = "discord_invite_not_found";
+const missingInviteStatuses = ["PAUSED", "WAITING", "RECOVERING"];
+const liveOrderWorker = "EXISTS (SELECT 1 FROM community_order_worker_leases w WHERE w.order_id = o.uniqid AND w.expires_at > NOW())";
+
+function holdsQueuePosition(order, workerLive = false) {
+  const status = String(order?.status).toUpperCase();
+  return pending.includes(status) && (workerLive || !missingInviteStatuses.includes(status) || order.waitingCode !== missingInviteCode);
+}
+
 export const COMMUNITY_SERVER_QUEUE_SQL = `
   CREATE TABLE IF NOT EXISTS community_server_delivery_leases (
     server_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, owner_token TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL
@@ -19,27 +28,27 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
       if (!transactionOpen) await client.query("BEGIN");
       const initial = (await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [orderId])).rows[0]?.payload;
       const serverId = String(initial?.serverId ?? "").trim();
-      if (!initial || initial.provider !== "community" || !pending.includes(String(initial.status).toUpperCase())) {
+      if (!initial || initial.provider !== "community" || !holdsQueuePosition(initial)) {
         await commit(); return { order: initial, claimed: false, serverId };
       }
       if (!/^\d{16,22}$/.test(serverId)) throw Object.assign(new Error("Resolve the Discord server before starting member delivery."), { statusCode: 409 });
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`community-server-queue:${serverId}`]);
       const order = (await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [orderId])).rows[0]?.payload;
-      if (!order || order.serverId !== initial.serverId || !pending.includes(String(order.status).toUpperCase())) {
+      if (!order || order.serverId !== initial.serverId || !holdsQueuePosition(order)) {
         await commit(); return { order, claimed: false, serverId };
       }
-      const lease = (await client.query(`SELECT l.*, l.expires_at > NOW() AS live, o.payload AS holder
+      const lease = (await client.query(`SELECT l.*, l.expires_at > NOW() AS live, ${liveOrderWorker} AS worker_live, o.payload AS holder
         FROM community_server_delivery_leases l LEFT JOIN tracked_orders o ON o.uniqid = l.order_id
         WHERE l.server_id = $1 FOR UPDATE OF l`, [serverId])).rows[0];
       // An expired worker's unfinished order keeps its place while recovery starts.
       // A live worker keeps the server until cleanup finishes, even after cancellation.
-      let head = lease && (lease.live || (lease.holder?.serverId === serverId && pending.includes(String(lease.holder.status).toUpperCase()))) ? lease.order_id : null;
+      let head = lease && (lease.live || (lease.holder?.serverId === serverId && holdsQueuePosition(lease.holder, lease.worker_live))) ? lease.order_id : null;
       if (!head) {
         head = (await client.query(`SELECT o.uniqid FROM tracked_orders o
           WHERE o.payload->>'provider' = 'community' AND o.payload->>'serverId' = $1
             AND UPPER(o.payload->>'status') = ANY($2::text[])
-          ORDER BY EXISTS (SELECT 1 FROM community_order_worker_leases w WHERE w.order_id = o.uniqid AND w.expires_at > NOW()) DESC,
-            o.created_at ASC, o.uniqid ASC LIMIT 1`, [serverId, pending])).rows[0]?.uniqid;
+            AND (UPPER(o.payload->>'status') <> ALL($4::text[]) OR o.payload->>'waitingCode' IS DISTINCT FROM $3 OR ${liveOrderWorker})
+          ORDER BY ${liveOrderWorker} DESC, o.created_at ASC, o.uniqid ASC LIMIT 1`, [serverId, pending, missingInviteCode, missingInviteStatuses])).rows[0]?.uniqid;
       }
       let next = order;
       if (head && (head !== orderId || (queueIfBusy && lease?.live)) && ["PROCESS", "RECOVERING", "WAITING"].includes(String(order.status).toUpperCase())) {
@@ -90,20 +99,23 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
       return result.rowCount > 0;
     },
     async release(serverId, orderId, ownerToken) {
-      // Keep an unfinished head's place through pause/restart, without an active lease.
+      // Keep an unfinished head's place through pause/restart once its worker stops.
+      // An order that needs a replacement invite yields the server after worker cleanup.
       await pool.query("UPDATE community_server_delivery_leases SET expires_at = NOW() WHERE server_id = $1 AND order_id = $2 AND owner_token = $3", [serverId, orderId, ownerToken]);
       await pool.query(`DELETE FROM community_server_delivery_leases l
         WHERE l.server_id = $1 AND l.order_id = $2 AND l.owner_token = $3
           AND NOT EXISTS (SELECT 1 FROM tracked_orders o WHERE o.uniqid = l.order_id
-            AND o.payload->>'serverId' = l.server_id AND UPPER(o.payload->>'status') = ANY($4::text[]))`,
-      [serverId, orderId, ownerToken, pending]);
+            AND o.payload->>'serverId' = l.server_id AND UPPER(o.payload->>'status') = ANY($4::text[])
+            AND (UPPER(o.payload->>'status') <> ALL($6::text[]) OR o.payload->>'waitingCode' IS DISTINCT FROM $5 OR ${liveOrderWorker}))`,
+      [serverId, orderId, ownerToken, pending, missingInviteCode, missingInviteStatuses]);
     },
     async waiting() {
-      const result = await pool.query(`SELECT DISTINCT ON (payload->>'serverId') payload FROM tracked_orders
-        WHERE payload->>'provider' = 'community' AND (
-          (payload->>'status' = 'WAITING' AND payload->>'waitingCode' IN ($1, 'invite_replaced'))
-          OR (payload->>'status' = 'RECOVERING' AND payload->>'waitingCode' = 'server_queue_ready'))
-        ORDER BY payload->>'serverId', created_at ASC, uniqid ASC`, [COMMUNITY_SERVER_QUEUE_CODE]);
+      const result = await pool.query(`SELECT DISTINCT ON (o.payload->>'serverId') o.payload FROM tracked_orders o
+        LEFT JOIN community_server_delivery_leases l ON l.server_id = o.payload->>'serverId' AND l.order_id = o.uniqid
+        WHERE o.payload->>'provider' = 'community' AND (
+          (o.payload->>'status' = 'WAITING' AND o.payload->>'waitingCode' IN ($1, 'invite_replaced'))
+          OR (o.payload->>'status' = 'RECOVERING' AND o.payload->>'waitingCode' IN ('server_queue_ready', 'server_restart_resume')))
+        ORDER BY o.payload->>'serverId', (l.order_id IS NOT NULL) DESC, o.created_at ASC, o.uniqid ASC`, [COMMUNITY_SERVER_QUEUE_CODE]);
       return result.rows.map(row => row.payload);
     }
   };

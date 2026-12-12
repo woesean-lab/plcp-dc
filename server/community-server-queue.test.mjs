@@ -46,6 +46,7 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
   };
   const read = async id => (await query("SELECT payload FROM tracked_orders WHERE uniqid=$1", [id])).rows[0].payload;
   const status = (id, value) => query("UPDATE tracked_orders SET payload=jsonb_set(payload,'{status}',to_jsonb($2::text)) WHERE uniqid=$1", [id, value]);
+  const patchOrder = (id, changes) => query("UPDATE tracked_orders SET payload=payload || $2::jsonb WHERE uniqid=$1", [id, JSON.stringify(changes)]);
   const reset = () => db.exec("TRUNCATE tracked_orders, community_server_delivery_leases, community_order_worker_leases");
   try {
     await t.test("simultaneous Online/Offline orders share one server slot and retain progress", async () => {
@@ -93,6 +94,81 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       assert.equal((await queue.acquire("second", "b")).claimed, true);
       const third = await queue.prepare(await read("third"));
       assert.equal(isCommunityServerQueued(third), true); assert.equal(third.queuedBehindOrderId, "second");
+    });
+    await reset();
+    await t.test("a stopped order that needs a new invite yields its slot without losing progress", async () => {
+      const blocked = await seed("missing", { status: "PAUSED", waitingCode: "discord_invite_not_found" });
+      const next = await seed("next", { status: "WAITING", waitingCode: "server_order_queue", queuedBehindOrderId: "missing" }, 1);
+      const ready = await queue.prepare(next);
+      assert.equal(ready.status, "RECOVERING");
+      assert.equal(ready.queuedBehindOrderId, null);
+      assert.deepEqual(await read("missing"), blocked);
+      await status("next", "PROCESS");
+      assert.equal((await queue.acquire("next", "owner")).claimed, true);
+
+      await patchOrder("missing", { status: "WAITING", waitingCode: "invite_replaced" });
+      const requeued = await queue.prepare(await read("missing"));
+      assert.equal(isCommunityServerQueued(requeued), true);
+      assert.equal(requeued.queuedBehindOrderId, "next");
+      assert.equal(requeued.added, blocked.added);
+      assert.deepEqual(requeued.communityResults, blocked.communityResults);
+      await status("next", "COMPLETED");
+      await queue.release(guild, "next", "owner");
+      assert.equal((await queue.prepare(requeued)).status, "RECOVERING");
+    });
+    await reset();
+    await t.test("legacy waiting and recovering orders with a missing invite also yield their slot", async () => {
+      for (const blockedStatus of ["WAITING", "RECOVERING"]) {
+        await reset();
+        const blocked = await seed("missing", { status: blockedStatus, waitingCode: "discord_invite_not_found" });
+        const next = await seed("next", { status: "WAITING", waitingCode: "server_order_queue" }, 1);
+        assert.equal((await queue.prepare(next)).status, "RECOVERING");
+        assert.deepEqual(await read("missing"), blocked);
+      }
+    });
+    await reset();
+    await t.test("a stopped worker holds the server through guild and order lease cleanup", async () => {
+      for (const cleanup of ["stale guild lease", "released guild lease", "no guild lease"]) {
+        await reset();
+        await seed("missing");
+        await seed("next", {}, 1);
+        assert.equal((await queue.acquire("missing", "owner")).claimed, true);
+        await query("INSERT INTO community_order_worker_leases VALUES ('missing','owner',NOW()+INTERVAL '60 seconds')");
+        await patchOrder("missing", { status: "PAUSED", waitingCode: "discord_invite_not_found" });
+        assert.equal((await queue.acquire("next", "next-owner")).claimed, false, "the live guild lease is exclusive");
+
+        await query("UPDATE community_server_delivery_leases SET expires_at=NOW()-INTERVAL '1 second'");
+        if (cleanup === "no guild lease") await query("DELETE FROM community_server_delivery_leases WHERE order_id='missing'");
+        assert.equal((await queue.prepare(await read("next"))).queuedBehindOrderId, "missing", "the live order worker is still cleaning up");
+
+        await query("DELETE FROM community_order_worker_leases WHERE order_id='missing'");
+        if (cleanup === "released guild lease") {
+          await queue.release(guild, "missing", "owner");
+          assert.equal((await query("SELECT * FROM community_server_delivery_leases")).rows.length, 0);
+        }
+        assert.equal((await queue.prepare(await read("next"))).status, "RECOVERING");
+        assert.equal((await read("missing")).status, "PAUSED");
+        await status("next", "PROCESS");
+        assert.equal((await queue.acquire("next", "next-owner")).claimed, true);
+      }
+    });
+    await reset();
+    await t.test("background recovery retries the previous lease holder before an older queued order", async () => {
+      await seed("recovering", {}, 1);
+      assert.equal((await queue.acquire("recovering", "interrupted")).claimed, true);
+      await seed("older", { status: "WAITING", waitingCode: "server_order_queue" });
+      await patchOrder("recovering", { status: "RECOVERING", waitingCode: "server_restart_resume" });
+      await query("UPDATE community_server_delivery_leases SET expires_at=NOW()-INTERVAL '1 second'");
+      await seed("other-recovery", { serverId: otherGuild, status: "RECOVERING", waitingCode: "server_restart_resume" });
+
+      const attempts = [];
+      const scope = { communityRecoveryRunning: false, pool, communityServerQueue: queue,
+        activateWaitingCommunityOrder: async order => attempts.push(order.uniqid), console };
+      vm.runInNewContext(code("recoverInterruptedCommunityOrders") + ";this.recover=recoverInterruptedCommunityOrders;", scope);
+      await scope.recover();
+      await scope.recover();
+      assert.deepEqual(attempts, ["recovering", "other-recovery", "recovering", "other-recovery"]);
+      assert.equal(isCommunityServerQueued(await read("older")), true);
     });
     await reset();
     await t.test("live cancelled workers hold their slot until cleanup; terminal orders never block afterward", async () => {

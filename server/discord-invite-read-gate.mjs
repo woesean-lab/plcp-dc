@@ -85,11 +85,30 @@ export function createDiscordInviteReadGate({ now = Date.now } = {}) {
 
       const work = scope.tail.then(async () => {
         const startedAt = now();
-        if (scope.limitedUntil > startedAt) throw createDiscordInviteRateLimitError(scope.limitedUntil, startedAt);
+        if (scope.limitedUntil > startedAt) {
+          const error = createDiscordInviteRateLimitError(scope.limitedUntil, startedAt);
+          error.inviteCooldown = scope.cooldown;
+          throw error;
+        }
 
         const value = await perform(canonicalPath);
         const receivedAt = now();
         scope.limitedUntil = discordInviteCooldownUntil(value.response, value.payload, receivedAt);
+        scope.cooldown = null;
+        if (scope.limitedUntil > receivedAt) {
+          const discordScope = readHeader(value.response, "x-ratelimit-scope");
+          scope.cooldown = {
+            authentication: headers.get("authorization") ? "authenticated" : "anonymous",
+            upstreamStatus: value.response.status,
+            scope: ["user", "global", "shared"].includes(discordScope) ? discordScope : null,
+            receivedAt: new Date(receivedAt).toISOString(),
+            retryAt: new Date(scope.limitedUntil).toISOString(),
+            retryAfterHeaderSeconds: parseSeconds(readHeader(value.response, "retry-after")),
+            retryAfterBodySeconds: parseSeconds(value.payload?.retry_after),
+            resetAfterSeconds: parseSeconds(readHeader(value.response, "x-ratelimit-reset-after")),
+            resetEpochSeconds: parseSeconds(readHeader(value.response, "x-ratelimit-reset"))
+          };
+        }
         const unknownInvite = value.response.status === 404 && value.payload?.code === 10006;
         if (value.response.ok || unknownInvite) {
           const ttl = value.response.ok ? successfulReadTtlMs : unknownInviteTtlMs;
