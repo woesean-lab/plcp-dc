@@ -52,6 +52,10 @@ export function customerReactionMemberEligible(order, member, now = Date.now()) 
   return activePortion(allocation, now);
 }
 
+export function isCustomerReactionDeliveryReady(order) {
+  return ["PARTIAL", "COMPLETED", "INVITES PAUSED"].includes(String(order?.status ?? "").toUpperCase());
+}
+
 export function getCustomerReactionSummary(order, now = Date.now()) {
   const limit = Number.isSafeInteger(order?.reactionDailyLimit) && order.reactionDailyLimit > 0 ? order.reactionDailyLimit : 0;
   const active = portions(order).filter((portion) => activePortion(portion, now));
@@ -86,7 +90,7 @@ export function getCustomerReactionSummary(order, now = Date.now()) {
     enabled, disabled,
     settingsRevision: Number.isSafeInteger(order?.reactionSettingsRevision) && order.reactionSettingsRevision >= 0 ? order.reactionSettingsRevision : 0,
     canConfigure: order?.provider === "community" && active.length > 0,
-    ready: ["PARTIAL", "COMPLETED"].includes(String(order?.status).toUpperCase()),
+    ready: isCustomerReactionDeliveryReady(order),
     dailyLimit: limit, todayLimit, firstDay, firstDayLimit, enabledAt: enabledAt || null, totalUsed,
     used, remaining: enabled ? Math.max(0, todayLimit - used) : 0,
     completed: todayRequests.reduce((total, request) => total + request.completedCount, 0),

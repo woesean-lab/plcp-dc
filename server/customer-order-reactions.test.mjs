@@ -26,6 +26,15 @@ test("customer reactions require order opt-in, category permission and active su
   assert.equal(customerReactionMemberEligible(base, { ...base.communityResults[0], allocationId: "unrelated" }, now), false);
 });
 
+test("reaction readiness includes Invites paused while other unfinished delivery states remain locked", () => {
+  for (const status of ["COMPLETED", "PARTIAL", "INVITES PAUSED", "invites paused"]) {
+    assert.equal(getCustomerReactionSummary({ ...base, status }, now).ready, true);
+  }
+  for (const status of ["PROCESS", "WAITING", "RECOVERING", "PAUSED", "ERROR", "CANCELLED", undefined]) {
+    assert.equal(getCustomerReactionSummary({ ...base, status }, now).ready, false);
+  }
+});
+
 test("daily limits reset at midnight in Türkiye and count only customer reservations", () => {
   const order = { ...base, reactionRequests: [request(["completed", "pending", "failed", "cancelled"]), request(["completed"], "2026-11-19T20:00:00Z"), request(["pending"], undefined, "admin")] };
   const summary = getCustomerReactionSummary(order, now);
@@ -208,6 +217,48 @@ function endpoint(initial = base, hydrate = (order) => order) {
   }
   return { send, jobs, payload: () => payload, assignedMembers: () => assignedMembers };
 }
+
+test("Invites paused accepts public and admin customer requests using only eligible delivered members and the existing allowance", async () => {
+  for (const admin of [false, true]) {
+    const order = { ...base, status: "INVITES PAUSED", communityResults: [
+      base.communityResults[0],
+      { ...base.communityResults[0], discordUserId: "queued", state: "queued" },
+      { ...base.communityResults[0], discordUserId: "joining", state: "joining" },
+      { ...base.communityResults[0], discordUserId: "failed", state: "failed" },
+      { ...base.communityResults[0], discordUserId: "removed", membershipStatus: "removed" }
+    ] };
+    const api = endpoint(order);
+    const result = await api.send(1, { admin, customerAllowance: admin });
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(api.assignedMembers().map(member => member.discordUserId), ["one"]);
+    assert.equal(api.jobs.length, 1);
+    assert.equal(getCustomerReactionSummary(api.payload()).remaining, 49);
+    assert.equal(api.payload().status, "INVITES PAUSED", "reaction submission must not resume member delivery");
+  }
+});
+
+test("Invites paused does not bypass disabled access, support expiry, available members, quota or server validation", async () => {
+  const paused = { ...base, status: "INVITES PAUSED" };
+  const denied = [
+    [{ ...paused, reactionDisabled: true }, 1, {}, 403],
+    [{ ...paused, reactionDailyLimit: 0 }, 1, {}, 403],
+    [{ ...paused, categoryAllocations: [{ ...base.categoryAllocations[0], expiredAt: "2020-01-01" }] }, 1, {}, 403],
+    [{ ...paused, communityResults: [{ ...base.communityResults[0], state: "queued" }] }, 1, {}, 409],
+    [paused, 51, {}, 400],
+    [paused, 1, { messageLink: "other-server" }, 400]
+  ];
+  for (const [order, count, options, expected] of denied) {
+    const api = endpoint(order);
+    assert.equal((await api.send(count, options)).statusCode, expected);
+    assert.equal(api.jobs.length, 0);
+    assert.equal(api.payload().reactionRequests.length, 0);
+  }
+  for (const status of ["PROCESS", "WAITING", "RECOVERING", "PAUSED"]) {
+    const api = endpoint({ ...base, status });
+    assert.equal((await api.send(1)).statusCode, 409);
+    assert.equal(api.jobs.length, 0);
+  }
+});
 
 test("customer requests use a manually raised first-day cap and respect a subsequent decrease", async (t) => {
   t.mock.method(Date, "now", () => now);

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getCustomerReactionSummary, customerReactionMemberEligible } from "./customer-order-reactions.mjs";
+import { getCustomerReactionSummary, customerReactionMemberEligible, isCustomerReactionDeliveryReady } from "./customer-order-reactions.mjs";
 
 export function createCommunityReactionMessageHandler({ pool, parseDiscordMessageLink, communityReactionEmojiLimit, isCommunityReactionEmoji, isCommunityCustomReactionSelector, createNaturalCommunityReactionAssignments, sanitizePublicCommunityOrder, hydrateCommunityOrderCategories }) {
   return async function updateCommunityReactionMessage(req, res, next) {
@@ -25,9 +25,9 @@ export function createCommunityReactionMessageHandler({ pool, parseDiscordMessag
       await client.query("ROLLBACK");
       return res.status(404).json({ message: "Members order could not be found." });
     }
-    if (!["PARTIAL", "COMPLETED"].includes(String(order.status ?? "").toUpperCase())) {
+    if (!isCustomerReactionDeliveryReady(order)) {
       await client.query("ROLLBACK");
-      return res.status(409).json({ message: "Reaction requests become available after member delivery is completed or partial." });
+      return res.status(409).json({ message: "Reaction requests are available when member delivery is completed, partial or invites paused." });
     }
     if (reactionMessage.guildId !== String(order.serverId ?? "")) {
       await client.query("ROLLBACK");
