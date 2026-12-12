@@ -49,7 +49,10 @@ export function extractDiscordInviteCode(value: string) {
   return null;
 }
 
-export async function resolveDiscordGuildInfo(value: string, { fresh = false }: { fresh?: boolean } = {}): Promise<DiscordGuildResolution> {
+export async function resolveDiscordGuildInfo(
+  value: string,
+  { fresh = false, joinMethod }: { fresh?: boolean; joinMethod?: "create_invite" } = {}
+): Promise<DiscordGuildResolution> {
   const trimmed = value.trim();
   if (!trimmed) {
     throw new Error("Server ID or Discord invite link is required.");
@@ -71,7 +74,7 @@ export async function resolveDiscordGuildInfo(value: string, { fresh = false }: 
       method: "POST",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ value: inviteCode, fresh })
+      body: JSON.stringify({ value: inviteCode, fresh, joinMethod })
     });
   } catch {
     throw new Error("The server could not be reached. Please try again.");

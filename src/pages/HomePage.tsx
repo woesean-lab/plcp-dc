@@ -3064,7 +3064,10 @@ export default function HomePage() {
     const targetId = String(payload.id ?? "").trim();
     const payloadIsBoost = isBoostService(payload.service);
     const payloadIsCommunity = isCommunityService(payload.service);
-    const resolvedBeforeCreate = await resolveDiscordGuildInfo(targetId, { fresh: true });
+    const resolvedBeforeCreate = await resolveDiscordGuildInfo(targetId, {
+      fresh: true,
+      joinMethod: payloadIsCommunity && payload.joinMethod === "create_invite" ? payload.joinMethod : undefined
+    });
     if (!payload.allowAgeRestricted && resolvedBeforeCreate.ageRestricted !== false) {
       throw new Error(resolvedBeforeCreate.ageRestricted === true ? DISCORD_AGE_RESTRICTION_MESSAGE : DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE);
     }

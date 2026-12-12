@@ -276,12 +276,14 @@ async function resolveDiscordInviteFromWebPage(inviteCode) {
   };
 }
 
-async function persistDiscordInviteResolution(queryable, inviteCode, resolved) {
+async function persistDiscordInviteResolution(queryable, inviteCode, resolved, { apiVerified = false } = {}) {
   const previous = discordInviteResolutionCache.get(inviteCode)?.value;
   const definedResolution = Object.fromEntries(Object.entries(resolved).filter(([, value]) => value !== undefined));
   const mergedResolution = resolved.guildId && previous?.guildId === resolved.guildId
     ? { ...previous, ...definedResolution }
     : definedResolution;
+  if (apiVerified) mergedResolution.apiVerified = true;
+  else delete mergedResolution.apiVerified;
   const now = Date.now();
   const cacheEntry = {
     value: mergedResolution,
@@ -376,7 +378,7 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, bot
       if (botToken) {
         try {
           const resolved = await resolveDiscordInviteWithBot(inviteCode, botToken);
-          if (resolved) return persistDiscordInviteResolution(lockClient, inviteCode, resolved);
+          if (resolved) return persistDiscordInviteResolution(lockClient, inviteCode, resolved, { apiVerified: true });
         } catch (error) {
           if (error?.code === "discord_invite_not_found") {
             await persistDiscordInviteResolution(lockClient, inviteCode, { notFound: true });
@@ -478,7 +480,7 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, bot
         bypassesJoinApplication: Number.isInteger(payload?.flags)
           && (payload.flags & DISCORD_INVITE_FLAG_APPLICATION_BYPASS) !== 0
       };
-      return persistDiscordInviteResolution(lockClient, inviteCode, resolved);
+      return persistDiscordInviteResolution(lockClient, inviteCode, resolved, { apiVerified: true });
     } finally {
       if (lockClient) {
         await lockClient.query("SELECT pg_advisory_unlock(hashtext($1))", ["discord-invite-resolution"]).catch(() => {});
@@ -496,24 +498,45 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, bot
   }
 }
 
-const pool = new Pool({
+async function resolveCreateInviteOrderTarget(target, botToken) {
+  const inviteCode = extractDiscordInviteCode(target);
+  if (inviteCode) {
+    const { rows } = await pool.query(
+      "SELECT payload, expires_at FROM discord_invite_resolution_cache WHERE invite_code = $1",
+      [inviteCode]
+    );
+    const cached = rows[0];
+    if (new Date(cached?.expires_at).getTime() > Date.now()) {
+      if (cached.payload?.notFound) throw createDiscordInviteNotFoundError();
+      if (cached.payload?.apiVerified === true && isDiscordGuildId(cached.payload.guildId)) return cached.payload;
+    }
+  }
+  return resolveDiscordInvite(target, { botToken, requireCurrent: true });
+}
+
+const databaseOptions = {
   connectionString: process.env.DATABASE_URL || undefined,
   host: process.env.DATABASE_URL ? undefined : process.env.PGHOST,
   port: process.env.DATABASE_URL ? undefined : Number(process.env.PGPORT ?? 5432),
   user: process.env.DATABASE_URL ? undefined : process.env.PGUSER,
   password: process.env.DATABASE_URL ? undefined : process.env.PGPASSWORD,
   database: process.env.DATABASE_URL ? undefined : process.env.PGDATABASE,
-  max: 5,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000,
   ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: false } : undefined
-});
+};
+const pool = new Pool({ ...databaseOptions, max: 5 });
+// An invite resolve can hold a connection (and its advisory lock) while asking the gate.
+const inviteCooldownPool = new Pool({ ...databaseOptions, max: 1 });
 
 const communityServerQueue = createCommunityServerQueue({ pool, leaseSeconds: communityWorkerLeaseSeconds });
-const discordInviteReadGate = createDiscordInviteReadGate({ pool });
+const discordInviteReadGate = createDiscordInviteReadGate({ pool: inviteCooldownPool });
 
 pool.on("error", (error) => {
   console.error("Unexpected PostgreSQL pool error:", error instanceof Error ? error.message : error);
+});
+inviteCooldownPool.on("error", (error) => {
+  console.error("Discord invite cooldown PostgreSQL pool error:", error instanceof Error ? error.message : error);
 });
 
 const adminAuth = createAdminAuth({ pool, sessionDurationMs,
@@ -4768,14 +4791,14 @@ async function checkDiscordOrderAgeRestriction(target, config = null) {
   } catch { return unknown; }
 }
 
-async function requireDiscordOrderAgeAcknowledgement(req, res, config = null) {
+async function requireDiscordOrderAgeAcknowledgement(req, res, config = null, verifiedServer = null) {
   if (req.body?.allowAgeRestricted !== undefined && typeof req.body.allowAgeRestricted !== "boolean") {
     res.status(400).json({ message: "Choose whether to continue with an age-restricted server." }); return false;
   }
   if (req.body?.allowAgeRestricted === true) return true;
   // Never trust submitted guild metadata or a browser's cached age classification.
-  const age = await checkDiscordOrderAgeRestriction(req.body?.id, config);
-  if (age.ageRestricted === true) {
+  const age = await checkDiscordOrderAgeRestriction(verifiedServer?.guildId ?? req.body?.id, config);
+  if (age.ageRestricted === true || (age.ageRestricted == null && verifiedServer?.ageRestricted === true)) {
     res.status(409).json({ code: "age_restricted", message: DISCORD_AGE_RESTRICTION_MESSAGE }); return false;
   }
   return true;
@@ -12173,7 +12196,9 @@ async function resolveConfiguredCommunityInvite(inviteValue, { allowWaitingForBo
       : await resolveDiscordInviteWithBot(invite, config.botToken)
         ?? await resolveDiscordInvite(invite, { allowWebFallback: normalizedJoinMethod === "create_invite" });
   }
-  serverInfo = await enrichDiscordResolutionWithBotInvite(invite, serverInfo, config.botToken);
+  if (normalizedJoinMethod !== "create_invite" || !resolvedServerInfo) {
+    serverInfo = await enrichDiscordResolutionWithBotInvite(invite, serverInfo, config.botToken);
+  }
   if (normalizedJoinMethod === "directly") {
     const directConfig = normalizeCommunityOAuthConfig({ ...config, guildId: serverInfo.guildId });
     if (serverInfo.guildId !== config.guildId) {
@@ -12413,16 +12438,19 @@ async function createCommunityOrder(req, res, next) {
     if (req.body?.useBotPool && joinMethod === "directly") return res.status(400).json({ message: "Bot pool is available for bot-based join methods." });
     const automaticBot = !req.body?.newBot && joinMethod !== "directly";
     const stockConfig = await getCommunityOAuthConfig();
-    if (!await requireDiscordOrderAgeAcknowledgement(req, res, stockConfig)) return;
-    let submittedServer = normalizeSubmittedDiscordResolution(req.body);
-    if (automaticBot && !submittedServer && !isDiscordGuildId(String(req.body?.id || ""))) submittedServer = await resolveDiscordInviteWithBot(req.body?.id, stockConfig.botToken) ?? await resolveDiscordInvite(req.body?.id, { allowWebFallback: true });
+    const target = String(req.body?.id ?? "").trim();
+    const verifiedServer = joinMethod === "create_invite" && !isDiscordGuildId(target)
+      ? await resolveCreateInviteOrderTarget(target, stockConfig.botToken) : null;
+  if (!await requireDiscordOrderAgeAcknowledgement(req, res, stockConfig, verifiedServer)) return;
+  let submittedServer = joinMethod === "create_invite" ? verifiedServer : normalizeSubmittedDiscordResolution(req.body);
+    if (automaticBot && !submittedServer && !isDiscordGuildId(target)) submittedServer = await resolveDiscordInviteWithBot(target, stockConfig.botToken) ?? await resolveDiscordInvite(target, { allowWebFallback: true });
     const { defaultUseForNewOrders } = automaticBot ? await botOrderSettings.read(stockConfig) : { defaultUseForNewOrders: false };
     const assignment = automaticBot ? await communityBotPool.acquire({ orderId: uniqid, amount, includeDefault: defaultUseForNewOrders,
       stockAllocations: Array.isArray(req.body?.categoryAllocations) && req.body.categoryAllocations.length
         ? req.body.categoryAllocations.map(item => ({ categoryId: parseCommunityCategoryId(item.categoryId), amount: Number(item.amount) }))
         : [{ categoryId: parseCommunityCategoryId(req.body?.categoryId ?? getCommunityStockTypeFromService(service)), amount }],
-      excludedUserIds: isDiscordGuildId(String(submittedServer?.guildId || req.body?.id || ""))
-        ? await loadCommunityUnavailableUserIds(pool,String(submittedServer?.guildId || req.body.id)) : [],
+      excludedUserIds: isDiscordGuildId(submittedServer?.guildId || target)
+        ? await loadCommunityUnavailableUserIds(pool, submittedServer?.guildId || target) : [],
       accountTokenOnly: joinMethod !== "create_invite",
       base: stockConfig, redirectUri: `${req.protocol}://${req.get("host")}/api/community/oauth/callback`
     }) : req.body?.newBot ? await orderBotService.prepare(req.body.newBot, stockConfig, {
@@ -12432,7 +12460,7 @@ async function createCommunityOrder(req, res, next) {
     if (assignment?.isDefault) assignment.botName = (await loadCommunityBotSafe(stockConfig))?.name || assignment.botName;
     const customConfig = assignment?.isDefault ? null : assignment;
     if (customConfig && joinMethod === "directly") return res.status(400).json({ message: "New bot is available for bot-based join methods." });
-    const resolvedInvite = await resolveConfiguredCommunityInvite(req.body?.id, {
+    const resolvedInvite = await resolveConfiguredCommunityInvite(target, {
       allowWaitingForBot: true,
       joinMethod,
       configOverride: assignment,
@@ -12441,7 +12469,7 @@ async function createCommunityOrder(req, res, next) {
     const { config, serverInfo, invitesPaused } = resolvedInvite;
     const poolGrantUserIds = config.poolBotId && joinMethod === "create_invite" ? await communityBotPool.grantUserIds(config.poolBotId) : [];
     let { waitingForBot, waitingDetails, waitingCode, botInvite } = resolvedInvite;
-    let deliveryInvite = String(req.body?.id ?? "").trim();
+    let deliveryInvite = target;
     let serverInviteCreatedByBot = false;
     if (joinMethod === "experimental_join" && !waitingForBot && !invitesPaused) {
       try {
@@ -15654,14 +15682,24 @@ app.post("/api/discord/resolve", requireSession, async (req, res, next) => {
     if (req.body?.fresh !== true) {
       return res.json(await resolveDiscordInvite(value, { allowWebFallback: true, botToken: config.botToken }));
     }
-    const botResolution = await resolveDiscordInviteWithBot(value, config.botToken);
+    if (req.body?.joinMethod === "create_invite") {
+      const resolution = await resolveCreateInviteOrderTarget(value, config.botToken);
+      const age = await checkDiscordOrderAgeRestriction(resolution.guildId, config);
+      return res.json(age.ageRestricted == null ? resolution : { ...resolution, ...age });
+    }
+    const botResolution = await resolveDiscordInviteWithBot(value, config.botToken).catch(async error => {
+      if (error?.code === "discord_invite_not_found") {
+        await persistDiscordInviteResolution(pool, extractDiscordInviteCode(value), { notFound: true });
+      }
+      throw error;
+    });
     if (botResolution) {
       if (botResolution.ageRestricted == null) {
         Object.assign(botResolution, await checkDiscordOrderAgeRestriction(botResolution.guildId, config));
       }
       const inviteCode = extractDiscordInviteCode(value);
       return res.json(inviteCode
-        ? await persistDiscordInviteResolution(pool, inviteCode, botResolution)
+        ? await persistDiscordInviteResolution(pool, inviteCode, botResolution, { apiVerified: true })
         : botResolution);
     }
 

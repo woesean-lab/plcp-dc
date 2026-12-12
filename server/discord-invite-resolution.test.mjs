@@ -17,7 +17,7 @@ const resolverSource = [
   "discordInviteResolutionCache", "discordInviteResolutionPending", "discordInviteResolutionCacheTtlMs",
   "discordInviteResolutionStaleTtlMs", "discordInviteNotFoundTtlMs", "discordInviteReadGate", "discordInviteRateLimitedUntil",
   "DISCORD_INVITE_FLAG_APPLICATION_BYPASS", "isDiscordGuildId", "extractDiscordInviteCode", "normalizeDiscordGuildName", "hashToken",
-  "resolveDiscordInviteWithBot", "createDiscordInviteNotFoundError", "persistDiscordInviteResolution", "resolveDiscordInvite",
+  "resolveDiscordInviteWithBot", "createDiscordInviteNotFoundError", "persistDiscordInviteResolution", "resolveDiscordInvite", "resolveCreateInviteOrderTarget",
   "resolveDiscordInviteFromWebPage", "checkDiscordOrderAgeRestriction", "requestDiscord"
 ].map(declaration).join("\n") + "\n"
   + appCall("post", args => args[0]?.text === "/api/discord/resolve") + "\n"
@@ -62,7 +62,7 @@ function fixture(storage = fakeStorage(), { botToken = "", responses = [] } = {}
   const calls = [];
   let preview, errorHandler;
   const scope = {
-    URL, AbortSignal, crypto, pool, describeDiscordAgeRestriction, discordApiBase: apiBase,
+    URL, AbortSignal, crypto, pool, inviteCooldownPool: pool, describeDiscordAgeRestriction, discordApiBase: apiBase,
     Date: class extends Date { static now() { return state.now; } },
     createDiscordInviteReadGate: () => createDiscordInviteReadGate({ now: () => state.now }),
     createDiscordInviteRateLimitError: (until, now = state.now) => createDiscordInviteRateLimitError(until, now),
@@ -83,8 +83,8 @@ function fixture(storage = fakeStorage(), { botToken = "", responses = [] } = {}
     calls,
     resolve: (code, options) => scope.resolveDiscordInvite(code, options),
     checkAge: code => scope.checkDiscordOrderAgeRestriction(code),
-    async preview(value, fresh = false) {
-      const req = { body: { value, fresh } };
+    async preview(value, fresh = false, joinMethod) {
+      const req = { body: { value, fresh, joinMethod } };
       const res = { statusCode: 200, headers: {}, status(code) { this.statusCode = code; return this; },
         set(name, value) { this.headers[name] = value; return this; }, json(body) { this.body = body; return this; } };
       await preview(req, res, error => errorHandler(error, req, res, () => {}));
@@ -174,6 +174,51 @@ test("a fresh preview and age check can reuse the same just-read Discord invite"
   storage.state.now += 1_000;
   assert.equal((await f.preview("age-check", true)).body.ageRestricted, true);
   assert.deepEqual(f.calls, Array.from({ length: 2 }, () => ({ url: `${apiBase}/invites/age-check?with_counts=true`, authorization: "Bot example" })));
+});
+
+test("Create Invite can reuse a recently verified guild while unknown or stale invites still follow the Discord cooldown", async () => {
+  const storage = fakeStorage();
+  const f = fixture(storage, { botToken: "example", responses: [
+    reply(200, { guild }),
+    reply(429, {}, { "Retry-After": "3600" }),
+    reply(200, { ...guild, nsfw_level: 3 })
+  ] });
+  assert.equal((await f.preview("verified")).body.guildId, guild.id);
+  storage.state.now += 2_000;
+  assert.equal((await f.preview("limited", true, "create_invite")).statusCode, 429);
+
+  const verified = await f.preview("verified", true, "create_invite");
+  assert.equal(verified.statusCode, 200);
+  assert.equal(verified.body.guildId, guild.id);
+  assert.equal(verified.body.ageRestricted, true);
+  assert.deepEqual(f.calls.map(call => call.url), [
+    `${apiBase}/invites/verified?with_counts=true`,
+    `${apiBase}/invites/limited?with_counts=true`,
+    `${apiBase}/guilds/${guild.id}`
+  ]);
+  assert.equal((await f.preview("verified", true, "directly")).statusCode, 429);
+
+  const cached = storage.state.cache.get("verified");
+  storage.state.cache.set("display-only", { ...cached, payload: { guildId: guild.id } });
+  storage.state.cache.set("missing", { ...cached, payload: { notFound: true } });
+  assert.equal((await f.preview("display-only", true, "create_invite")).statusCode, 429);
+  assert.equal((await f.preview("missing", true, "create_invite")).statusCode, 400);
+  storage.state.now = +cached.expires_at;
+  assert.equal((await f.preview("verified", true, "create_invite")).statusCode, 429);
+  assert.equal(f.calls.length, 3);
+});
+
+test("a fresh 10006 replaces the positive cache even when another method checked the invite", async () => {
+  const storage = fakeStorage();
+  const f = fixture(storage, { botToken: "example", responses: [
+    reply(200, { guild }),
+    reply(404, { code: 10006 })
+  ] });
+  assert.equal((await f.preview("revoked")).statusCode, 200);
+  storage.state.now += 1_000;
+  assert.equal((await f.preview("revoked", true, "directly")).statusCode, 400);
+  assert.equal((await f.preview("revoked", true, "create_invite")).statusCode, 400);
+  assert.equal(f.calls.length, 2);
 });
 
 test("replacement verification reads Discord even if a fresh display cache exists", async () => {

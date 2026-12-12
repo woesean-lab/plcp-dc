@@ -15,6 +15,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 function fixture(replies = []) {
   const calls = [];
   const scope = { ...age, ...rotating, Error, URL, getCommunityOAuthConfig: async () => ({ botToken: "sample-bot", configured: true }),
+    resolveCreateInviteOrderTarget: async () => ({ guildId, ageRestricted: null }),
     requestDiscord: async (path, options) => { calls.push({ path, options }); const reply = replies.shift(); if (reply instanceof Error) throw reply; assert.ok(reply, path); return reply; },
     loadSalta7ApiKey: async () => "sample", readBoostConcurrencySettings: async () => ({ boosts: 4 }), BOOST_CONCURRENCY_MAX: 15,
     normalizeCommunityJoinMethod: value => value ?? "create_invite", normalizeCommunitySpeedProfile: () => "custom", isCommunityServiceType: () => true,
@@ -50,15 +51,31 @@ test("fresh invite/guild reads expose age restrictions and fall back only to the
 
 test("both Boost pools/providers and Members stop before stock work, ignoring forged resolution metadata", async () => {
   for (const kind of ["members", "boosts"]) for (const [pool, provider] of [["regular", "salta7"], ["regular", "dcord"], ["rotating", "salta7"]]) {
-    const f = fixture([ok({ guild: { id: guildId, nsfw_level: 3 } })]);
+    const restrictedGuild = { id: guildId, nsfw_level: 3 };
+    const f = fixture([ok(kind === "members" ? restrictedGuild : { guild: restrictedGuild })]);
     const res = response();
     const req = { body: { id: "sample", service: "COMMUNITY-ONLINE", amount: 2, duration: 1, delay: 1,
-      boostStockPool: pool, boostProvider: provider, resolvedGuildId: guildId, nsfwLevel: 0, ageRestricted: false } };
+      boostStockPool: pool, boostProvider: provider, resolvedGuildId: "222222222222222222", nsfwLevel: 0, ageRestricted: false } };
     await f.scope[kind === "members" ? "createCommunityOrder" : "createBoostOrder"](req, res, error => { throw error; });
     assert.equal(res.statusCode, 409); assert.equal(res.body.code, "age_restricted");
     assert.equal(res.body.message, age.DISCORD_AGE_RESTRICTION_MESSAGE);
-    assert.equal(f.calls.length, 1);
+    assert.deepEqual(f.calls.map(call => call.path), [kind === "members" ? `guilds/${guildId}` : "invites/sample"]);
   }
+});
+
+test("a verified age restriction still requires acknowledgement while current guild data is unavailable", async () => {
+  const verifiedServer = { guildId, ageRestricted: true };
+  const req = { body: { id: "sample" } };
+
+  const unavailable = { response: { ok: false }, payload: {} };
+  const f = fixture([unavailable]);
+  const res = response();
+  assert.equal(await f.scope.requireDiscordOrderAgeAcknowledgement(req, res, null, verifiedServer), false);
+  assert.equal(res.statusCode, 409);
+  assert.deepEqual(f.calls.map(call => call.path), [`guilds/${guildId}`]);
+
+  const clear = fixture([ok({ id: guildId, nsfw_level: 0 })]);
+  assert.equal(await clear.scope.requireDiscordOrderAgeAcknowledgement(req, response(), null, verifiedServer), true);
 });
 
 test("age acknowledgement is explicit and does not treat unknown/clear states as a restriction", async () => {

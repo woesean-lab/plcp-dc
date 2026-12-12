@@ -13,7 +13,7 @@ const stockId = "234567890123456789";
 const clientId = "345678901234567890";
 const userId = "456789012345678901";
 
-function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseForNewOrders = false } = {}) {
+function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseForNewOrders = false, targetError = null } = {}) {
   const calls = [];
   const member = { discord_user_id: userId, username: "Member", category_id: "offline", encrypted_account_token: "encrypted-account" };
   const query = async (sql, args = []) => {
@@ -24,9 +24,17 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
   };
   const client = { query, release() { calls.push({ sql: "RELEASE" }); } };
   const scope = {
-    requireDiscordOrderAgeAcknowledgement: async () => true,
+    async requireDiscordOrderAgeAcknowledgement(_req, _res, _config, verifiedServer) {
+      calls.push({ sql: "CHECK_AGE", verifiedServer });
+      return true;
+    },
     console, Date, pool: { query, connect: async () => client },
-    getCommunityOAuthConfig: async () => ({ configured: true, guildId: stockId, clientId: "shared" }),
+    getCommunityOAuthConfig: async () => ({ configured: true, guildId: stockId, clientId: "shared", botToken: "stock-bot" }),
+    async resolveCreateInviteOrderTarget(invite, botToken) {
+      calls.push({ sql: "VERIFY_TARGET", invite, botToken });
+      if (targetError) throw targetError;
+      return { guildId, guildName: "Nova", ageRestricted: true };
+    },
     loadCommunityBotSafe: async () => ({ name: "Armut" }),
     botOrderSettings: { read: async () => ({ defaultUseForNewOrders }) },
     orderBotService: {
@@ -42,7 +50,7 @@ function fixture({ waiting = false, paused = false, stockCount = 1, defaultUseFo
       async release(orderId) { calls.push({ sql: "RELEASE_POOL", orderId }); }
     },
     async resolveConfiguredCommunityInvite(invite, options) {
-      calls.push({ sql: "RESOLVE", options });
+      calls.push({ sql: "RESOLVE", invite, options });
       return { config: { ...(options.configOverride || { clientId: "shared", guildId: stockId }), guildId },
         serverInfo: { guildId, guildName: "Nova" }, waitingForBot: waiting, invitesPaused: paused, botInvite: "https://example.com/bot" };
     },
@@ -73,6 +81,45 @@ test("Members creation uses Settings-managed auto-replace without a per-order ch
     assert.equal(f.res.statusCode, 200);
     assert.equal(f.calls.find(call => call.sql === "PROCESS").order.autoReplace, true);
   }
+});
+
+test("Create Invite uses the server-verified destination for age checks and delivery", async () => {
+  const f = fixture();
+  delete f.req.body.newBot;
+  f.req.body.resolvedGuildId = stockId;
+  f.req.body.resolvedGuildName = "Unverified";
+  f.req.body.ageRestricted = false;
+  await f.run();
+
+  assert.equal(f.res.statusCode, 200);
+  assert.deepEqual(f.calls[0], { sql: "VERIFY_TARGET", invite: "invite", botToken: "stock-bot" });
+  const verifiedServer = f.calls[1].verifiedServer;
+  assert.equal(f.calls[1].sql, "CHECK_AGE");
+  assert.deepEqual(verifiedServer, { guildId, guildName: "Nova", ageRestricted: true });
+  assert.strictEqual(f.calls.find(call => call.sql === "RESOLVE").options.resolvedServerInfo, verifiedServer);
+  assert.equal(f.calls.find(call => call.sql === "PROCESS").order.serverId, guildId);
+});
+
+test("Create Invite accepts a server ID without looking up an invite", async () => {
+  const f = fixture();
+  delete f.req.body.newBot;
+  f.req.body.id = ` ${guildId} `;
+  await f.run();
+
+  assert.equal(f.res.statusCode, 200);
+  assert.equal(f.calls.some(call => call.sql === "VERIFY_TARGET"), false);
+  assert.equal(f.calls.find(call => call.sql === "RESOLVE").invite, guildId);
+  assert.equal(f.calls.find(call => call.sql === "PROCESS").order.serverId, guildId);
+});
+
+test("a rate-limited Create Invite target stops creation before checking stock or assigning a bot", async () => {
+  const targetError = Object.assign(new Error("Discord invite lookup is rate limited."), { statusCode: 429 });
+  const f = fixture({ targetError });
+  delete f.req.body.newBot;
+  f.req.body.resolvedGuildId = stockId;
+
+  await assert.rejects(f.run(), error => error === targetError);
+  assert.deepEqual(f.calls, [{ sql: "VERIFY_TARGET", invite: "invite", botToken: "stock-bot" }]);
 });
 
 test("Members status reflects live Settings rather than the legacy order flag", async () => {
