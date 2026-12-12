@@ -10,6 +10,7 @@ export function getCommunityDeliveryTransfer(order, now = Date.now(), allowedSta
   const statusAllowed = COMMUNITY_DELIVERY_TRANSFER_STATUSES.includes(status) && allowedStatuses.includes(status);
   let reason = '';
   if (order?.provider !== 'community') reason = 'Only Members orders can be transferred.';
+  else if (order.waitingCode === 'discord_invite_not_found') reason = 'Replace the Discord invite before continuing delivery.';
   else if (order.remainingTransfer) reason = 'The waiting members have already been transferred.';
   else if (!statusAllowed) reason = 'Transfers are not enabled for this order status.';
   else if (members.some(member => ['joining', 'replacing', 'pending_join'].includes(String(member?.state).toLowerCase()))) reason = 'Wait for the current member to finish before transferring.';

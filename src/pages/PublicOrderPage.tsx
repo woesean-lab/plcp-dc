@@ -2,6 +2,7 @@ import { MonitorHumanizer } from "../components/MonitorHumanizer";
 import type { PublicBoostToken } from "../lib/public-humanizer";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
+import { CommunityInvalidInviteNotice, isCommunityInviteMissing } from "../components/CommunityInvalidInviteNotice";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedPresetDelay } from "../../shared/community-speed.mjs";
@@ -19,7 +20,7 @@ import { Activity, Bot, CalendarDays, CircleHelp, Copy, ExternalLink, LogOut, Pa
 import toast from "react-hot-toast";
 import { extractBotInvite, extractBotInviteFromError } from "../lib/bot-invite";
 import { getServiceTitle, isBoostService } from "../lib/services";
-import { checkPublicCommunityOrderMembers, getPublicCommunityOrderMemberCheckProgress, getPublicOrderStatus, leaveAllPublicCommunityOrderMembers, pausePublicCommunityOrder, pausePublicDcordBoostOrder, replaceAllCommunityMembers, restartPublicCommunityOrder, resumePublicCommunityOrder, resumePublicDcordBoostOrder, updatePublicOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
+import { checkPublicCommunityOrderMembers, getPublicCommunityOrderMemberCheckProgress, getPublicOrderStatus, leaveAllPublicCommunityOrderMembers, pausePublicCommunityOrder, pausePublicDcordBoostOrder, replaceAllCommunityMembers, replacePublicCommunityOrderInvite, restartPublicCommunityOrder, resumePublicCommunityOrder, resumePublicDcordBoostOrder, updatePublicOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
 import { getOrderSupportExpiration, mergeOrderStatus } from "../lib/order-status";
 import { getCommunityResultAllocation } from "../../shared/community-order-allocations.mjs";
 import { getCommunityRemainingAmount } from "../../shared/community-delivery-state.mjs";
@@ -208,6 +209,7 @@ export default function PublicOrderPage() {
   const [deliveryClock, setDeliveryClock] = useState(() => Date.now());
   const [showExtensionModal, setShowExtensionModal] = useState(false);
   const refreshInFlightRef = useRef(false);
+  const inviteUpdateRevision = useRef(0);
   const countdownRef = useRef(AUTO_REFRESH_SECONDS);
   const delayUpdateInFlightRef = useRef(false);
   const delayUpdateCooldownUntilRef = useRef(0);
@@ -343,10 +345,11 @@ export default function PublicOrderPage() {
         countdownRef.current = refreshSeconds;
         if (!refreshInFlightRef.current) {
           refreshInFlightRef.current = true;
+          const revision = inviteUpdateRevision.current;
           setAutoRefreshing(true);
           void getPublicOrderStatus(uniqid)
             .then((data) => {
-              if (active) {
+              if (active && revision === inviteUpdateRevision.current) {
                 syncDelayUpdateCooldown(data);
                 syncRestartCooldown(data);
                 setStatus((current) => mergeOrderStatus(current, data));
@@ -422,6 +425,7 @@ export default function PublicOrderPage() {
     : null;
   const isCompleted = normalizedStatus === "COMPLETED";
   const isWaiting = normalizedStatus === "WAITING";
+  const isInviteReplacementRequired = isCommunityOrder && status?.uniqid === uniqid && isCommunityInviteMissing(status);
   const isServerQueued = isCommunityServerQueued(status);
   const isWaitingForBot = isWaiting && ["discord_401", "discord_403", "discord_404", "discord_missing"].includes(String(status?.waitingCode ?? ""));
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
@@ -430,7 +434,7 @@ export default function PublicOrderPage() {
   const isGuildAccessRestricted = isCommunityOrder && status?.waitingCode === "discord_guild_invites_limited";
   const isInvitesPaused = normalizedStatus.includes("INVITE") && normalizedStatus.includes("PAUSED");
   const isErrorStatus = ["ERROR", "INVALID", "TERMINATED"].includes(normalizedStatus);
-  const isResumableCommunityError = isCommunityOrder && normalizedStatus === "ERROR" && (membersRemaining ?? 0) > 0;
+  const isResumableCommunityError = isCommunityOrder && !isInviteReplacementRequired && normalizedStatus === "ERROR" && (membersRemaining ?? 0) > 0;
   const isTerminalStatus = ["COMPLETED", "PARTIAL", "CANCELED", "CANCELLED", "TERMINATED", "INVALID", "ERROR"].some(
     (value) => normalizedStatus.includes(value)
   );
@@ -475,7 +479,7 @@ export default function PublicOrderPage() {
     .map((item) => item.index);
   const inactiveCommunityMemberCount = communityMemberResults.filter((item) => item.authorizationStatus === "inactive").length;
   const communityReplacementRunning = communityMemberResults.some((item) => item.state.toLowerCase() === "replacing");
-  const communityReplacementStatusAllowed = ["PARTIAL", "COMPLETED", "ERROR"].includes(normalizedStatus);
+  const communityReplacementStatusAllowed = !isInviteReplacementRequired && ["PARTIAL", "COMPLETED", "ERROR"].includes(normalizedStatus);
   const canManageDcordTokens = status?.canManageDcordTokens === true;
   const canManageCommunityMembers = status?.canManageCommunityMembers === true && !supportExpired;
   const boostDuration = status?.boostStockPool === "rotating" ? `${getRotatingDurationDays(status)} Days` : status?.duration === 1 || status?.duration === 3
@@ -500,7 +504,7 @@ export default function PublicOrderPage() {
   }, [currentDelay]);
 
   async function handleUpdateDelay(profileOverride: "safe" | "balanced" | "balanced2" | "fast" | "custom" = "custom") {
-    if (isTerminalStatus || isInvitesPaused || delayUpdateInFlightRef.current || delayUpdateCooldownUntilRef.current > Date.now()) return;
+    if (isTerminalStatus || isInvitesPaused || isInviteReplacementRequired || delayUpdateInFlightRef.current || delayUpdateCooldownUntilRef.current > Date.now()) return;
 
     const profileDelay = getCommunitySpeedPresetDelay(profileOverride);
     const nextDelay = profileDelay ?? Number.parseInt(delayDraft, 10);
@@ -540,7 +544,7 @@ export default function PublicOrderPage() {
   }
 
   async function handleToggleDeliveryPause() {
-    if (!uniqid || !isCommunityOrder || togglingDeliveryPause || (isTerminalStatus && !isResumableCommunityError)) return;
+    if (!uniqid || !isCommunityOrder || isInviteReplacementRequired || togglingDeliveryPause || (isTerminalStatus && !isResumableCommunityError)) return;
 
     try {
       setTogglingDeliveryPause(true);
@@ -554,6 +558,13 @@ export default function PublicOrderPage() {
     } finally {
       setTogglingDeliveryPause(false);
     }
+  }
+
+  async function handleReplaceInvite(invite: string) {
+    const updated = await replacePublicCommunityOrderInvite(uniqid, invite);
+    inviteUpdateRevision.current += 1;
+    setStatus(current => current?.uniqid === uniqid ? mergeOrderStatus(current, updated) : current);
+    toast.success("Discord invite updated.");
   }
 
   async function handleToggleDcordPause() {
@@ -704,7 +715,7 @@ export default function PublicOrderPage() {
     }
   }
 
-  const delayUpdatePanel = !isBoostOrder && !isTerminalStatus ? (
+  const delayUpdatePanel = !isBoostOrder && !isTerminalStatus && !isInviteReplacementRequired ? (
     <div className="monitor-control-panel">
       <div className="monitor-panel-heading">
         <span className="monitor-panel-icon"><Timer className="h-4 w-4" aria-hidden="true" /></span>
@@ -796,7 +807,7 @@ export default function PublicOrderPage() {
     ? `/monitor/${encodeURIComponent(status.remainingTransfer.orderId)}`
     : completedTransfer?.sourceId === uniqid ? completedTransfer.monitorPath : null;
   const transferEligibility = getCommunityDeliveryTransfer(status, Date.now(), status?.deliveryTransferStatuses ?? []);
-  const transferPanel = isCommunityOrder && status && transferEligibility.statusAllowed && (transferEligibility.count > 0 || status.remainingTransfer) ? (
+  const transferPanel = isCommunityOrder && !isInviteReplacementRequired && status && transferEligibility.statusAllowed && (transferEligibility.count > 0 || status.remainingTransfer) ? (
     <RemainingMembersTransferCard key={status.uniqid} order={status} onPreview={invite => previewPublicCommunityOrderTransfer(status.uniqid, invite)} onTransfer={handleDeliveryTransfer} />
   ) : null;
 
@@ -951,7 +962,11 @@ export default function PublicOrderPage() {
                 </div>
               ) : null}
 
-              {isErrorStatus ? (
+              {isInviteReplacementRequired ? (
+                <CommunityInvalidInviteNotice key={uniqid} variant="monitor" onSubmit={handleReplaceInvite} />
+              ) : null}
+
+              {isErrorStatus && !isInviteReplacementRequired ? (
                 <div className="monitor-error" role="alert">
                   <TriangleAlert className="h-5 w-5" aria-hidden="true" />
                   <div><strong>Delivery stopped</strong><p>{typeof status?.details === "string" ? status.details : "The order could not continue."}</p></div>
@@ -968,10 +983,10 @@ export default function PublicOrderPage() {
                 <div className="monitor-live-progress-heading">
                   <div>
                     <p className="app-kicker">Live delivery</p>
-                    <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
-                    {isServerQueued ? <CommunityServerQueueNotice activeOrderId={status?.queuedBehindOrderId} /> : <p className="monitor-progress-summary">
+                    <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isInviteReplacementRequired || isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
+                    {isServerQueued ? <CommunityServerQueueNotice activeOrderId={status?.queuedBehindOrderId} /> : !isInviteReplacementRequired ? <p className="monitor-progress-summary">
                       {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isErrorStatus ? "Delivery failed." : "Delivery status updates automatically."}
-                    </p>}
+                    </p> : null}
                     {transferMonitorPath ? <Button asChild variant="link" size="sm"><Link to={transferMonitorPath} target="_blank" rel="noopener noreferrer">Open new monitor<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /></Link></Button> : null}
                   </div>
                   <div className="monitor-live-progress-value">
@@ -985,7 +1000,7 @@ export default function PublicOrderPage() {
                   <div className="is-remaining">
                     <small>Remaining</small>
                     <strong>{formatNumber(membersRemaining)}</strong>
-                    {!isBoostOrder && !isServerQueued && !isDeliveryPaused && !isInvitesPaused && currentDelay !== 0 && estimatedCompletionSeconds !== undefined ? <span className="monitor-estimate">ETA {formatDuration(estimatedCompletionSeconds)}</span> : null}
+                    {!isBoostOrder && !isServerQueued && !isDeliveryPaused && !isInvitesPaused && !isInviteReplacementRequired && currentDelay !== 0 && estimatedCompletionSeconds !== undefined ? <span className="monitor-estimate">ETA {formatDuration(estimatedCompletionSeconds)}</span> : null}
                   </div>
                 </div>
                 {categoryAllocations.length > 1 ? (

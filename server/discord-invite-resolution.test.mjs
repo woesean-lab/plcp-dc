@@ -1,0 +1,188 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import { createDiscordInviteReadGate, createDiscordInviteRateLimitError, discordInviteCooldownUntil } from "./discord-invite-read-gate.mjs";
+import { describeDiscordAgeRestriction } from "../shared/discord-age-restriction.mjs";
+
+const source = ts.createSourceFile("index.mjs", fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+const statements = source.statements;
+const declaration = name => statements.find(node => (ts.isFunctionDeclaration(node) && node.name?.text === name)
+  || (ts.isVariableStatement(node) && node.declarationList.declarations.some(item => item.name.getText(source) === name))).getText(source);
+const appCall = (method, matches) => statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+  && node.expression.expression.getText(source) === `app.${method}` && matches(node.expression.arguments)).getText(source);
+const resolverSource = [
+  "discordInviteResolutionCache", "discordInviteResolutionPending", "discordInviteResolutionCacheTtlMs",
+  "discordInviteResolutionStaleTtlMs", "discordInviteNotFoundTtlMs", "discordInviteReadGate", "discordInviteRateLimitedUntil",
+  "DISCORD_INVITE_FLAG_APPLICATION_BYPASS", "isDiscordGuildId", "extractDiscordInviteCode", "normalizeDiscordGuildName", "hashToken",
+  "resolveDiscordInviteWithBot", "createDiscordInviteNotFoundError", "persistDiscordInviteResolution", "resolveDiscordInvite",
+  "resolveDiscordInviteFromWebPage", "checkDiscordOrderAgeRestriction", "requestDiscord"
+].map(declaration).join("\n") + "\n"
+  + appCall("post", args => args[0]?.text === "/api/discord/resolve") + "\n"
+  + appCall("use", args => args[0]?.parameters?.length === 4);
+
+const startedAt = Date.parse("2026-12-12T00:00:00Z");
+const guild = { id: "111111111111111111", name: "Example", nsfw_level: 0 };
+const apiBase = "https://discord.com/api/v10";
+
+function fakeStorage() {
+  const cache = new Map();
+  const state = { now: startedAt, limitedUntil: 0, cooldownWrites: 0, cache };
+  const result = row => row ? { rowCount: 1, rows: [row] } : { rowCount: 0, rows: [] };
+  const query = async (sql, args) => {
+    if (sql.includes("pg_advisory_") || sql.includes("FROM tracked_orders")) return result();
+    if (sql.includes("FROM discord_invite_resolution_cache")) return result(cache.get(args[0]));
+    if (sql.includes("INSERT INTO discord_invite_resolution_cache")) {
+      const [code, payload, expires_at, stale_until] = args;
+      cache.set(code, { payload: JSON.parse(payload), expires_at, stale_until });
+      return result();
+    }
+    if (sql.includes("FROM discord_invite_resolution_state")) {
+      return result({ rate_limited_until: new Date(state.limitedUntil), retry_after_ms: Math.max(0, state.limitedUntil - state.now) });
+    }
+    if (sql.includes("INSERT INTO discord_invite_resolution_state") || sql.includes("UPDATE discord_invite_resolution_state")) {
+      const until = typeof args[0] === "number" ? state.now + args[0] : +args[0];
+      state.limitedUntil = Math.max(state.limitedUntil, until);
+      state.cooldownWrites += 1;
+      return result();
+    }
+    assert.fail(`Unexpected database query: ${sql}`);
+  };
+  return { state, pool: { query, connect: async () => ({ query, release() {} }) } };
+}
+
+function reply(status, payload, headers) {
+  return Response.json(payload, { status, headers });
+}
+
+function fixture(storage = fakeStorage(), { botToken = "", responses = [] } = {}) {
+  const { state, pool } = storage;
+  const calls = [];
+  let preview, errorHandler;
+  const scope = {
+    URL, AbortSignal, crypto, pool, describeDiscordAgeRestriction, discordApiBase: apiBase,
+    Date: class extends Date { static now() { return state.now; } },
+    createDiscordInviteReadGate: () => createDiscordInviteReadGate({ now: () => state.now }),
+    createDiscordInviteRateLimitError: (until, now = state.now) => createDiscordInviteRateLimitError(until, now),
+    discordInviteCooldownUntil: (response, payload, now = state.now) => discordInviteCooldownUntil(response, payload, now),
+    getCommunityOAuthConfig: async () => ({ botToken }),
+    fetch: async (url, init) => {
+      calls.push({ url, authorization: new Headers(init.headers).get("authorization") });
+      assert.ok(responses.length, `Unexpected Discord request: ${url}`);
+      return responses.shift();
+    },
+    setTimeout: () => assert.fail("A rate-limited invite request must not retry"),
+    requireSession() {},
+    app: { post(_path, _auth, handler) { preview = handler; }, use(handler) { errorHandler = handler; } },
+    console: { error() {} }
+  };
+  vm.runInNewContext(resolverSource, scope);
+  return {
+    calls,
+    resolve: (code, options) => scope.resolveDiscordInvite(code, options),
+    checkAge: code => scope.checkDiscordOrderAgeRestriction(code),
+    async preview(value, fresh = false) {
+      const req = { body: { value, fresh } };
+      const res = { statusCode: 200, headers: {}, status(code) { this.statusCode = code; return this; },
+        set(name, value) { this.headers[name] = value; return this; }, json(body) { this.body = body; return this; } };
+      await preview(req, res, error => errorHandler(error, req, res, () => {}));
+      return res;
+    }
+  };
+}
+
+test("anonymous cooldown persists with fractional precision and stops requests from another replica", async () => {
+  const storage = fakeStorage();
+  const first = fixture(storage, { responses: [reply(429, { retry_after: 1_337.25 })] });
+  await assert.rejects(first.resolve("first", { allowWebFallback: true }), { statusCode: 429, retryAfterSeconds: 1338 });
+  assert.deepEqual(first.calls, [{ url: `${apiBase}/invites/first?with_counts=true`, authorization: null }]);
+  assert.equal(storage.state.limitedUntil, startedAt + 1_337_250);
+  assert.equal(storage.state.cooldownWrites, 1);
+
+  const replica = fixture(storage);
+  const blocked = await replica.preview("second");
+  assert.equal(blocked.statusCode, 429);
+  assert.equal(blocked.headers["Retry-After"], "1338");
+  assert.equal(blocked.body.retryAfterSeconds, 1338);
+  assert.deepEqual(replica.calls, []);
+  assert.equal(storage.state.cooldownWrites, 1);
+
+  storage.state.now = storage.state.limitedUntil;
+  const available = fixture(storage, { responses: [reply(200, { guild })] });
+  assert.equal((await available.preview("second")).body.guildId, guild.id);
+  assert.equal(available.calls.length, 1);
+});
+
+test("an authenticated preview can resolve while the shared anonymous bucket is cooling down", async () => {
+  const storage = fakeStorage();
+  storage.state.limitedUntil = startedAt + 78_155_000;
+  const isolated = fixture(storage, { botToken: "example", responses: [reply(200, { guild })] });
+  await assert.rejects(isolated.resolve("public"), { statusCode: 429, retryAfterSeconds: 78155 });
+
+  const preview = await isolated.preview("authenticated");
+  assert.equal(preview.statusCode, 200);
+  assert.equal(preview.body.guildId, guild.id);
+  assert.deepEqual(isolated.calls, [{ url: `${apiBase}/invites/authenticated?with_counts=true`, authorization: "Bot example" }]);
+  assert.equal(storage.state.cooldownWrites, 0);
+});
+
+test("a confirmed unknown bot invite is persisted and prevents a public fallback", async () => {
+  const storage = fakeStorage();
+  const first = fixture(storage, { botToken: "example", responses: [reply(404, { code: 10006 })] });
+  assert.equal((await first.preview("deleted")).statusCode, 400);
+  assert.deepEqual(first.calls, [{ url: `${apiBase}/invites/deleted?with_counts=true`, authorization: "Bot example" }]);
+  const cached = storage.state.cache.get("deleted");
+  assert.deepEqual(cached.payload, { notFound: true });
+  assert.equal(+cached.expires_at, startedAt + 60_000);
+
+  const replica = fixture(storage);
+  await assert.rejects(replica.resolve("deleted", { allowWebFallback: true }), { statusCode: 400, code: "discord_invite_not_found" });
+  assert.deepEqual(replica.calls, []);
+});
+
+test("an unclassified anonymous 404 leaves the invite eligible for another lookup", async () => {
+  const storage = fakeStorage();
+  const f = fixture(storage, { responses: [reply(404, {}), reply(200, { guild })] });
+  await assert.rejects(f.resolve("available"), { statusCode: 502 });
+  assert.equal(storage.state.cache.has("available"), false);
+  assert.equal((await f.resolve("available")).guildId, guild.id);
+  assert.equal(f.calls.length, 2);
+});
+
+test("a bot cooldown stays with its authorization and does not fall back to the public route", async () => {
+  const storage = fakeStorage();
+  const f = fixture(storage, { botToken: "example", responses: [reply(429, {}, { "Retry-After": "29.25" }), reply(200, { guild })] });
+  const blocked = await f.preview("limited");
+  assert.equal(blocked.statusCode, 429);
+  assert.equal(blocked.headers["Retry-After"], "30");
+  assert.equal(f.calls.length, 1);
+  assert.equal(storage.state.cooldownWrites, 0);
+
+  assert.equal((await f.resolve("anonymous")).guildId, guild.id);
+  assert.deepEqual(f.calls.map(call => call.authorization), ["Bot example", null]);
+});
+
+test("a fresh preview and age check can reuse the same just-read Discord invite", async () => {
+  const storage = fakeStorage();
+  const f = fixture(storage, { botToken: "example", responses: [reply(200, { guild }), reply(200, { guild: { ...guild, nsfw_level: 3 } })] });
+  assert.equal((await f.preview("age-check", true)).body.ageRestricted, false);
+  assert.equal((await f.checkAge("age-check")).ageRestricted, false);
+  assert.equal(f.calls.length, 1);
+
+  storage.state.now += 1_000;
+  assert.equal((await f.preview("age-check", true)).body.ageRestricted, true);
+  assert.deepEqual(f.calls, Array.from({ length: 2 }, () => ({ url: `${apiBase}/invites/age-check?with_counts=true`, authorization: "Bot example" })));
+});
+
+test("replacement verification reads Discord even if a fresh display cache exists", async () => {
+  const storage = fakeStorage();
+  const cachedGuild = { guildId: guild.id, guildName: guild.name };
+  storage.state.cache.set("replacement", { payload: cachedGuild, expires_at: new Date(startedAt + 60_000), stale_until: new Date(startedAt + 120_000) });
+  const f = fixture(storage, { responses: [reply(404, { code: 10006 })] });
+  assert.equal((await f.resolve("replacement")).guildId, guild.id);
+  assert.deepEqual(f.calls, []);
+  await assert.rejects(f.resolve("replacement", { requireCurrent: true, allowWebFallback: true }), { statusCode: 400, code: "discord_invite_not_found" });
+  assert.deepEqual(f.calls, [{ url: `${apiBase}/invites/replacement?with_counts=true`, authorization: null }]);
+});

@@ -1,5 +1,6 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
+import { CommunityInvalidInviteNotice, isCommunityInviteMissing } from "../components/CommunityInvalidInviteNotice";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
@@ -18,7 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Activity, Bot, CalendarPlus, Check, CircleHelp, Copy, ExternalLink, FileJson, Hash, LogIn, LogOut, MessageSquareText, Pause, Play, RefreshCw, Rocket, RotateCcw, Server, ShieldCheck, Sparkles, Timer, TriangleAlert, X, Zap } from "lucide-react";
 import toast from "react-hot-toast";
 import { extractBotInvite, extractBotInviteFromError, getPlainDetails } from "../lib/bot-invite";
-import { cancelCommunityOrder, cancelDcordBoostOrder, checkCommunityOrderMembers, extendCommunityOrderSupport, getCommunityOrderMemberCheckProgress, getOrderStatus, leaveAllCommunityOrderMembers, pauseCommunityOrder, pauseDcordBoostOrder, rejoinDcordBoostOrder, replaceAllCommunityMembers, replaceDcordBoostToken, retryDcordBoostToken, restartCommunityOrder, retryFailedCommunityMembers, resumeCommunityOrder, resumeDcordBoostOrder, updateOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
+import { cancelCommunityOrder, cancelDcordBoostOrder, checkCommunityOrderMembers, extendCommunityOrderSupport, getCommunityOrderMemberCheckProgress, getOrderStatus, leaveAllCommunityOrderMembers, pauseCommunityOrder, pauseDcordBoostOrder, rejoinDcordBoostOrder, replaceAllCommunityMembers, replaceCommunityOrderInvite, replaceDcordBoostToken, retryDcordBoostToken, restartCommunityOrder, retryFailedCommunityMembers, resumeCommunityOrder, resumeDcordBoostOrder, updateOrderDelay, type CommunityMemberCheckProgress } from "../lib/integration";
 import { getOrderSupportExpiration, mergeOrderStatus } from "../lib/order-status";
 import { getCommunityResultAllocation } from "../../shared/community-order-allocations.mjs";
 import { getCommunityRemainingAmount, isCommunityDeliverySettled } from "../../shared/community-delivery-state.mjs";
@@ -431,6 +432,7 @@ export default function OrderPage() {
   const [pageLoading, setPageLoading] = useState(true);
   const [secondsUntilRefresh, setSecondsUntilRefresh] = useState(2);
   const refreshInFlightRef = useRef(false);
+  const inviteUpdateRevision = useRef(0);
   const activeDcordRejoinStartedAtRef = useRef("");
   const isDcordProvider = provider === "dcord";
   const isCommunityProvider = provider === "community";
@@ -443,8 +445,9 @@ export default function OrderPage() {
     : null;
   const terminal = isTerminalStatus(result?.status);
   const isErrorStatus = ["ERROR", "INVALID", "TERMINATED"].includes(normalizedStatus);
+  const isInviteMissing = isCommunityProvider && isCommunityInviteMissing(result);
   const isServerQueued = isCommunityServerQueued(result);
-  const isWaitingForBot = !isServerQueued && normalizedStatus === "WAITING" && Boolean(botInvite);
+  const isWaitingForBot = !isInviteMissing && !isServerQueued && normalizedStatus === "WAITING" && Boolean(botInvite);
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
   const isWaitingForDcord = isDcordProvider && normalizedStatus === "WAITING";
   const isDeliveryPaused = isCommunityProvider && normalizedStatus === "PAUSED";
@@ -453,7 +456,7 @@ export default function OrderPage() {
   const canCancelCommunityOrder = isCommunityProvider && ["WAITING", "PROCESS", "PAUSED", "ERROR", "PARTIAL"].includes(normalizedStatus);
   const waitingForBotDetails = getPlainDetails(result?.details)
     || "Discord has not detected the configured delivery bot in the target server yet.";
-  const isInvitesPaused = normalizedStatus.includes("INVITE") && normalizedStatus.includes("PAUSED");
+  const isInvitesPaused = !isInviteMissing && normalizedStatus.includes("INVITE") && normalizedStatus.includes("PAUSED");
   const serverId = getStringField(result, ["serverId", "server_id", "guildId", "guild_id", "id"]);
   const serverName = getStringField(result, ["serverName", "server_name", "guildName", "guild_name"]);
   const serverCreatedAt = getDiscordServerCreatedAt(serverId);
@@ -480,7 +483,7 @@ export default function OrderPage() {
   const addedAmount = getNumberField(result, ["added"]);
   const remainingAmount = isCommunityProvider ? getCommunityRemainingAmount(result, totalAmount, addedAmount)
     : typeof totalAmount === "number" && typeof addedAmount === "number" ? Math.max(totalAmount - addedAmount, 0) : undefined;
-  const isResumableCommunityError = isCommunityProvider && normalizedStatus === "ERROR" && (remainingAmount ?? 0) > 0;
+  const isResumableCommunityError = isCommunityProvider && !isInviteMissing && normalizedStatus === "ERROR" && (remainingAmount ?? 0) > 0;
   const progress = typeof totalAmount === "number" && typeof addedAmount === "number" && totalAmount > 0
     ? Math.min(Math.max(addedAmount / totalAmount, 0), 1)
     : null;
@@ -492,7 +495,7 @@ export default function OrderPage() {
   const balancedActiveDelay = typeof result?.activeDelay === "number" ? result.activeDelay : speedPattern?.[0];
   const estimatedCompletionSeconds = getCommunityDeliveryEstimateSeconds(speedProfile, currentDelay, totalAmount, addedAmount);
   const expiration = getOrderSupportExpiration(result);
-  const estimatedCompletion = isDcordProvider || terminal || isInvitesPaused || isDeliveryPaused
+  const estimatedCompletion = isDcordProvider || terminal || isInvitesPaused || isDeliveryPaused || isInviteMissing
     ? null
     : formatEstimatedDuration(1, estimatedCompletionSeconds);
   const dcordTokenResults = getDcordTokenResults(result);
@@ -543,7 +546,7 @@ export default function OrderPage() {
     ? "Next member in"
     : communityMemberJoining ? "Member delivery" : "Next member";
   const communityReplacementRunning = communityMemberResults.some((item) => item.state.toLowerCase() === "replacing");
-  const communityReplacementStatusAllowed = ["PARTIAL", "COMPLETED", "ERROR"].includes(normalizedStatus);
+  const communityReplacementStatusAllowed = !isInviteMissing && ["PARTIAL", "COMPLETED", "ERROR"].includes(normalizedStatus);
   const communityCompletedCount = communityMemberResults.filter((item) => !["queued", "joining", "replacing"].includes(item.state.toLowerCase())).length;
   const communityMembersStillInServerCount = communityMemberResults.filter((item) => item.state.toLowerCase() === "joined" && item.membershipStatus !== "removed" && item.leaveAllStatus !== "failed").length;
   const communityLeaveFailed = communityMemberResults.some((item) => item.state.toLowerCase() === "joined" && item.membershipStatus !== "removed" && item.leaveAllStatus === "failed");
@@ -720,8 +723,11 @@ export default function OrderPage() {
         remaining = refreshEvery;
         if (!refreshInFlightRef.current) {
           refreshInFlightRef.current = true;
+          const revision = inviteUpdateRevision.current;
           void getOrderStatus(target, provider)
-            .then((data) => setResult((current) => mergeOrderStatus(current, data)))
+            .then((data) => {
+              if (revision === inviteUpdateRevision.current) setResult((current) => mergeOrderStatus(current, data));
+            })
             .catch(() => {
               // Keep the last loaded admin order visible and retry on the next cycle.
             })
@@ -853,7 +859,7 @@ export default function OrderPage() {
 
   async function handleToggleDeliveryPause() {
     const target = String(result?.uniqid ?? uniqid).trim();
-    if (!target || !isCommunityProvider || togglingDeliveryPause || (terminal && !isResumableCommunityError)) return;
+    if (!target || !isCommunityProvider || isInviteMissing || togglingDeliveryPause || (terminal && !isResumableCommunityError)) return;
 
     try {
       setTogglingDeliveryPause(true);
@@ -867,6 +873,14 @@ export default function OrderPage() {
     } finally {
       setTogglingDeliveryPause(false);
     }
+  }
+
+  async function handleReplaceInvite(invite: string) {
+    const target = String(result?.uniqid ?? uniqid).trim();
+    const updated = await replaceCommunityOrderInvite(target, invite);
+    inviteUpdateRevision.current += 1;
+    setResult((current) => current?.uniqid === target ? mergeOrderStatus(current, updated) : current);
+    toast.success("Discord invite updated.");
   }
 
   async function handleExtendCommunityOrder() {
@@ -1298,7 +1312,7 @@ export default function OrderPage() {
               <div className="min-w-0">
                 <h2>{serverName || serverId || "Discord server"}</h2>
                 <div className="lookup-order-labels">
-                  <OrderStatusIndicator status={result.status ?? "UNKNOWN"} />
+                  <OrderStatusIndicator status={isInviteMissing ? "PAUSED" : result.status ?? "UNKNOWN"} />
                   {result.autoReplace ? <Badge variant={result.autoReplaceStopped ? "secondary" : "default"}><RefreshCw aria-hidden="true" />Auto-replace · {result.autoReplaceRounds ?? 0} rounds{result.autoReplaceStopped === "limit_reached" ? " · Limit reached" : result.autoReplaceStopped ? " · Stopped" : ""}</Badge> : null}
                   <span className="lookup-service-name">
                     <small>Service</small>
@@ -1353,7 +1367,7 @@ export default function OrderPage() {
             <div className="lookup-progress-heading">
               <div>
                 <p className="app-kicker">Live delivery</p>
-                <h3>{normalizedStatus === "COMPLETED" ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaitingForBot ? "Waiting for bot" : isWaitingForDcord ? `Waiting for ${result.boostProvider === "salta7" ? "Salta7" : "Dcord"}` : "Delivery in progress"}</h3>
+                <h3>{isInviteMissing ? "Delivery paused" : normalizedStatus === "COMPLETED" ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaitingForBot ? "Waiting for bot" : isWaitingForDcord ? `Waiting for ${result.boostProvider === "salta7" ? "Salta7" : "Dcord"}` : "Delivery in progress"}</h3>
               </div>
               <div className="lookup-progress-value">
                 <strong>{progress === null ? "-" : `${progressPercent}%`}</strong>
@@ -1408,6 +1422,8 @@ export default function OrderPage() {
             ))}
           </div>
 
+          {isInviteMissing ? <CommunityInvalidInviteNotice key={result.uniqid} variant="admin" onSubmit={handleReplaceInvite} disabled={cancellingCommunityOrder} /> : null}
+
           {isInvitesPaused && !isDcordProvider ? (
             <section className="lookup-invites-warning" role="alert">
               <span className="lookup-invites-warning-icon" aria-hidden="true"><TriangleAlert className="h-4 w-4" /></span>
@@ -1423,7 +1439,7 @@ export default function OrderPage() {
             </section>
           ) : null}
 
-          <div className="lookup-context-row">
+          {!isInviteMissing ? <div className="lookup-context-row">
             {isServerQueued ? <CommunityServerQueueNotice variant="admin" /> : <section className={`lookup-order-note ${isWaitingForBot ? "is-action" : ""} ${isErrorStatus ? "is-error" : ""}`}>
               <span className="lookup-note-icon" aria-hidden="true">
                 {isWaitingForBot ? <Bot className="h-4 w-4" /> : isErrorStatus ? <TriangleAlert className="h-4 w-4" /> : <Hash className="h-4 w-4" />}
@@ -1532,7 +1548,7 @@ export default function OrderPage() {
                 ) : null}
               </section>
             ) : null}
-          </div>
+          </div> : null}
 
           </>} footer={<>
           <OrderDetailDisclosure title="Order & server details" hint="IDs and timestamps" icon={<Server className="h-4 w-4" />}>
@@ -1693,13 +1709,13 @@ export default function OrderPage() {
                       </span>
                     </>
                   ) : null}
-                  {failedCommunityMemberCount > 0 ? (
+                  {!isInviteMissing && failedCommunityMemberCount > 0 ? (
                     <Button className="member-log-action-button" type="button" variant="accentGhost" size="sm" onClick={() => void handleRetryFailedCommunityMembers()} disabled={!communityReplacementStatusAllowed || communityReplacementRunning || replacingAllCommunityMembers || retryingFailedCommunityMembers}>
                       <RotateCcw className={`h-3.5 w-3.5 ${retryingFailedCommunityMembers ? "animate-spin" : ""}`} aria-hidden="true" />
                       {retryingFailedCommunityMembers ? "Retrying..." : `Retry failed (${failedCommunityMemberCount})`}
                     </Button>
                   ) : null}
-                  {replaceableCommunityMemberIndices.length ? (
+                  {!isInviteMissing && replaceableCommunityMemberIndices.length ? (
                     <Button className="member-log-action-button" type="button" variant="accentGhost" size="sm" onClick={() => void handleReplaceAllCommunityMembers()} disabled={!communityReplacementStatusAllowed || communityReplacementRunning || replacingAllCommunityMembers}>
                       <RefreshCw className={`h-3.5 w-3.5 ${replacingAllCommunityMembers || communityReplacementRunning ? "animate-spin" : ""}`} aria-hidden="true" />
                       {replacingAllCommunityMembers || communityReplacementRunning ? "Replacing all..." : `Replace all (${replaceableCommunityMemberIndices.length})`}
@@ -1713,7 +1729,7 @@ export default function OrderPage() {
                  </>}
               >
 
-              {communityCheckNeedsBot && botInvite ? (
+              {!isInviteMissing && communityCheckNeedsBot && botInvite ? (
                 <div className="monitor-member-check-bot-alert" role="alert">
                   <span><Bot className="h-4 w-4" aria-hidden="true" /><strong>Bot access is required to check or replace members.</strong></span>
                   <div className="monitor-member-check-bot-actions">

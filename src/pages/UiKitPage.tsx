@@ -22,6 +22,7 @@ import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
+import { CommunityInvalidInviteNotice } from "../components/CommunityInvalidInviteNotice";
 import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
 import { BoostStockStatus } from "../components/BoostStockStatus";
 import { RotatingDurationField } from "../components/RotatingDurationField";
@@ -105,6 +106,12 @@ function Example({ title, source, code, children }: { title: string; source: str
       <div className="payload-panel"><Button type="button" variant="secondary" size="xs" onClick={() => void copyCode()}><Copy className="h-3.5 w-3.5" />Copy code</Button><pre><code>{code}</code></pre></div>
     </details>
   </div>;
+}
+
+async function previewInviteReplacement(invite: string) {
+  await new Promise(resolve => window.setTimeout(resolve, 700));
+  if (invite.includes("wrong-server")) throw new Error("Use an invite for the same Discord server.");
+  toast.success("Sample Discord invite updated.");
 }
 
 function Section({ id, children }: { id: typeof SECTIONS[number]["id"]; children: ReactNode }) {
@@ -829,6 +836,9 @@ export default function UiKitPage() {
           </Example>
           <Example title="Order warning card" source="src/components/OrdersWorkspace.css · od-order-alert" code={'<div className="orderdesk">\n  <div className="od-order-alert" data-tone="danger">\n    <TriangleAlert aria-hidden="true" />\n    <div className="od-alert-copy"><strong>Invites paused</strong><span>Discord rejected new member access · Discord 400002 · HTTP 400</span></div>\n    <div className="od-alert-actions"><Button variant="destructive" size="xs">Continue</Button></div>\n  </div>\n</div>'}>
             <div className="orderdesk ui-ref-order-preview"><div className="od-order-alert" data-tone="danger"><TriangleAlert aria-hidden="true" /><div className="od-alert-copy"><strong>Invites paused</strong><span>Discord rejected new member access · Discord 400002 · HTTP 400</span></div><div className="od-alert-actions"><Button type="button" variant="destructive" size="xs" onClick={previewClick}><RefreshCw className="h-3 w-3" />Continue</Button></div></div></div>
+          </Example>
+          <Example title="Replace a missing Discord invite" source="src/components/CommunityInvalidInviteNotice.tsx" code={'<CommunityInvalidInviteNotice variant="admin" onSubmit={replaceInvite} />\n<CommunityInvalidInviteNotice variant="monitor" onSubmit={replaceInvite} />\n// Preview with wrong-server to see validation feedback.'}>
+            <div className="ui-ref-stack"><CommunityInvalidInviteNotice variant="admin" onSubmit={previewInviteReplacement} /><CommunityInvalidInviteNotice variant="monitor" onSubmit={previewInviteReplacement} /></div>
           </Example>
           <Example title="Expired support notice" source="src/index.css · monitor-expired-support-note" code={'<div className="monitor-expired-support-note">\n  <Timer className="h-4 w-4" aria-hidden="true" />\n  <strong>Support period expired</strong>\n  <p>Member checks are no longer available for this order.</p>\n</div>'}><div className="monitor-expired-support-note"><Timer className="h-4 w-4" aria-hidden="true" /><strong>Support period expired</strong><p>Member checks are no longer available for this order.</p></div></Example>
           <Example title="Member avatar activity" source="src/components/MemberActivityAvatar.tsx · src/lib/use-member-log-order.ts" code={'<MemberActivityAvatar className="humanizer-avatar" src={avatarUrl}\n  state={state} fallback={<Users />} />\n// Processing spinner; subtle green confirmation on success.\n// Orders details and Monitor preserve a newly joined row for 200ms before reordering.'}><MemberAvatarExample /></Example>

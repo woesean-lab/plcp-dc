@@ -114,7 +114,7 @@ export function restartCommunityOrder(uniqid: string) {
   return requestJson<OrderStatusResponse>(`/api/community/orders/${encodeURIComponent(uniqid)}/restart`, { method: "POST" });
 }
 
-async function requestPublicOrderApi<T>(uniqid: string, action: "status" | "delay" | "community-restart" | "pause" | "resume" | "boost-pause" | "boost-resume" | "reaction-message" | "reaction-cancel" | "transfer-remaining" | "transfer-remaining/preview", init?: RequestInit) {
+async function requestPublicOrderApi<T>(uniqid: string, action: "status" | "delay" | "community-restart" | "community-invite" | "pause" | "resume" | "boost-pause" | "boost-resume" | "reaction-message" | "reaction-cancel" | "transfer-remaining" | "transfer-remaining/preview", init?: RequestInit) {
   const response = await fetch(`/api/public/orders/${encodeURIComponent(uniqid)}/${action}`, {
     cache: "no-store",
     ...init
@@ -148,6 +148,14 @@ export function updatePublicOrderDelay(uniqid: string, delay: number, speedProfi
 
 export function restartPublicCommunityOrder(uniqid: string) {
   return requestPublicOrderApi<OrderStatusResponse>(uniqid, "community-restart", { method: "POST" });
+}
+
+export function replacePublicCommunityOrderInvite(uniqid: string, invite: string) {
+  return requestPublicOrderApi<OrderStatusResponse>(uniqid, "community-invite", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ invite })
+  });
 }
 
 export function previewPublicCommunityOrderTransfer(uniqid: string, invite: string) {
@@ -256,6 +264,14 @@ export function resumeCommunityOrder(uniqid: string) {
     `/api/community/orders/${encodeURIComponent(uniqid)}/resume`,
     { method: "POST" }
   );
+}
+
+export function replaceCommunityOrderInvite(uniqid: string, invite: string) {
+  return requestJson<OrderStatusResponse>(`/api/community/orders/${encodeURIComponent(uniqid)}/invite`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ invite })
+  });
 }
 
 export function replaceCommunityMember(uniqid: string, resultIndex: number) {

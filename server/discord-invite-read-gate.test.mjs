@@ -1,0 +1,125 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createDiscordInviteRateLimitError, createDiscordInviteReadGate, discordInviteCooldownUntil } from "./discord-invite-read-gate.mjs";
+
+function reply(status = 200, payload = {}, headers = {}) {
+  return { response: { status, ok: status >= 200 && status < 300, headers: new Headers(headers) }, payload };
+}
+
+test("concurrent and immediately repeated reads of one invite share a response", async () => {
+  let clock = 1_000;
+  const gate = createDiscordInviteReadGate({ now: () => clock });
+  const calls = [];
+  const read = async pathname => {
+    calls.push(pathname);
+    return reply(200, { age: calls.length });
+  };
+  const options = { headers: { Authorization: "Bot example" } };
+  const first = gate.read("/invites/example?with_expiration=true", options, read);
+  const second = gate.read("invites/example?with_counts=true&with_expiration=true", options, read);
+  assert.strictEqual(await first, await second);
+  assert.strictEqual(await gate.read("invites/example?with_expiration=true", options, read), await first);
+  assert.deepEqual(calls, ["invites/example?with_counts=true&with_expiration=true"]);
+
+  clock += 1_000;
+  assert.deepEqual((await gate.read("invites/example?with_expiration=true", options, read)).payload, { age: 2 });
+});
+
+test("a live 429 blocks queued reads in its own authorization scope only", async () => {
+  let clock = 1_000;
+  const gate = createDiscordInviteReadGate({ now: () => clock });
+  const bot = { headers: { Authorization: "Bot first" } };
+  const otherBot = { headers: { Authorization: "Bot second" } };
+  let release;
+  const hanging = new Promise(resolve => { release = resolve; });
+  const first = gate.read("invites/shared", bot, () => hanging);
+  const same = gate.read("invites/shared?with_counts=true", bot, () => assert.fail("Duplicate network request"));
+  const queued = gate.read("invites/other", bot, () => assert.fail("Request attempted during cooldown"));
+  const blocked = assert.rejects(queued, { statusCode: 429, retryAfterSeconds: 1338, expose: true });
+
+  const other = gate.read("invites/shared", otherBot, async () => reply(200, { scope: "other bot" }));
+  const anonymous = gate.read("invites/shared", {}, async () => reply(200, { scope: "anonymous" }));
+  assert.deepEqual((await other).payload, { scope: "other bot" });
+  assert.deepEqual((await anonymous).payload, { scope: "anonymous" });
+
+  const limited = reply(429, { retry_after: 1_337.5 });
+  release(limited);
+  assert.strictEqual(await first, limited);
+  assert.strictEqual(await same, limited);
+  await blocked;
+  await assert.rejects(gate.read("invites/shared", bot, () => assert.fail("Request attempted during cooldown")), { statusCode: 429 });
+
+  clock += 1_337_500;
+  assert.equal((await gate.read("invites/shared", bot, async () => reply())).response.status, 200);
+});
+
+test("only a confirmed unknown invite is cached for one minute", async () => {
+  let clock = 1_000;
+  const gate = createDiscordInviteReadGate({ now: () => clock });
+  const missing = reply(404, { code: 10006 });
+  const cacheMiss = () => assert.fail("Confirmed unknown invite was rechecked before expiry");
+  assert.strictEqual(await gate.read("invites/deleted", {}, async () => missing), missing);
+  clock += 59_999;
+  assert.strictEqual(await gate.read("invites/deleted", {}, cacheMiss), missing);
+  assert.equal((await gate.read("invites/another", {}, async () => reply())).response.status, 200);
+  assert.equal((await gate.read("invites/deleted", { headers: { Authorization: "Bot example" } }, async () => reply())).response.status, 200);
+  clock += 1;
+  assert.equal((await gate.read("invites/deleted", {}, async () => reply())).response.status, 200);
+
+  for (const transient of [reply(404), reply(404, { code: 10004 }), reply(502, { code: 10006 })]) {
+    clock += 1_000;
+    assert.strictEqual(await gate.read("invites/retry", {}, async () => transient), transient);
+    assert.equal((await gate.read("invites/retry", {}, async () => reply())).response.status, 200);
+  }
+});
+
+test("the response cache evicts older entries when it reaches its limit", async () => {
+  const gate = createDiscordInviteReadGate({ now: () => 1_000 });
+  const missing = reply(404, { code: 10006 });
+  for (let index = 0; index < 513; index++) {
+    assert.strictEqual(await gate.read(`invites/invite-${index}`, {}, async () => missing), missing);
+  }
+  assert.strictEqual(await gate.read("invites/invite-512", {}, () => assert.fail("Latest result was evicted")), missing);
+  assert.equal((await gate.read("invites/invite-0", {}, async () => reply())).response.status, 200);
+});
+
+test("other routes and non-GET invite requests retain their path and bypass the gate", async () => {
+  const gate = createDiscordInviteReadGate();
+  const perform = async path => path;
+  assert.equal(await gate.read("/guilds/example", {}, perform), "/guilds/example");
+  assert.equal(await gate.read("/invites/example?with_counts=false", { method: "POST" }, perform), "/invites/example?with_counts=false");
+  assert.equal(await gate.read("invites/example", { method: "delete" }, perform), "invites/example");
+});
+
+test("retry intervals retain fractional precision and take priority over reset headers", () => {
+  const now = Date.parse("2026-12-12T00:00:00Z");
+  const until = value => discordInviteCooldownUntil(value.response, value.payload, now);
+  const resetHeaders = { "X-RateLimit-Reset": String(now / 1_000 + 80_796), "X-RateLimit-Reset-After": "1337.25" };
+  assert.equal(until(reply(429, { retry_after: 29.125 }, { ...resetHeaders, "Retry-After": "29.2" })), now + 29_200);
+  assert.equal(until(reply(429, { retry_after: 80_796 })), now + 80_796_000);
+  assert.equal(until(reply(429, {}, { "Retry-After": "1337.5" })), now + 1_337_500);
+  assert.equal(until(reply(429, {}, resetHeaders)), now + 1_337_250);
+  assert.equal(until(reply(200, {}, resetHeaders)), 0);
+  assert.equal(until(reply(404, {}, { ...resetHeaders, "X-RateLimit-Remaining": "0" })), now + 1_337_250);
+  assert.equal(until(reply(429)), now + 60_000);
+});
+
+test("absolute reset and retry dates use Discord's clock when available", () => {
+  const now = Date.parse("2026-12-12T00:00:00Z");
+  const serverNow = now + 22 * 3_600_000;
+  const date = new Date(serverNow).toUTCString();
+  const until = value => discordInviteCooldownUntil(value.response, value.payload, now);
+  assert.equal(until(reply(429, {}, { Date: date, "X-RateLimit-Reset": String(serverNow / 1_000 + 30.25) })), now + 30_250);
+  assert.equal(until(reply(429, {}, { Date: date, "Retry-After": new Date(serverNow + 30_000).toUTCString() })), now + 30_000);
+  assert.equal(until(reply(429, {}, { "Retry-After": new Date(now + 30_000).toUTCString() })), now + 30_000);
+});
+
+test("rate-limit errors expose precise retry seconds and readable long waits", () => {
+  const now = 1_000;
+  assert.match(createDiscordInviteRateLimitError(now + 125, now).message, /1s/);
+  const error = createDiscordInviteRateLimitError(now + 80_796_000, now);
+  assert.equal(error.statusCode, 429);
+  assert.equal(error.retryAfterSeconds, 80_796);
+  assert.equal(error.expose, true);
+  assert.match(error.message, /22h 27m/);
+});

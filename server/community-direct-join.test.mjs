@@ -97,6 +97,16 @@ test("Salta Directly persists jobs, recovers safely and keeps account failures s
       assert.equal((await f.makeJoin()(f.input)).alreadyMember, false);
       assert.equal(f.posts().length, 2);
     });
+    await t.test("a confirmed expired invite cannot resubmit the same task until the invite changes", async () => {
+      const f = await fixture({ itemStatus: "invite_expired" });
+      await assert.rejects(f.join(f.input), { code: "discord_invite_not_found" });
+      await assert.rejects(f.makeJoin()(f.input), { code: "discord_invite_not_found" });
+      assert.equal(f.posts().length, 1);
+      f.options.itemStatus = "joined";
+      assert.equal((await f.makeJoin()({ ...f.input, invite: "new-invite" })).alreadyMember, false);
+      assert.equal(f.posts().length, 2);
+      assert.equal(JSON.parse(f.posts()[1].body).invite, "new-invite");
+    });
     await t.test("paused/cancelled/stale member work cannot submit a new task", async () => {
       const f = await fixture();
       for (const status of ["PAUSED", "CANCELLED"]) {
@@ -217,8 +227,9 @@ test("Directly uses Salta without any Gateway, Onliner or removed provider depen
   assert.equal(calls[0].guildId, guild); assert.equal(calls[0].invite, "code");
 });
 
-test("real delivery skips a confirmed account failure but retains every reservation when a Salta task is uncertain", async () => {
-  for (const uncertain of [false, true]) {
+test("real delivery skips an account failure and pauses the queue for an uncertain task or missing invite", async () => {
+  for (const waitingCode of [null, "salta7_join_pending", "discord_invite_not_found"]) {
+    const inviteMissing = waitingCode === "discord_invite_not_found";
     let order = { uniqid: "order", provider: "community", status: "PROCESS", serverId: guild, joinMethod: "directly", amount: 2, delay: 1,
       communityResults: [{ discordUserId: user, state: "queued" }, { discordUserId: "next-member", state: "queued" }] };
     const stockUpdates = [], attempts = [];
@@ -232,19 +243,25 @@ test("real delivery skips a confirmed account failure but retains every reservat
     const scope = { Error, pool: { query, connect: async () => ({ query, release() {} }) },
       getCommunityOrderJoinMethod: () => "directly", normalizeCommunitySpeedProfile: () => "safe", getCommunitySpeedDelay: () => 0,
       communityMemberPresenceCache: new Map(), updateCommunityMemberServerMembershipCache() {}, createCommunityBotInvite: () => null,
+      communityInvalidInviteDetails: "Discord invite could not be found. Enter a new invite to resume delivery.",
       communityJoinMethodUsesAccountToken: () => true, isCommunityAccountTokenInvalid: error => error.accountTokenInvalid === true,
       joinCommunityDirectly: async (_config, _invite, member, orderId) => {
         assert.equal(orderId, "order"); attempts.push(member.discord_user_id);
-        if (member.discord_user_id === user) throw Object.assign(new Error(uncertain ? "Waiting for Salta7" : "Salta7: invalid."),
-          uncertain ? { directJoinDeferred: true } : { accountTokenInvalid: true });
+        if (member.discord_user_id === user) throw Object.assign(new Error("Salta7 could not deliver this member."),
+          waitingCode ? { directJoinDeferred: true, ...(inviteMissing ? { code: waitingCode } : {}) } : { accountTokenInvalid: true });
         return { alreadyMember: false };
       } };
     vm.runInNewContext(`${code("resetCommunityResultVerification")}\n${code("runCommunityOrder")};this.run=runCommunityOrder;`, scope);
     await scope.run(structuredClone(order), [{ discord_user_id: user }, { discord_user_id: "next-member" }], { guildId: guild });
-    if (uncertain) {
-      assert.equal(order.status, "PAUSED"); assert.equal(order.waitingCode, "salta7_join_pending");
+    if (waitingCode) {
+      assert.equal(order.status, "PAUSED"); assert.equal(order.waitingCode, waitingCode);
       assert.ok(order.communityResults.every(result => result.state === "queued"));
       assert.equal(stockUpdates.length, 0); assert.deepEqual(attempts, [user]);
+      if (inviteMissing) {
+        assert.equal(order.details, scope.communityInvalidInviteDetails);
+        assert.equal(order.activeDelay, null);
+        assert.equal(order.nextMemberAt, null);
+      }
     } else {
       assert.equal(order.status, "PARTIAL"); assert.equal(order.added, 1);
       assert.deepEqual(order.communityResults.map(result => result.state), ["failed", "joined"]);

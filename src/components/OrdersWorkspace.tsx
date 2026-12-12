@@ -12,6 +12,7 @@ import { canStartOrderLeave, EMPTY_ORDERS_FILTERS, filterWorkspaceOrders, hasFai
 import { communityInviteRestrictionSummary } from "../../shared/community-invite-restriction.mjs";
 import { extractBotInvite } from "../lib/bot-invite";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
+import { COMMUNITY_INVALID_INVITE_MESSAGE, COMMUNITY_INVALID_INVITE_TITLE, isCommunityInviteMissing } from "./CommunityInvalidInviteNotice";
 import { CommunityServerQueueNotice } from "./CommunityServerQueueNotice";
 import { getOrderReactionOverviews } from "../lib/integration";
 import { OrderReactionSettingsDialog } from "./OrderReactionSettingsDialog";
@@ -54,8 +55,9 @@ function closeMenu(event: MouseEvent<HTMLElement>) { event.currentTarget.closest
 function OrderRow({ order, now, onReactionSettings, ...actions }: { order: TrackedOrder; now: number; onReactionSettings: (order: TrackedOrder) => void } & Pick<Props, "autoLeavingId" | "resumingId" | "onCopyMonitor" | "onCopyInvite" | "onAutoLeave" | "onDelete" | "onResume">) {
   const navigate = useNavigate();
   const boost = orderIsBoost(order);
-  const serverQueued = isCommunityServerQueued(order);
-  const status = serverQueued ? { label: "Queued", tone: "muted" } : orderStatus(order.status);
+  const inviteMissing = !boost && isCommunityInviteMissing(order);
+  const serverQueued = !inviteMissing && isCommunityServerQueued(order);
+  const status = serverQueued ? { label: "Queued", tone: "muted" } : orderStatus(inviteMissing ? "PAUSED" : order.status);
   const delivery = orderDelivery(order);
   const period = getOrderPeriod(order, now);
   const name = order.serverName || order.serverId || "Discord server";
@@ -66,8 +68,8 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
   const canLeave = canStartOrderLeave(order, now);
   const leaveState: AutoLeaveActionState = actions.autoLeavingId === order.uniqid ? "starting" : runningLeave ? "running" : leaveFailed ? "failed" : job || order.membersLeftAt ? "completed" : "not-started";
   const leaveDetails = job ? `${job.processed}/${job.total} processed · ${job.failed} failed` : order.membersLeftAt ? "Already used for this order" : canLeave ? "Start removing expired members" : period.state === "active" || period.state === "soon" ? "Available when member support expires" : "No expired members available to remove";
-  const botInvite = !serverQueued && ["NEW", "WAITING"].includes(String(order.status).toUpperCase()) ? extractBotInvite(order) : null;
-  const invitesPaused = String(order.status).toUpperCase().includes("INVITES PAUSED") && !boost;
+  const botInvite = !inviteMissing && !serverQueued && ["NEW", "WAITING"].includes(String(order.status).toUpperCase()) ? extractBotInvite(order) : null;
+  const invitesPaused = !inviteMissing && !boost && String(order.status).toUpperCase().includes("INVITES PAUSED");
   const service = boost ? "Server boosts" : order.service === "COMMUNITY-ONLINE" ? "Online members" : "Offline members";
   const joinMethod = order.joinMethod === "directly" ? "Direct join" : order.joinMethod === "experimental_join" ? "Experimental join" : "Create invite";
   const delayLabel = orderDeliveryTiming(order);
@@ -83,7 +85,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
   }
 
   return <tbody className="od-order-group">
-    <tr className="od-record" data-notice={Boolean(botInvite || invitesPaused || serverQueued)} onClick={openOrder}>
+    <tr className="od-record" data-notice={Boolean(inviteMissing || botInvite || invitesPaused || serverQueued)} onClick={openOrder}>
       <td className="od-order-cell">
         <div className="od-order-identity">
           <span className="od-service-icon" data-service={boost ? "boosts" : "members"} aria-hidden="true">{boost ? <Gem /> : <Users />}</span>
@@ -98,7 +100,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
         <div className="od-status" data-tone={status.tone}><i aria-hidden="true" />{status.label}</div>
         <div className="od-delivery-numbers"><span><b>{number(delivery.delivered)}</b><span> / {delivery.total === null ? "—" : number(delivery.total)}</span></span><small>{delivery.remaining === null ? "" : delivery.remaining === 0 ? "Delivered" : `${number(delivery.remaining)} left`}</small></div>
         <div className="od-progress" data-tone={status.tone} role="progressbar" aria-label={`Delivery for ${name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={delivery.total ? Math.round(delivery.percent) : undefined}><span style={{ width: `${delivery.percent}%` }} /></div>
-        {!boost && delayLabel && delivery.remaining !== 0 ? <span className="od-delivery-delay">{serverQueued ? "Waiting for previous order" : delayLabel}</span> : null}
+        {!boost && !inviteMissing && delayLabel && delivery.remaining !== 0 ? <span className="od-delivery-delay">{serverQueued ? "Waiting for previous order" : delayLabel}</span> : null}
       </td>
       <td className="od-reaction-cell">
         <span className="od-mobile-caption">Reactions</span>
@@ -142,6 +144,11 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
         </div>
       </td>
     </tr>
+    {inviteMissing ? <tr className="od-notice-row"><td colSpan={6}><div className="od-order-alert" data-tone="danger">
+      <TriangleAlert aria-hidden="true" />
+      <div className="od-alert-copy"><strong>{COMMUNITY_INVALID_INVITE_TITLE}</strong><span>{COMMUNITY_INVALID_INVITE_MESSAGE}</span></div>
+      <div className="od-alert-actions"><Button asChild variant="destructive" size="xs"><Link to={orderUrl}>Open order <ArrowUpRight aria-hidden="true" /></Link></Button></div>
+    </div></td></tr> : null}
     {serverQueued ? <tr className="od-notice-row"><td colSpan={6}><CommunityServerQueueNotice variant="orders" /></td></tr> : null}
     {botInvite || invitesPaused ? <tr className="od-notice-row"><td colSpan={6}><div className="od-order-alert" data-tone={invitesPaused ? "danger" : "waiting"}>
       <TriangleAlert aria-hidden="true" />

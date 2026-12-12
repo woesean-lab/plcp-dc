@@ -9,6 +9,7 @@ import { createBotSync, registerBotSync, startBotSyncWorker, BOT_SYNC_STORAGE_SQ
 import { createCommunityAccountProxies } from "./community-account-proxies.mjs";
 import { createBotAuthorizations, registerBotAuthorizations, BOT_AUTHORIZATION_STORAGE_SQL } from "./community-bot-authorizations.mjs";
 import { captureCommunityInviteRestriction } from "../shared/community-invite-restriction.mjs";
+import { createDiscordInviteRateLimitError, createDiscordInviteReadGate, discordInviteCooldownUntil } from "./discord-invite-read-gate.mjs";
 import { normalizeCommunitySpeedProfile, getCommunitySpeedDelay, getCommunitySpeedPresetDelay } from "../shared/community-speed.mjs";
 import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceRunner, invokeReplacement, withOrderReplacementLock } from "./order-auto-replace.mjs";
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
@@ -161,6 +162,10 @@ const discordInviteResolutionCache = new Map();
 const discordInviteResolutionPending = new Map();
 const discordInviteResolutionCacheTtlMs = 5 * 60_000;
 const discordInviteResolutionStaleTtlMs = 6 * 60 * 60_000;
+const discordInviteNotFoundTtlMs = 60_000;
+const discordInviteReadGate = createDiscordInviteReadGate();
+const communityInviteReplacementAttempts = new Set();
+const communityInvalidInviteDetails = "Discord invite could not be found. Enter a new invite to resume delivery.";
 let discordInviteRateLimitedUntil = 0;
 const DISCORD_INVITE_FLAG_APPLICATION_BYPASS = 1 << 3;
 
@@ -202,6 +207,8 @@ async function resolveDiscordInviteWithBot(inviteValue, botToken) {
       `invites/${encodeURIComponent(inviteCode)}?with_counts=true`,
       { headers: { Authorization: `Bot ${normalizedBotToken}` } }
     );
+    if (response.status === 429) throw createDiscordInviteRateLimitError(discordInviteCooldownUntil(response, payload));
+    if (response.status === 404 && payload?.code === 10006) throw createDiscordInviteNotFoundError();
     const guildId = String(payload?.guild?.id ?? "");
     if (!response.ok || !isDiscordGuildId(guildId)) return null;
     return {
@@ -216,17 +223,26 @@ async function resolveDiscordInviteWithBot(inviteValue, botToken) {
         ? (Number(payload.flags) & DISCORD_INVITE_FLAG_APPLICATION_BYPASS) !== 0
         : false
     };
-  } catch {
+  } catch (error) {
+    if (error?.statusCode === 429 || error?.code === "discord_invite_not_found") throw error;
     return null;
   }
 }
 
 async function enrichDiscordResolutionWithBotInvite(inviteValue, serverInfo, botToken) {
-  if (normalizeDiscordGuildName(serverInfo?.guildName) || !String(botToken ?? "").trim()) return serverInfo;
-  const resolved = await resolveDiscordInviteWithBot(inviteValue, botToken);
+  if (normalizeDiscordGuildName(serverInfo?.guildName) || isDiscordGuildId(String(inviteValue ?? "").trim())) return serverInfo;
+  const resolved = await resolveDiscordInviteWithBot(inviteValue, botToken).catch(() => null);
   return resolved?.guildId === String(serverInfo?.guildId ?? "")
     ? { ...serverInfo, ...resolved }
     : serverInfo;
+}
+
+function createDiscordInviteNotFoundError() {
+  return Object.assign(new Error("Discord invite could not be found."), {
+    statusCode: 400,
+    code: "discord_invite_not_found",
+    expose: true
+  });
 }
 
 async function resolveDiscordInviteFromWebPage(inviteCode) {
@@ -264,15 +280,15 @@ async function resolveDiscordInviteFromWebPage(inviteCode) {
 async function persistDiscordInviteResolution(queryable, inviteCode, resolved) {
   const previous = discordInviteResolutionCache.get(inviteCode)?.value;
   const definedResolution = Object.fromEntries(Object.entries(resolved).filter(([, value]) => value !== undefined));
-  const mergedResolution = previous?.guildId === resolved.guildId
+  const mergedResolution = resolved.guildId && previous?.guildId === resolved.guildId
     ? { ...previous, ...definedResolution }
     : definedResolution;
+  const now = Date.now();
   const cacheEntry = {
     value: mergedResolution,
-    expiresAt: Date.now() + discordInviteResolutionCacheTtlMs,
-    staleUntil: Date.now() + discordInviteResolutionStaleTtlMs
+    expiresAt: now + (resolved.notFound ? discordInviteNotFoundTtlMs : discordInviteResolutionCacheTtlMs),
+    staleUntil: now + (resolved.notFound ? discordInviteNotFoundTtlMs : discordInviteResolutionStaleTtlMs)
   };
-  discordInviteResolutionCache.set(inviteCode, cacheEntry);
   await queryable.query(
     `INSERT INTO discord_invite_resolution_cache (invite_code, payload, expires_at, stale_until, updated_at)
      VALUES ($1, $2::jsonb, $3, $4, NOW())
@@ -283,10 +299,11 @@ async function persistDiscordInviteResolution(queryable, inviteCode, resolved) {
          updated_at = NOW()`,
     [inviteCode, JSON.stringify(mergedResolution), new Date(cacheEntry.expiresAt), new Date(cacheEntry.staleUntil)]
   );
+  discordInviteResolutionCache.set(inviteCode, cacheEntry);
   return mergedResolution;
 }
 
-async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = {}) {
+async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, botToken = "", requireCurrent = false } = {}) {
   const inviteCode = extractDiscordInviteCode(inviteValue);
   if (!inviteCode) {
     const error = new Error("Enter a Discord server ID or invite link.");
@@ -295,8 +312,11 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = 
   }
 
   let cached = discordInviteResolutionCache.get(inviteCode);
-  if (cached?.expiresAt > Date.now() && (!allowWebFallback || cached.value?.guildName)) return cached.value;
-  const existingRequest = discordInviteResolutionPending.get(inviteCode);
+  if (cached?.expiresAt > Date.now() && cached.value?.notFound) throw createDiscordInviteNotFoundError();
+  if (!requireCurrent && cached?.expiresAt > Date.now() && (!allowWebFallback || cached.value?.guildName)) return cached.value;
+  const hasUsableStaleResult = () => !requireCurrent && cached?.staleUntil > Date.now();
+  const pendingKey = `${inviteCode}:${allowWebFallback}:${requireCurrent}:${botToken ? hashToken(botToken) : "public"}`;
+  const existingRequest = discordInviteResolutionPending.get(pendingKey);
   if (existingRequest) return existingRequest;
 
   const resolutionRequest = (async () => {
@@ -321,12 +341,13 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = 
           expiresAt: new Date(row.expires_at).getTime(),
           staleUntil: new Date(row.stale_until).getTime()
         };
-        if (!cached || persisted.staleUntil > cached.staleUntil) cached = persisted;
+        cached = persisted;
         discordInviteResolutionCache.set(inviteCode, persisted);
-        if (persisted.expiresAt > Date.now() && (!allowWebFallback || persisted.value?.guildName)) return persisted.value;
+        if (persisted.expiresAt > Date.now() && persisted.value?.notFound) throw createDiscordInviteNotFoundError();
+        if (!requireCurrent && persisted.expiresAt > Date.now() && (!allowWebFallback || persisted.value?.guildName)) return persisted.value;
       }
 
-      const trackedInvite = await lockClient.query(
+      const trackedInvite = requireCurrent ? null : await lockClient.query(
         `SELECT payload
          FROM tracked_orders
          WHERE payload->>'serverInvite' = $1
@@ -335,7 +356,7 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = 
          LIMIT 1`,
         [inviteCode]
       );
-      if (trackedInvite.rowCount) {
+      if (trackedInvite?.rowCount && !cached?.value?.notFound) {
         const tracked = trackedInvite.rows[0].payload ?? {};
         const resolved = {
           guildId: String(tracked.serverId),
@@ -345,18 +366,25 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = 
             : undefined,
           bypassesJoinApplication: false
         };
-        if (!resolved.guildName && allowWebFallback) {
-          const webResolution = await resolveDiscordInviteFromWebPage(inviteCode).catch(() => null);
-          if (webResolution?.guildId === resolved.guildId) {
-            return persistDiscordInviteResolution(lockClient, inviteCode, { ...resolved, ...webResolution });
-          }
-        }
         discordInviteResolutionCache.set(inviteCode, {
           value: resolved,
           expiresAt: Date.now() + discordInviteResolutionCacheTtlMs,
           staleUntil: Date.now() + discordInviteResolutionStaleTtlMs
         });
         return resolved;
+      }
+
+      if (botToken) {
+        try {
+          const resolved = await resolveDiscordInviteWithBot(inviteCode, botToken);
+          if (resolved) return persistDiscordInviteResolution(lockClient, inviteCode, resolved);
+        } catch (error) {
+          if (error?.code === "discord_invite_not_found") {
+            await persistDiscordInviteResolution(lockClient, inviteCode, { notFound: true });
+          }
+          if (error?.statusCode === 429 && hasUsableStaleResult()) return cached.value;
+          throw error;
+        }
       }
 
       const sharedState = await lockClient.query(
@@ -367,39 +395,26 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = 
         : 0;
       discordInviteRateLimitedUntil = Math.max(discordInviteRateLimitedUntil, sharedRateLimitedUntil);
       if (discordInviteRateLimitedUntil > Date.now()) {
-        if (cached?.staleUntil > Date.now()) return cached.value;
-        if (allowWebFallback) {
-          const webResolution = await resolveDiscordInviteFromWebPage(inviteCode).catch(() => null);
-          if (webResolution) return persistDiscordInviteResolution(lockClient, inviteCode, webResolution);
-        }
-        const waitSeconds = Math.max(1, Math.ceil((discordInviteRateLimitedUntil - Date.now()) / 1_000));
-        const error = new Error(`Discord is rate limiting invite checks. Try again in ${waitSeconds}s.`);
-        error.statusCode = 429;
-        error.expose = true;
-        throw error;
+        if (hasUsableStaleResult()) return cached.value;
+        throw createDiscordInviteRateLimitError(discordInviteRateLimitedUntil);
       }
 
-      const inviteUrl = `https://discord.com/api/v10/invites/${encodeURIComponent(inviteCode)}?with_counts=true`;
       let response = null;
       let payload = {};
       let requestError = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          response = await fetch(inviteUrl, {
+          const inviteResult = await requestDiscord(`invites/${encodeURIComponent(inviteCode)}?with_counts=true`, {
             headers: {
               Accept: "application/json",
               "User-Agent": "plcp-dc/0.1 Discord invite resolver"
             },
             signal: AbortSignal.timeout(8_000)
           });
-          payload = await response.json().catch(() => ({}));
-          const remainingRequests = Number(response.headers.get("x-ratelimit-remaining"));
-          const resetAfterSeconds = Number(response.headers.get("x-ratelimit-reset-after"));
-          if (response.ok && remainingRequests === 0 && Number.isFinite(resetAfterSeconds) && resetAfterSeconds > 0) {
-            discordInviteRateLimitedUntil = Math.max(
-              discordInviteRateLimitedUntil,
-              Date.now() + Math.min(resetAfterSeconds, 300) * 1_000
-            );
+          ({ response, payload } = inviteResult);
+          const cooldownUntil = discordInviteCooldownUntil(response, payload);
+          if (cooldownUntil > Date.now()) {
+            discordInviteRateLimitedUntil = Math.max(discordInviteRateLimitedUntil, cooldownUntil);
             await lockClient.query(
               `INSERT INTO discord_invite_resolution_state (singleton, rate_limited_until, updated_at)
                VALUES (TRUE, $1, NOW())
@@ -409,52 +424,40 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = 
               [new Date(discordInviteRateLimitedUntil)]
             );
           }
-          if (response.status === 429) {
-            const retrySeconds = Math.min(Math.max(Number(payload?.retry_after) || 1, 1), 300);
-            discordInviteRateLimitedUntil = Math.max(discordInviteRateLimitedUntil, Date.now() + retrySeconds * 1_000);
-            await lockClient.query(
-              `INSERT INTO discord_invite_resolution_state (singleton, rate_limited_until, updated_at)
-               VALUES (TRUE, $1, NOW())
-               ON CONFLICT (singleton) DO UPDATE
-               SET rate_limited_until = GREATEST(discord_invite_resolution_state.rate_limited_until, EXCLUDED.rate_limited_until),
-                   updated_at = NOW()`,
-              [new Date(discordInviteRateLimitedUntil)]
-            );
-            if (retrySeconds > 2) break;
-          }
-          if (response.ok || response.status === 404 || (response.status < 500 && response.status !== 429)) break;
+          if (response.status < 500 || cooldownUntil > Date.now()) break;
           requestError = null;
         } catch (error) {
+          if (error?.statusCode === 429) {
+            if (hasUsableStaleResult()) return cached.value;
+            throw error;
+          }
           response = null;
           payload = {};
           requestError = error;
         }
         if (attempt === 0) {
-          const retrySeconds = response?.status === 429
-            ? Math.min(Math.max(Number(payload?.retry_after) || 1, 1), 2)
-            : 1;
-          await new Promise((resolve) => setTimeout(resolve, retrySeconds * 1000));
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
         }
       }
 
       if (!response?.ok) {
-        if (allowWebFallback && response?.status !== 404) {
+        if (response?.status === 404 && payload?.code === 10006) {
+          await persistDiscordInviteResolution(lockClient, inviteCode, { notFound: true });
+          throw createDiscordInviteNotFoundError();
+        }
+        if (response?.status === 429 || discordInviteRateLimitedUntil > Date.now()) {
+          if (hasUsableStaleResult()) return cached.value;
+          throw createDiscordInviteRateLimitError(discordInviteRateLimitedUntil);
+        }
+        if (allowWebFallback && !requireCurrent) {
           const webResolution = await resolveDiscordInviteFromWebPage(inviteCode).catch(() => null);
           if (webResolution) return persistDiscordInviteResolution(lockClient, inviteCode, webResolution);
         }
-        if (response?.status !== 404 && cached?.staleUntil > Date.now()) return cached.value;
-        if (cached) discordInviteResolutionCache.delete(inviteCode);
-        if (response?.status === 404) {
-          await lockClient.query("DELETE FROM discord_invite_resolution_cache WHERE invite_code = $1", [inviteCode]);
-        }
-        const error = new Error(response?.status === 404
-          ? "Discord invite could not be found."
-          : response?.status === 429
-            ? `Discord is rate limiting invite checks. Try again in ${Math.max(1, Math.ceil((discordInviteRateLimitedUntil - Date.now()) / 1_000))}s.`
-            : requestError?.name === "TimeoutError"
-              ? "Discord invite check timed out. Please try again."
-              : "Discord invite could not be resolved right now.");
-        error.statusCode = response?.status === 404 ? 400 : response?.status === 429 ? 429 : 502;
+        if (hasUsableStaleResult()) return cached.value;
+        const error = new Error(requestError?.name === "TimeoutError"
+          ? "Discord invite check timed out. Please try again."
+          : "Discord invite could not be resolved right now.");
+        error.statusCode = 502;
         error.expose = true;
         throw error;
       }
@@ -484,12 +487,12 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false } = 
       }
     }
   })();
-  discordInviteResolutionPending.set(inviteCode, resolutionRequest);
+  discordInviteResolutionPending.set(pendingKey, resolutionRequest);
   try {
     return await resolutionRequest;
   } finally {
-    if (discordInviteResolutionPending.get(inviteCode) === resolutionRequest) {
-      discordInviteResolutionPending.delete(inviteCode);
+    if (discordInviteResolutionPending.get(pendingKey) === resolutionRequest) {
+      discordInviteResolutionPending.delete(pendingKey);
     }
   }
 }
@@ -665,16 +668,18 @@ async function getCommunityOAuthConfig(order = null) {
 }
 
 async function requestDiscord(pathname, init = {}) {
-  const response = await fetch(`${discordApiBase}/${String(pathname).replace(/^\/+/, "")}`, {
-    ...init,
-    signal: AbortSignal.timeout(15_000)
+  return discordInviteReadGate.read(pathname, init, async (resolvedPath) => {
+    const response = await fetch(`${discordApiBase}/${String(resolvedPath).replace(/^\/+/, "")}`, {
+      ...init,
+      signal: init.signal ?? AbortSignal.timeout(15_000)
+    });
+    let nonJsonResponse = false;
+    const payload = response.status === 204 ? null : await response.json().catch(() => {
+      nonJsonResponse = true;
+      return {};
+    });
+    return { response, payload, nonJsonResponse };
   });
-  let nonJsonResponse = false;
-  const payload = response.status === 204 ? null : await response.json().catch(() => {
-    nonJsonResponse = true;
-    return {};
-  });
-  return { response, payload, nonJsonResponse };
 }
 
 async function requestDiscordThroughProxy(pathname, proxyUrl, init = {}) {
@@ -7282,6 +7287,7 @@ async function submitCommunityJoinRequest(config, inviteValue, member) {
     );
   }
   if (!inviteAcceptance.response.ok) {
+    if (inviteAcceptance.response.status === 404 && inviteAcceptance.payload?.code === 10006) throw createDiscordInviteNotFoundError();
     const error = new Error(getDiscordRequestFailureDetails("Discord invite acceptance", inviteAcceptance));
     error.accountTokenInvalid = inviteAcceptance.response.status === 401;
     error.discordJoinRequest = true;
@@ -7304,6 +7310,7 @@ async function submitCommunityJoinRequest(config, inviteValue, member) {
     );
   }
   if (!verification.response.ok) {
+    if (verification.response.status === 404 && verification.payload?.code === 10006) throw createDiscordInviteNotFoundError();
     const error = new Error(getDiscordRequestFailureDetails("Discord Apply-to-Join form read", verification));
     error.accountTokenInvalid = verification.response.status === 401;
     error.discordJoinRequest = true;
@@ -7763,7 +7770,7 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
       const locked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [order.uniqid]);
       const currentPayload = locked.rows[0]?.payload;
       const currentStatus = String(currentPayload?.status ?? "").toUpperCase();
-      if (!currentPayload || currentStatus === "CANCELLED"
+      if (!currentPayload || currentStatus === "CANCELLED" || currentPayload.waitingCode === "discord_invite_not_found"
         || (currentPayload.remainingTransfer && currentPayload.remainingTransfer.orderId !== order.remainingTransfer?.orderId)) {
         await client.query("ROLLBACK");
         return false;
@@ -7805,8 +7812,9 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
           : String(payload.details ?? `${mergedAdded}/${amount} members delivered.`);
       const latestDelay = Number.parseInt(currentPayload.delay, 10);
       const latestSpeedProfile = normalizeCommunitySpeedProfile(currentPayload.speedProfile ?? order.speedProfile);
-      const deliveryPaused = currentStatus === "PAUSED";
-      const deliveryQueued = currentStatus === "WAITING" && currentPayload.waitingCode === "server_order_queue";
+      const invalidInvitePause = payload.waitingCode === "discord_invite_not_found";
+      const deliveryPaused = !invalidInvitePause && currentStatus === "PAUSED";
+      const deliveryQueued = !invalidInvitePause && currentStatus === "WAITING" && currentPayload.waitingCode === "server_order_queue";
       const nextPayload = {
         ...payload,
         reactionMessageLink: currentPayload.reactionMessageLink ?? payload.reactionMessageLink ?? null,
@@ -7826,8 +7834,8 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
         ...(deliveryQueued ? { waitingCode: "server_order_queue" } : {}),
         delay: Number.isFinite(latestDelay) && latestDelay >= 0 ? latestDelay : order.delay,
         speedProfile: latestSpeedProfile,
-        activeDelay: terminalStatusRequested ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
-        nextMemberAt: terminalStatusRequested ? null : currentPayload.nextMemberAt ?? payload.nextMemberAt ?? null,
+        activeDelay: terminalStatusRequested || invalidInvitePause ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
+        nextMemberAt: terminalStatusRequested || invalidInvitePause ? null : currentPayload.nextMemberAt ?? payload.nextMemberAt ?? null,
         communityResults: mergedResults,
         ...(Array.isArray(payload.categoryAllocations) ? {
           categoryAllocations: payload.categoryAllocations.map((allocation) => ({
@@ -7890,7 +7898,8 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
       status,
       waitingCode,
       ...(inviteRestriction ? { inviteRestriction: { ...inviteRestriction, added, configuredDelay: order.delay, speedProfile: order.speedProfile } } : {}),
-      botInvite: createCommunityBotInvite(config, config.guildId, getCommunityOrderJoinMethod(order)),
+      ...(waitingCode === "discord_invite_not_found" ? { activeDelay: null, nextMemberAt: null, queuedBehindOrderId: null }
+        : { botInvite: createCommunityBotInvite(config, config.guildId, getCommunityOrderJoinMethod(order)) }),
       details,
       ...(status === "PAUSED" ? { pausedAt: new Date().toISOString(), pausedFromStatus: "PROCESS" } : {}),
       communityResults: results
@@ -8092,6 +8101,9 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
           details: "Experimental Join needs the Members bot to have Manage Server, Kick Members, and Create Invite permissions.",
           memberDetails: "Waiting for the Members bot permissions required by Experimental Join."
         };
+      }
+      if (error?.code === "discord_invite_not_found") {
+        botPauseIssue = { status: "PAUSED", waitingCode: error.code, details: communityInvalidInviteDetails, memberDetails: "Waiting for a new Discord invite." };
       }
     }
 
@@ -8322,6 +8334,9 @@ async function runCommunityReplacement(orderId, resultIndex, member, config, joi
         memberDetails: "Waiting for the Members bot permissions required by Experimental Join."
       };
     }
+    if (error?.code === "discord_invite_not_found") {
+      botPauseIssue = { status: "PAUSED", waitingCode: error.code, details: communityInvalidInviteDetails, memberDetails: "Waiting for a new Discord invite." };
+    }
   }
 
   if (!botPauseIssue) {
@@ -8341,7 +8356,7 @@ async function runCommunityReplacement(orderId, resultIndex, member, config, joi
     await client.query("BEGIN");
     const tracked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [orderId]);
     const order = tracked.rows[0]?.payload;
-    if (!order || order.provider !== "community" || !Array.isArray(order.communityResults)
+    if (!order || order.provider !== "community" || !Array.isArray(order.communityResults) || order.waitingCode === "discord_invite_not_found"
       || ["CANCELLED", "TERMINATED"].includes(String(order.status ?? "").toUpperCase())) {
       await client.query("ROLLBACK");
       return;
@@ -8362,14 +8377,16 @@ async function runCommunityReplacement(orderId, resultIndex, member, config, joi
         details: botPauseIssue.memberDetails
       };
       const added = results.filter((item) => String(item?.state ?? "").toLowerCase() === "joined").length;
+      const invalidInvite = botPauseIssue.waitingCode === "discord_invite_not_found";
       const waitingOrder = {
         ...order,
         added,
-        status: deliveryQueued ? "WAITING" : deliveryPaused ? "PAUSED" : botPauseIssue.status ?? "WAITING",
-        waitingCode: deliveryQueued ? "server_order_queue" : botPauseIssue.waitingCode,
+        status: invalidInvite ? "PAUSED" : deliveryQueued ? "WAITING" : deliveryPaused ? "PAUSED" : botPauseIssue.status ?? "WAITING",
+        waitingCode: !invalidInvite && deliveryQueued ? "server_order_queue" : botPauseIssue.waitingCode,
         ...(botPauseIssue.inviteRestriction ? { inviteRestriction: { ...botPauseIssue.inviteRestriction, added, configuredDelay: order.delay, speedProfile: order.speedProfile } } : {}),
-        botInvite: createCommunityBotInvite(config, config.guildId, getCommunityOrderJoinMethod(order)),
-        details: deliveryQueued ? COMMUNITY_SERVER_QUEUE_MESSAGE : deliveryPaused ? "Delivery paused." : botPauseIssue.details,
+        ...(invalidInvite ? { activeDelay: null, nextMemberAt: null, queuedBehindOrderId: null }
+          : { botInvite: createCommunityBotInvite(config, config.guildId, getCommunityOrderJoinMethod(order)) }),
+        details: invalidInvite ? communityInvalidInviteDetails : deliveryQueued ? COMMUNITY_SERVER_QUEUE_MESSAGE : deliveryPaused ? "Delivery paused." : botPauseIssue.details,
         ...(botPauseIssue.status === "PAUSED" ? { pausedAt: new Date().toISOString(), pausedFromStatus: "PROCESS" } : {}),
         communityResults: results
       };
@@ -8530,6 +8547,8 @@ function normalizeDcordTaskResult(payload, token, taskId) {
     ? taskPayload.result
     : taskPayload;
   const taskStatus = getDcordTaskStatus(payload);
+  const joinStatus = String(result?.join_status ?? result?.joinStatus ?? result?.status ?? "").trim().toLowerCase();
+  const invalidInvite = ["invalid_invite", "invite_expired"].includes(joinStatus) ? { providerStatus: joinStatus } : {};
   if (taskStatus === "failed") {
     const rawMessage = String(result?.message ?? result?.detail ?? taskPayload?.message ?? "Dcord task failed.").trim();
     const partialBoostCount = getDcordSuccessfulBoostCount(result, rawMessage);
@@ -8546,7 +8565,7 @@ function normalizeDcordTaskResult(payload, token, taskId) {
     return {
       token: redactToken(token), success: false, status: membershipScreeningBlocked ? "blocked" : "error", joinStatus: membershipScreeningBlocked ? "joined" : "failed", boostStatus: membershipScreeningBlocked ? "blocked" : "skipped",
       slots: 0, boost: false, boostCount: 0, boostMessage: message || "Dcord task failed.", boosted: false,
-      dcordTaskId: taskId, dcordTaskStatus: taskStatus, taskPending: false, transportUncertain: false
+      dcordTaskId: taskId, dcordTaskStatus: taskStatus, taskPending: false, transportUncertain: false, ...invalidInvite
     };
   }
   return {
@@ -8554,7 +8573,8 @@ function normalizeDcordTaskResult(payload, token, taskId) {
     dcordTaskId: taskId,
     dcordTaskStatus: taskStatus || "completed",
     taskPending: false,
-    transportUncertain: false
+    transportUncertain: false,
+    ...invalidInvite
   };
 }
 
@@ -12623,8 +12643,42 @@ async function createCommunityOrder(req, res, next) {
 }
 app.post("/api/community/orders", requireSession, createCommunityOrder);
 
+async function updateWaitingCommunityActivation(order, changes) {
+  const updated = await pool.query(
+    `UPDATE tracked_orders
+     SET payload = payload || $2::jsonb, updated_at = NOW()
+     WHERE uniqid = $1 AND payload->>'status' = $3
+       AND payload->>'serverInvite' IS NOT DISTINCT FROM $4::text
+       AND payload->>'waitingCode' IS NOT DISTINCT FROM $5::text
+       AND payload->>'serverId' IS NOT DISTINCT FROM $6::text
+     RETURNING payload`,
+    [order.uniqid, JSON.stringify(changes), order.status, order.serverInvite ?? null, order.waitingCode ?? null, order.serverId ?? null]
+  );
+  if (updated.rows[0]) return updated.rows[0].payload;
+  const latest = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [order.uniqid]);
+  return latest.rows[0]?.payload ?? order;
+}
+
+function pauseCommunityActivationForInvalidInvite(order, details = communityInvalidInviteDetails) {
+  if (order.status === "PAUSED" && order.waitingCode === "discord_invite_not_found") return order;
+  return updateWaitingCommunityActivation(order, {
+    status: "PAUSED",
+    waitingCode: "discord_invite_not_found",
+    details,
+    pausedAt: new Date().toISOString(),
+    pausedFromStatus: order.status,
+    activeDelay: null,
+    nextMemberAt: null,
+    queuedBehindOrderId: null
+  });
+}
+
 async function activateWaitingCommunityOrder(order) {
   if (!order || order.provider !== "community") return order;
+  if (order.waitingCode === "discord_invite_not_found") {
+    return ["WAITING", "RECOVERING"].includes(String(order.status).toUpperCase())
+      ? pauseCommunityActivationForInvalidInvite(order) : order;
+  }
 
   const legacyStoppedMessage = "Delivery stopped after Discord rejected the bot's member-add access.";
   const isLegacyInterruptedOrder = ["ERROR", "PARTIAL"].includes(String(order.status ?? "").toUpperCase())
@@ -12663,7 +12717,8 @@ async function activateWaitingCommunityOrder(order) {
   if (!["WAITING", "RECOVERING"].includes(activationStatus)) return order;
 
   order = await communityServerQueue.prepare(order);
-  if (order.waitingCode === "server_order_queue") return order;
+  if (order.waitingCode === "discord_invite_not_found" || order.waitingCode === "server_order_queue"
+    || !["WAITING", "RECOVERING"].includes(String(order.status).toUpperCase())) return order;
 
   const latestConfig = await getCommunityOAuthConfig(order);
   const targetGuildId = String(order.serverId ?? "").trim();
@@ -12671,25 +12726,15 @@ async function activateWaitingCommunityOrder(order) {
   if (joinMethod !== "directly" && latestConfig.configured && isDiscordGuildId(targetGuildId)) {
     const currentBotInvite = createCommunityBotInvite(latestConfig, targetGuildId, joinMethod);
     if (order.botInvite !== currentBotInvite || order.botApplicationId !== latestConfig.clientId) {
-      order = {
-        ...order,
+      const refreshed = await updateWaitingCommunityActivation(order, {
         botInvite: currentBotInvite,
         botApplicationId: latestConfig.clientId,
         details: order.waitingCode === "discord_permissions"
           ? order.details
           : "Checking the currently configured Members bot in the target server."
-      };
-      const refreshed = await pool.query(
-        `UPDATE tracked_orders
-         SET payload = $2::jsonb, updated_at = NOW()
-         WHERE uniqid = $1 AND payload->>'status' IN ('WAITING', 'RECOVERING')
-         RETURNING payload`,
-        [order.uniqid, JSON.stringify(order)]
-      );
-      if (!refreshed.rowCount) {
-        const latest = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [order.uniqid]);
-        return latest.rows[0]?.payload ?? order;
-      }
+      });
+      if (refreshed.status !== order.status || refreshed.serverInvite !== order.serverInvite || refreshed.waitingCode !== order.waitingCode) return refreshed;
+      order = refreshed;
     }
   }
 
@@ -12700,14 +12745,28 @@ async function activateWaitingCommunityOrder(order) {
 
   let resolved = null;
   let storedGuildAccess = null;
-  const waitingCode = String(order.waitingCode ?? "");
   const targetConfig = normalizeCommunityOAuthConfig({ ...latestConfig, guildId: targetGuildId });
   const poolGrantUserIds = targetConfig.poolBotId && joinMethod === "create_invite" ? await communityBotPool.grantUserIds(targetConfig.poolBotId) : [];
-  const shouldUseStoredGuildRecovery = joinMethod !== "directly" && targetConfig.configured && (
-    activationStatus === "RECOVERING"
-    || ["server_restart_resume", "server_queue_ready", "inventory_recovery_retry", "restriction_check", "delivery_transfer"].includes(String(order.waitingCode ?? ""))
-    || ["discord_403", "discord_404", "discord_unknown", "discord_missing"].includes(waitingCode)
-  );
+  const shouldUseStoredGuildRecovery = joinMethod !== "directly" && targetConfig.configured && isDiscordGuildId(targetGuildId);
+  if (shouldUseStoredGuildRecovery && order.serverInvite && order.activationVerifiedInvite !== order.serverInvite
+    && !isDiscordGuildId(String(order.serverInvite).trim()) && extractDiscordInviteCode(order.serverInvite)) {
+    let currentInvite;
+    try {
+      currentInvite = await resolveDiscordInviteWithBot(order.serverInvite, targetConfig.botToken);
+    } catch (error) {
+      if (error?.code === "discord_invite_not_found") return pauseCommunityActivationForInvalidInvite(order);
+      if (error?.statusCode === 429) return order;
+      throw error;
+    }
+    if (currentInvite?.guildId && currentInvite.guildId !== targetGuildId) {
+      return pauseCommunityActivationForInvalidInvite(order, "The Discord invite opens a different server. Enter a new invite for this order's server.");
+    }
+    if (currentInvite?.guildId === targetGuildId) {
+      const verified = await updateWaitingCommunityActivation(order, { activationVerifiedInvite: order.serverInvite });
+      if (verified.status !== order.status || verified.serverInvite !== order.serverInvite || verified.waitingCode !== order.waitingCode) return verified;
+      order = verified;
+    }
+  }
   if (shouldUseStoredGuildRecovery) {
     const attempts = activationStatus === "RECOVERING" ? 3 : 1;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -12716,7 +12775,6 @@ async function activateWaitingCommunityOrder(order) {
       if (access?.accessible) {
         resolved = {
           config: targetConfig,
-          invite: extractDiscordInviteCode(order.serverInvite),
           serverInfo: {
             guildId: targetGuildId,
             guildName: String(access.payload?.name ?? order.serverName ?? "Discord server"),
@@ -12733,7 +12791,7 @@ async function activateWaitingCommunityOrder(order) {
         };
         break;
       }
-      if (access?.status === 401) break;
+      if ([401, 429].includes(access?.status)) break;
       if (attempt < attempts - 1) await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
@@ -12751,13 +12809,28 @@ async function activateWaitingCommunityOrder(order) {
           : "Discord is temporarily unavailable while checking this server. The check will retry automatically."
     };
     if (waitingOrder.status !== order.status || waitingOrder.details !== order.details || waitingOrder.waitingCode !== order.waitingCode) {
-      await saveTrackedOrderPayload(waitingOrder);
+      return updateWaitingCommunityActivation(order, { status: waitingOrder.status, waitingCode: waitingOrder.waitingCode, details: waitingOrder.details });
     }
     return waitingOrder;
   }
   try {
-    resolved ??= await resolveConfiguredCommunityInvite(order.serverInvite, { joinMethod, configOverride: order.customBot ? latestConfig : null });
+    let verifiedServerInfo = null;
+    if (joinMethod === "directly" && isDiscordGuildId(targetGuildId) && order.serverInvite
+      && !isDiscordGuildId(String(order.serverInvite).trim())) {
+      verifiedServerInfo = order.activationVerifiedInvite === order.serverInvite
+        ? { guildId: targetGuildId, guildName: order.serverName, approximateMemberCount: order.serverMemberCount }
+        : await resolveDiscordInviteWithBot(order.serverInvite, targetConfig.botToken)
+          ?? await resolveDiscordInvite(order.serverInvite, { requireCurrent: true });
+      if (verifiedServerInfo?.guildId !== targetGuildId) {
+        return pauseCommunityActivationForInvalidInvite(order, "The Discord invite opens a different server. Enter a new invite for this order's server.");
+      }
+    }
+    resolved ??= await resolveConfiguredCommunityInvite(order.serverInvite, {
+      joinMethod, configOverride: order.customBot ? latestConfig : null, resolvedServerInfo: verifiedServerInfo
+    });
   } catch (error) {
+    if (error?.code === "discord_invite_not_found") return pauseCommunityActivationForInvalidInvite(order);
+    if (error?.statusCode === 429) return order;
     if (error?.statusCode === 409) {
       const waitingOrder = {
         ...order,
@@ -12765,29 +12838,24 @@ async function activateWaitingCommunityOrder(order) {
         waitingCode: error?.waitingCode ?? "order_blocked"
       };
       if (waitingOrder.details !== order.details || waitingOrder.waitingCode !== order.waitingCode) {
-        await saveTrackedOrderPayload(waitingOrder);
+        return updateWaitingCommunityActivation(order, { waitingCode: waitingOrder.waitingCode, details: waitingOrder.details });
       }
       return waitingOrder;
     }
     throw error;
   }
 
+  if (isDiscordGuildId(targetGuildId) && resolved.serverInfo.guildId !== targetGuildId) {
+    return pauseCommunityActivationForInvalidInvite(order, "The Discord invite opens a different server. Enter a new invite for this order's server.");
+  }
+
   if (resolved.invitesPaused) {
-    const invitesPausedOrder = {
-      ...order,
+    return updateWaitingCommunityActivation(order, {
       status: "INVITES PAUSED",
       inviteRestriction: resolved.inviteRestriction,
       waitingCode: "discord_guild_invites_limited",
       details: resolved.waitingDetails ?? "Discord has temporarily limited new member access for this server."
-    };
-    const paused = await pool.query(
-      `UPDATE tracked_orders
-       SET payload = $2::jsonb, updated_at = NOW()
-       WHERE uniqid = $1 AND payload->>'status' IN ('WAITING', 'RECOVERING')
-       RETURNING payload`,
-      [order.uniqid, JSON.stringify(invitesPausedOrder)]
-    );
-    return paused.rows[0]?.payload ?? invitesPausedOrder;
+    });
   }
 
   let deliveryInvite = order.serverInvite;
@@ -12800,15 +12868,12 @@ async function activateWaitingCommunityOrder(order) {
         serverInviteCreatedByBot = true;
       }
     } catch (error) {
-      const waitingOrder = {
-        ...order,
+      return updateWaitingCommunityActivation(order, {
         status: "WAITING",
         waitingCode: "discord_permissions",
         botInvite: createCommunityBotInvite(resolved.config, resolved.serverInfo.guildId, joinMethod),
         details: error instanceof Error ? error.message : "The Members bot could not enable Apply to Join."
-      };
-      await saveTrackedOrderPayload(waitingOrder);
-      return waitingOrder;
+      });
     }
   }
 
@@ -12817,7 +12882,8 @@ async function activateWaitingCommunityOrder(order) {
     await client.query("BEGIN");
     const locked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [order.uniqid]);
     const current = locked.rows[0]?.payload;
-    if (!current || current.provider !== "community" || !["WAITING", "RECOVERING"].includes(String(current.status).toUpperCase())) {
+    if (!current || current.provider !== "community" || current.serverInvite !== order.serverInvite || current.serverId !== order.serverId
+      || current.waitingCode === "discord_invite_not_found" || !["WAITING", "RECOVERING"].includes(String(current.status).toUpperCase())) {
       await client.query("COMMIT");
       return current ?? order;
     }
@@ -13037,7 +13103,8 @@ async function hydrateCommunityOrderAvatars(order) {
 }
 
 async function reconcileCommunityPendingJoinResults(order) {
-  if (!order || order.provider !== "community" || String(order.status ?? "").toUpperCase() === "CANCELLED" || !Array.isArray(order.communityResults) || !order.serverId) return order;
+  if (!order || order.provider !== "community" || order.waitingCode === "discord_invite_not_found"
+    || String(order.status ?? "").toUpperCase() === "CANCELLED" || !Array.isArray(order.communityResults) || !order.serverId) return order;
   const candidates = order.communityResults.filter((item) =>
     item
     && typeof item === "object"
@@ -13135,7 +13202,8 @@ function sanitizePublicCommunityOrder(order) {
   const customerReactions = getCustomerReactionSummary(order);
   order = hideCommunityLeaveInformation(order);
   // Customer history has counts only; raw assignments belong to the admin view.
-  const { reactionRequests: _reactionRequests, inviteRestriction: _inviteRestriction, queuedBehindOrderId, ...publicOrder } = order;
+  const { reactionRequests: _reactionRequests, inviteRestriction: _inviteRestriction, activationVerifiedInvite: _activationVerifiedInvite,
+    queuedBehindOrderId, ...publicOrder } = order;
   const showQueueMonitor = order.provider === "community" && String(order.status).toUpperCase() === "WAITING"
     && order.waitingCode === "server_order_queue" && typeof queuedBehindOrderId === "string"
     && queuedBehindOrderId.length > 0 && queuedBehindOrderId.length <= 160 && queuedBehindOrderId !== order.uniqid;
@@ -13422,6 +13490,10 @@ async function pauseCommunityOrder(req, res, next) {
     }
 
     const currentStatus = String(order.status ?? "").toUpperCase();
+    if (order.waitingCode === "discord_invite_not_found") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: communityInvalidInviteDetails });
+    }
     if (currentStatus === "PAUSED") {
       await client.query("COMMIT");
       return res.set("Cache-Control", "no-store").json(isPublicRequest ? sanitizePublicCommunityOrder(order) : order);
@@ -13480,6 +13552,10 @@ async function resumeCommunityOrder(req, res, next) {
     }
     const currentStatus = String(order.status ?? "").toUpperCase();
     const resumesErroredDelivery = currentStatus === "ERROR";
+    if (order.waitingCode === "discord_invite_not_found") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: communityInvalidInviteDetails });
+    }
     if (!["PAUSED", "ERROR"].includes(currentStatus)) {
       await client.query("ROLLBACK");
       return res.status(409).json({ message: "This Members delivery cannot be resumed." });
@@ -13529,6 +13605,96 @@ app.post("/api/community/orders/:uniqid/pause", requireSession, pauseCommunityOr
 app.post("/api/community/orders/:uniqid/resume", requireSession, resumeCommunityOrder);
 app.post("/api/public/orders/:uniqid/pause", pauseCommunityOrder);
 app.post("/api/public/orders/:uniqid/resume", resumeCommunityOrder);
+
+async function replaceCommunityOrderInvite(req, res, next) {
+  let client;
+  let verificationKey;
+  try {
+    const uniqid = String(req.params.uniqid ?? "").trim();
+    if (!uniqid || uniqid.length > 160) return res.status(400).json({ message: "A valid order ID is required." });
+    const inviteValue = typeof req.body?.invite === "string" ? req.body.invite.trim() : "";
+    const inviteCode = inviteValue.length <= 256 && !isDiscordGuildId(inviteValue) ? extractDiscordInviteCode(inviteValue) : null;
+    if (!inviteCode || !/^[A-Za-z0-9_-]{1,128}$/.test(inviteCode)) {
+      return res.status(400).json({ message: "Enter a valid Discord invite link or code." });
+    }
+    const serverInvite = `https://discord.gg/${inviteCode}`;
+    const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [uniqid]);
+    const initial = tracked.rows[0]?.payload;
+    if (initial?.provider !== "community") return res.status(404).json({ message: "Members order could not be found." });
+    const canReplace = order => order?.provider === "community" && order.waitingCode === "discord_invite_not_found"
+      && ["PAUSED", "WAITING", "RECOVERING"].includes(String(order.status).toUpperCase());
+    if (!canReplace(initial) || !isDiscordGuildId(String(initial.serverId ?? ""))) {
+      return res.status(409).json({ message: "This order is not waiting for a replacement invite for a known server." });
+    }
+    if (inviteCode === extractDiscordInviteCode(initial.serverInvite)) {
+      return res.status(400).json({ message: "Enter a new Discord invite for the order's server." });
+    }
+    if (communityInviteReplacementAttempts.has(uniqid)) {
+      return res.status(429).set("Retry-After", "5").json({ message: "Wait 5 seconds before checking another invite." });
+    }
+    verificationKey = uniqid;
+    communityInviteReplacementAttempts.add(verificationKey);
+
+    const config = await getCommunityOAuthConfig(initial);
+    const verified = await resolveDiscordInviteWithBot(serverInvite, config.botToken)
+      ?? await resolveDiscordInvite(serverInvite, { requireCurrent: true });
+    if (verified.guildId !== initial.serverId) {
+      return res.status(400).json({ message: "Enter a Discord invite for the server already linked to this order." });
+    }
+
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const locked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [uniqid]);
+    const current = locked.rows[0]?.payload;
+    if (!canReplace(current) || current.serverId !== initial.serverId || current.serverInvite !== initial.serverInvite
+      || current.botApplicationId !== initial.botApplicationId) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: "This order changed while the invite was being checked. Refresh and try again." });
+    }
+    const lease = await client.query("SELECT 1 FROM community_order_worker_leases WHERE order_id = $1 AND expires_at > NOW()", [uniqid]);
+    if (lease.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: "Delivery is still stopping. Wait a moment before saving the new invite." });
+    }
+    const waitingOrder = {
+      ...current,
+      status: "WAITING",
+      waitingCode: "invite_replaced",
+      details: "New Discord invite verified. Preparing to resume delivery.",
+      serverInvite,
+      activationVerifiedInvite: serverInvite,
+      serverInviteCreatedByBot: false,
+      activeDelay: null,
+      nextMemberAt: null,
+      communityResults: Array.isArray(current.communityResults) ? current.communityResults.map((item) =>
+        ["joining", "replacing"].includes(String(item?.state ?? "").toLowerCase())
+          ? { ...item, state: "queued", details: "Waiting for delivery." } : item) : current.communityResults
+    };
+    delete waitingOrder.pausedAt;
+    delete waitingOrder.pausedFromStatus;
+    delete waitingOrder.pausedWaitingCode;
+    await client.query("UPDATE tracked_orders SET payload = $2::jsonb, updated_at = NOW() WHERE uniqid = $1", [uniqid, JSON.stringify(waitingOrder)]);
+    await client.query("COMMIT");
+    client.release();
+    client = null;
+
+    activateWaitingCommunityOrder.lastChecks?.delete(uniqid);
+    const order = await activateWaitingCommunityOrder(waitingOrder).catch((error) => {
+      console.error("Members delivery will retry after the invite update:", error instanceof Error ? error.message : error);
+      return waitingOrder;
+    });
+    res.set("Cache-Control", "no-store").json(req.path.startsWith("/api/public/") ? sanitizePublicCommunityOrder(order) : order);
+  } catch (error) {
+    if (client) await client.query("ROLLBACK").catch(() => {});
+    next(error);
+  } finally {
+    client?.release();
+    if (verificationKey) setTimeout(() => communityInviteReplacementAttempts.delete(verificationKey), 5_000).unref();
+  }
+}
+
+app.post("/api/community/orders/:uniqid/invite", requireSession, replaceCommunityOrderInvite);
+app.post("/api/public/orders/:uniqid/community-invite", replaceCommunityOrderInvite);
 
 async function restartCommunityRestrictedOrder(req, res, next) {
   let uniqid = "";
@@ -14416,6 +14582,10 @@ async function replaceAllCommunityMembersHandler(req, res, next, { automatic = f
       await client.query("ROLLBACK");
       return res.status(404).json({ message: "Members order could not be found." });
     }
+    if (order.waitingCode === "discord_invite_not_found") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: communityInvalidInviteDetails });
+    }
     order = await hydrateCommunityOrderCategories(order);
     if ((!isAdminRequest || automatic) && isCommunityOrderManagementExpired(order)) {
       await client.query("ROLLBACK");
@@ -14617,6 +14787,10 @@ app.post("/api/community/orders/:uniqid/replace-member", async (req, res, next) 
     if (!order || order.provider !== "community" || !Array.isArray(order.communityResults)) {
       await client.query("ROLLBACK");
       return res.status(404).json({ message: "Members order could not be found." });
+    }
+    if (order.waitingCode === "discord_invite_not_found") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ message: communityInvalidInviteDetails });
     }
     order = await hydrateCommunityOrderCategories(order);
     if (!isAdminRequest && isCommunityOrderManagementExpired(order)) {
@@ -15437,9 +15611,12 @@ app.post("/api/discord/resolve", requireSession, async (req, res, next) => {
     }
 
     const config = await getCommunityOAuthConfig();
+    if (req.body?.fresh !== true) {
+      return res.json(await resolveDiscordInvite(value, { allowWebFallback: true, botToken: config.botToken }));
+    }
     const botResolution = await resolveDiscordInviteWithBot(value, config.botToken);
     if (botResolution) {
-      if (req.body?.fresh === true && botResolution.ageRestricted == null) {
+      if (botResolution.ageRestricted == null) {
         Object.assign(botResolution, await checkDiscordOrderAgeRestriction(botResolution.guildId, config));
       }
       const inviteCode = extractDiscordInviteCode(value);
@@ -15448,13 +15625,8 @@ app.post("/api/discord/resolve", requireSession, async (req, res, next) => {
         : botResolution);
     }
 
-    // This endpoint is also called by older cached frontend bundles before a
-    // Members order is submitted. Let those clients use the same non-API
-    // fallback instead of turning Discord's invite API cooldown into a hard
-    // failure. Boost creation performs its own strict invite validation later.
     const resolution = await resolveDiscordInvite(value, { allowWebFallback: true });
-    res.json(req.body?.fresh === true
-      ? { ...resolution, ...await checkDiscordOrderAgeRestriction(value, config) } : resolution);
+    res.json({ ...resolution, ...await checkDiscordOrderAgeRestriction(value, config) });
   } catch (error) {
     if (error?.name === "TimeoutError" || error?.name === "AbortError" || error instanceof TypeError) {
       return res.status(502).json({ message: "Discord could not be reached. Please try again." });
@@ -16224,7 +16396,7 @@ app.get("/api/orders", requireSession, async (_req, res, next) => {
     const categoryContext = result.rows.some((row) => row.payload?.provider === "community") ? await loadCommunityCategoryDisplayContext() : null;
     const orders = await Promise.all(result.rows.map((row) => hydrateCommunityOrderCategories(row.payload, categoryContext)));
     const missingNameOrder = orders.find((order) =>
-      !normalizeDiscordGuildName(order?.serverName) && extractDiscordInviteCode(order?.serverInvite)
+      order?.waitingCode !== "discord_invite_not_found" && !normalizeDiscordGuildName(order?.serverName) && extractDiscordInviteCode(order?.serverInvite)
     );
     if (missingNameOrder) {
       void (async () => {
@@ -16263,6 +16435,7 @@ app.get("/api/orders", requireSession, async (_req, res, next) => {
       delete compact.communityResults;
       delete compact.dcordResults;
       delete compact.reactionRequests;
+      delete compact.activationVerifiedInvite;
       delete compact.tokens;
       delete compact.proxies;
       return compact;
@@ -16424,7 +16597,12 @@ app.use((error, _req, res, _next) => {
 
   console.error(error);
   const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
-  res.status(statusCode).json({ message: statusCode >= 500 && error?.expose !== true ? "Service is temporarily unavailable." : error.message });
+  const retryAfterSeconds = statusCode === 429 && Number.isFinite(error?.retryAfterSeconds) ? error.retryAfterSeconds : null;
+  if (retryAfterSeconds) res.set("Retry-After", String(retryAfterSeconds));
+  res.status(statusCode).json({
+    message: statusCode >= 500 && error?.expose !== true ? "Service is temporarily unavailable." : error.message,
+    ...(retryAfterSeconds ? { retryAfterSeconds } : {})
+  });
 });
 
 if (serviceRunsWeb) { await initializeDatabase(); await ensureEldoradoIntegrationStorage(pool); }

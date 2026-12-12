@@ -101,7 +101,7 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
     async waiting() {
       const result = await pool.query(`SELECT DISTINCT ON (payload->>'serverId') payload FROM tracked_orders
         WHERE payload->>'provider' = 'community' AND (
-          (payload->>'status' = 'WAITING' AND payload->>'waitingCode' = $1)
+          (payload->>'status' = 'WAITING' AND payload->>'waitingCode' IN ($1, 'invite_replaced'))
           OR (payload->>'status' = 'RECOVERING' AND payload->>'waitingCode' = 'server_queue_ready'))
         ORDER BY payload->>'serverId', created_at ASC, uniqid ASC`, [COMMUNITY_SERVER_QUEUE_CODE]);
       return result.rows.map(row => row.payload);

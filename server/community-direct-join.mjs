@@ -19,6 +19,11 @@ ALTER TABLE community_direct_join_tasks ADD COLUMN IF NOT EXISTS delivery_provid
 
 const attemptOf = result => `${Number(result?.replacementAttempt) || 0}:${Number(result?.retryAttempt) || 0}`;
 const deferred = (message, fields = {}) => Object.assign(new Error(message), { discordDirectJoin: true, directJoinDeferred: true, ...fields });
+const isMissingInvite = result => !result?.success && !result?.taskPending && !result?.transportUncertain && result?.status !== "queued"
+  && ["invalid_invite", "invite_expired"].includes(result?.providerStatus);
+const missingInvite = () => deferred("Discord invite could not be found.", {
+  code: "discord_invite_not_found", directJoinWaitingCode: "discord_invite_not_found"
+});
 
 export function createCommunityDirectJoin({ pool, client, decrypt, dcordClient, loadDcordProxy }) {
   async function context(orderId, member) {
@@ -63,6 +68,7 @@ export function createCommunityDirectJoin({ pool, client, decrypt, dcordClient, 
       task = (await pool.query(`SELECT * FROM community_direct_join_tasks WHERE ${where}`, key)).rows[0];
       if (task && task.delivery_provider !== provider) throw deferred("This member already has a task with a different delivery service. Review the saved task before continuing.", { directJoinWaitingCode: "direct_join_provider_mismatch" });
       if (task?.state === "ready") {
+        if (isMissingInvite(task.result) && task.result.rejectedInvite === invite) throw missingInvite();
         task = (await pool.query(`UPDATE community_direct_join_tasks SET state='submitting', job_id=NULL, result=NULL, updated_at=NOW()
           WHERE ${where} AND state='ready' RETURNING *`, key)).rows[0];
         claimed = Boolean(task);
@@ -111,10 +117,13 @@ export function createCommunityDirectJoin({ pool, client, decrypt, dcordClient, 
         "taskPending", "transportUncertain", "providerBlocked", "serverBlocked", "httpStatus", "status"]
         .filter(field => result?.[field] !== undefined).map(field => [field, result[field]]));
       const pending = result.taskPending || result.transportUncertain;
-      const ready = !pending && (result.serverBlocked || (!result.dcordTaskId && (result.providerBlocked || result.status === "queued")));
+      const rejectedInvite = isMissingInvite(result);
+      if (rejectedInvite) result.rejectedInvite = invite;
+      const ready = rejectedInvite || (!pending && (result.serverBlocked || (!result.dcordTaskId && (result.providerBlocked || result.status === "queued"))));
       await pool.query(`UPDATE community_direct_join_tasks SET state=$5, result=$6::jsonb, job_id=COALESCE(job_id,$7), updated_at=NOW() WHERE ${where}`,
         [...key, pending ? "running" : ready ? "ready" : "completed", JSON.stringify(result), result.dcordTaskId || null]);
     }
+    if (isMissingInvite(result)) throw missingInvite();
     if (result?.taskPending || result?.transportUncertain || result?.providerBlocked || result?.status === "queued" || result?.serverBlocked) {
       throw deferred(result.boostMessage || `Waiting for the saved ${label} Join task.`, { directJoinWaitingCode: result.serverBlocked ? `${provider}_join_server_blocked` : `${provider}_join_pending` });
     }

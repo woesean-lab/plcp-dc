@@ -239,3 +239,225 @@ test("new orders use the persisted default participation setting without pinning
   assert.equal(calls.find(call => call.sql.includes("FROM community_oauth_joins")).args[4], false, "default delivery uses its own shared OAuth records");
   assert.equal(res.body.botName, "Armut"); assert.ok(!calls.some(call => call.sql === "SAVE_BOT"));
 });
+
+const invalidInvite = Object.assign(new Error("Discord invite could not be found."), { code: "discord_invite_not_found", statusCode: 400 });
+const invalidInviteDetails = "Discord invite could not be found. Enter a new invite to resume delivery.";
+const inviteCode = value => String(value ?? "").split("/").at(-1);
+
+function activationFixture(original, { discordResult = { guildId }, guildAccess = [] } = {}) {
+  let now = 10_000;
+  let persisted = original;
+  const checkedGuilds = [], checkedInvites = [], saved = [];
+  const scope = {
+    Date: class extends Date { static now() { return now; } },
+    communityInvalidInviteDetails: invalidInviteDetails,
+    communityServerQueue: { prepare: async order => order },
+    getCommunityOAuthConfig: async () => ({ configured: true, clientId, guildId: stockId }),
+    normalizeCommunityOAuthConfig: value => value,
+    getCommunityOrderJoinMethod: order => order.joinMethod,
+    isDiscordGuildId: value => /^\d{17,20}$/.test(value),
+    extractDiscordInviteCode: inviteCode,
+    createCommunityBotInvite: () => "https://example.com/bot",
+    async checkCommunityBotDirectGuildAccess(bot, id) {
+      assert.equal(bot.guildId, guildId);
+      checkedGuilds.push(id);
+      return guildAccess.shift() ?? assert.fail("Unexpected guild check");
+    },
+    resolveDiscordInviteWithBot: async value => {
+      checkedInvites.push(value);
+      if (discordResult instanceof Error) throw discordResult;
+      return discordResult;
+    },
+    resolveConfiguredCommunityInvite: () => assert.fail("Unexpected configured invite check"),
+    isCommunityGuildInvitesRestricted: () => true,
+    captureCommunityInviteRestriction: () => ({}),
+    pool: { query: async (sql, [id, changes, status, invite, waitingCode, serverId]) => {
+      assert.equal(id, original.uniqid);
+      if (sql.startsWith("SELECT")) return { rows: [{ payload: persisted }] };
+      assert.match(sql, /payload->>'status' = \$3/);
+      assert.match(sql, /payload->>'serverInvite' IS NOT DISTINCT FROM \$4/);
+      if (persisted.status !== status || persisted.serverInvite !== invite || persisted.waitingCode !== waitingCode || persisted.serverId !== serverId) {
+        return { rows: [] };
+      }
+      persisted = { ...persisted, ...JSON.parse(changes) };
+      saved.push(persisted);
+      return { rows: [{ payload: persisted }] };
+    } }
+  };
+  const activate = vm.runInNewContext(["updateWaitingCommunityActivation", "pauseCommunityActivationForInvalidInvite", "activateWaitingCommunityOrder"]
+    .map(code).join("\n") + "\nactivateWaitingCommunityOrder;", scope);
+  return { activate, checkedGuilds, checkedInvites, saved, advance() { now += 5_000; }, setStored(order) { persisted = order; } };
+}
+
+const waitingInviteOrder = { provider: "community", uniqid: "invite-resume", status: "WAITING", waitingCode: "discord_missing",
+  joinMethod: "create_invite", serverId: guildId, serverInvite: "discord.gg/customer-invite", botApplicationId: clientId, botInvite: "https://example.com/bot" };
+
+test("a waiting order confirms its invite once, then waits on the saved target guild", async () => {
+  const f = activationFixture(waitingInviteOrder, { guildAccess: [{ accessible: false, status: 404 }, { accessible: true, payload: { name: "Nova" } }] });
+  const waiting = await f.activate(waitingInviteOrder);
+  assert.equal(waiting.activationVerifiedInvite, waitingInviteOrder.serverInvite);
+  assert.equal(waiting.waitingCode, "discord_404");
+  assert.equal(await f.activate(waiting), waiting);
+  assert.deepEqual(f.checkedGuilds, [guildId]);
+  f.advance();
+  const restricted = await f.activate(waiting);
+  assert.equal(restricted.status, "INVITES PAUSED");
+  assert.deepEqual(f.checkedGuilds, [guildId, guildId]);
+  assert.deepEqual(f.checkedInvites, [waitingInviteOrder.serverInvite]);
+});
+
+test("a confirmed missing invite pauses bot-based and Directly orders and survives monitor reloads without new Discord calls", async () => {
+  for (const joinMethod of ["create_invite", "experimental_join", "directly"]) {
+    const order = { ...waitingInviteOrder, joinMethod, added: 1, activeDelay: 5,
+      communityResults: [{ state: "joined" }, { state: "queued" }] };
+    const f = activationFixture(order, { discordResult: invalidInvite });
+    const paused = await f.activate(order);
+    assert.equal(paused.status, "PAUSED");
+    assert.equal(paused.waitingCode, invalidInvite.code);
+    assert.equal(paused.details, invalidInviteDetails);
+    assert.equal(paused.activeDelay, null);
+    assert.equal(paused.added, 1);
+    assert.deepEqual(paused.communityResults, order.communityResults);
+    f.advance();
+    assert.equal(await f.activate(paused), paused);
+    assert.equal(await activationFixture(paused, { discordResult: invalidInvite }).activate(paused), paused);
+    assert.deepEqual(f.checkedInvites, [order.serverInvite]);
+    assert.deepEqual(f.checkedGuilds, []);
+    assert.deepEqual(f.saved, [paused]);
+  }
+});
+
+test("legacy invite failures are paused without a lookup and stale activation cannot overwrite a concurrent cancellation", async () => {
+  const legacy = { ...waitingInviteOrder, waitingCode: invalidInvite.code };
+  const blocked = activationFixture(legacy);
+  assert.equal((await blocked.activate(legacy)).status, "PAUSED");
+  assert.deepEqual(blocked.checkedInvites, []);
+
+  const cancelled = { ...waitingInviteOrder, status: "CANCELLED" };
+  const stale = activationFixture(waitingInviteOrder, { discordResult: invalidInvite });
+  stale.setStored(cancelled);
+  assert.equal(await stale.activate(waitingInviteOrder), cancelled);
+  assert.deepEqual(stale.saved, []);
+});
+
+function replacementFixture({ verified = { guildId }, botToken = "bot", publicVerification = { guildId }, activeLease = false } = {}) {
+  const before = { ...waitingInviteOrder, status: "PAUSED", waitingCode: invalidInvite.code, details: invalidInviteDetails,
+    activeDelay: 5, nextMemberAt: "old", pausedAt: "old", supportStartedAt: "original", added: 1,
+    communityResults: [{ state: "joined" }, { state: "joining", retryAttempt: 4 }, { state: "pending_join" }] };
+  let current = before;
+  let committed = false;
+  const calls = [];
+  const client = { async query(sql, args) {
+    calls.push(sql);
+    if (sql.includes("FOR UPDATE")) return { rows: [{ payload: current }] };
+    if (sql.includes("FROM community_order_worker_leases")) return { rowCount: activeLease ? 1 : 0 };
+    if (sql.startsWith("UPDATE")) current = JSON.parse(args[1]);
+    if (sql === "COMMIT") committed = true;
+    return { rows: [] };
+  }, release() { calls.push("release"); } };
+  const scope = {
+    pool: { query: async () => ({ rows: [{ payload: current }] }), connect: async () => client },
+    isDiscordGuildId: value => /^\d{17,20}$/.test(value), extractDiscordInviteCode: inviteCode,
+    getCommunityOAuthConfig: async () => ({ botToken }), communityInviteReplacementAttempts: new Set(),
+    async resolveDiscordInviteWithBot(invite, token) {
+      calls.push(["bot", invite, token]);
+      if (typeof verified === "function") return verified(() => current = { ...current, status: "CANCELLED", waitingCode: null });
+      if (verified instanceof Error) throw verified;
+      return token ? verified : null;
+    },
+    async resolveDiscordInvite(invite, options) {
+      calls.push(["public", invite, options.requireCurrent]);
+      return publicVerification;
+    },
+    async activateWaitingCommunityOrder(order) {
+      assert.ok(committed, "No delivery work before the invite is durable");
+      assert.equal(calls.at(-1), "release", "Release the transaction before activating delivery");
+      calls.push("activate");
+      return { ...order, status: "PROCESS", waitingCode: null };
+    },
+    sanitizePublicCommunityOrder: order => ({ ...order, sanitized: true }),
+    setTimeout: () => ({ unref() {} })
+  };
+  const route = vm.runInNewContext(`(${code("replaceCommunityOrderInvite")})`, scope);
+  async function run(invite = "https://discord.gg/new-invite", path = "/api/community/orders/invite-resume/invite") {
+    const req = { params: { uniqid: before.uniqid }, body: { invite }, path };
+    const res = { statusCode: 200, status(value) { this.statusCode = value; return this; }, set() { return this; },
+      json(value) { this.body = value; return this; } };
+    await route(req, res, error => { throw error; });
+    return res;
+  }
+  return { before, calls, run, get stored() { return current; } };
+}
+
+test("a freshly verified same-guild replacement preserves delivery, attempts and support dates before resuming", async () => {
+  for (const publicMonitor of [false, true]) {
+    const f = replacementFixture(publicMonitor ? { botToken: "" } : {});
+    const res = await f.run(undefined, publicMonitor ? "/api/public/orders/invite-resume/community-invite" : undefined);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.status, "PROCESS");
+    assert.equal(res.body.waitingCode, null);
+    assert.equal(res.body.sanitized, publicMonitor || undefined);
+    assert.equal(f.stored.serverId, guildId);
+    assert.equal(f.stored.serverInvite, "https://discord.gg/new-invite");
+    assert.equal(f.stored.activationVerifiedInvite, f.stored.serverInvite);
+    assert.equal(f.stored.waitingCode, "invite_replaced");
+    assert.equal(f.stored.added, f.before.added);
+    assert.equal(f.stored.supportStartedAt, f.before.supportStartedAt);
+    assert.equal(f.stored.pausedAt, undefined);
+    assert.equal(f.stored.communityResults[0].state, "joined");
+    assert.equal(f.stored.communityResults[1].state, "queued");
+    assert.equal(f.stored.communityResults[1].retryAttempt, 4);
+    assert.equal(f.stored.communityResults[2].state, "pending_join");
+    assert.deepEqual(f.calls.filter(call => Array.isArray(call) && call[0] === "public"),
+      publicMonitor ? [["public", "https://discord.gg/new-invite", true]] : []);
+    assert.ok(f.calls.includes("activate"));
+  }
+});
+
+test("replacement refuses the same code, another guild, an active lease and a concurrent order change", async () => {
+  const same = replacementFixture();
+  assert.equal((await same.run("https://discord.com/invite/customer-invite")).statusCode, 400);
+  assert.deepEqual(same.calls, []);
+
+  const other = replacementFixture({ verified: { guildId: stockId } });
+  assert.equal((await other.run()).statusCode, 400);
+  assert.equal(other.stored, other.before);
+
+  const stale = replacementFixture({ verified: cancel => { cancel(); return { guildId }; } });
+  assert.equal((await stale.run()).statusCode, 409);
+  assert.equal(stale.stored.status, "CANCELLED");
+  assert.ok(!stale.calls.includes("activate"));
+
+  const stopping = replacementFixture({ activeLease: true });
+  assert.equal((await stopping.run()).statusCode, 409);
+  assert.equal(stopping.stored, stopping.before);
+  assert.ok(!stopping.calls.includes("activate"));
+});
+
+test("bot 404 and 429 leave the order stopped without trying a second Discord scope", async () => {
+  for (const verificationError of [invalidInvite, Object.assign(new Error("Retry later"), { statusCode: 429 })]) {
+    const f = replacementFixture({ verified: verificationError });
+    await assert.rejects(f.run(), error => error === verificationError);
+    assert.equal(f.stored, f.before);
+    assert.deepEqual(f.calls, [["bot", "https://discord.gg/new-invite", "bot"]]);
+  }
+});
+
+test("ordinary resume and pending approvals cannot bypass a missing invite pause", async () => {
+  const paused = { ...waitingInviteOrder, status: "PAUSED", waitingCode: invalidInvite.code,
+    communityResults: [{ discordUserId: userId, state: "failed", details: "No pending Apply-to-Join request yet" }] };
+  const queries = [];
+  const scope = {
+    pool: { connect: async () => ({ query: async statement => { queries.push(statement); return { rows: [{ payload: paused }] }; }, release() {} }) },
+    communityInvalidInviteDetails: invalidInviteDetails, getCommunityOAuthConfig: () => assert.fail("Discord checks must stay paused"),
+    activateWaitingCommunityOrder: () => assert.fail("Delivery must stay paused")
+  };
+  const resume = vm.runInNewContext(`(${code("resumeCommunityOrder")})`, scope);
+  const reconcile = vm.runInNewContext(`(${code("reconcileCommunityPendingJoinResults")})`, scope);
+  const res = { status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } };
+  await resume({ path: "/api/public/orders/invite-resume/resume", params: { uniqid: paused.uniqid } }, res, error => { throw error; });
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.message, invalidInviteDetails);
+  assert.deepEqual(queries, ["BEGIN", "SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", "ROLLBACK"]);
+  assert.equal(await reconcile(paused), paused);
+});
