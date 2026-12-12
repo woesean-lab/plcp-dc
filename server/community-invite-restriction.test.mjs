@@ -31,20 +31,32 @@ test("expired pause timestamps are omitted and unknown historical reasons are no
   assert.equal(communityInviteRestrictionSummary(captureCommunityInviteRestriction({ legacy: true }, now)), "Restriction recorded in earlier delivery results");
 });
 
-test("Discord 40069 stops live delivery on its first rejection and keeps delivered and waiting members", async () => {
+async function runGuildRestrictionDelivery({ guild, delaySeconds, loseLeaseOnCheck = false } = {}) {
+  let clock = now;
+  let guildChecks = 0;
+  let canContinue = true;
   let order = { uniqid: "order", provider: "community", serverId: "guild", status: "PROCESS", added: 1, amount: 3, delay: 20,
     communityResults: [{ discordUserId: "done", state: "joined" }, { discordUserId: "a", state: "queued" }, { discordUserId: "b", state: "queued" }] };
+  if (delaySeconds) Object.assign(order, { delay: delaySeconds, activeDelay: delaySeconds, nextMemberAt: new Date(clock + delaySeconds * 1_000).toISOString() });
   const requests = [];
-  const query = async (sql, params) => {
+  const query = async (sql, params = []) => {
     if (sql.startsWith("SELECT payload FROM tracked_orders")) return { rows: [{ payload: order }] };
-    if (sql.startsWith("UPDATE tracked_orders")) order = JSON.parse(params[1]);
+    if (sql.startsWith("SELECT payload->>'status'")) return { rowCount: 1, rows: [{ status: order.status, delay: order.delay, added: order.added }] };
+    if (sql.startsWith("UPDATE tracked_orders")) {
+      if (sql.includes("jsonb_set")) order = { ...order, activeDelay: params[1], nextMemberAt: params[2] };
+      else order = JSON.parse(params[1]);
+    }
     if (sql.includes("UPDATE community_oauth_joins")) assert.fail("a guild restriction must not disable or release stock");
-    return { rows: [] };
+    return { rowCount: 1, rows: [] };
   };
   const scope = {
-    pool: { connect: async () => ({ query, release() {} }), query }, captureCommunityInviteRestriction, isDiscordGuildInviteLimited,
-    getCommunityOrderJoinMethod: () => "create_invite", normalizeCommunitySpeedProfile: () => "safe",
-    checkCommunityBotDirectGuildAccess: async () => ({ accessible: true }), createCommunityBotInvite: () => null,
+    pool: { connect: async () => ({ query, release() {} }), query }, isDiscordGuildInviteLimited,
+    captureCommunityInviteRestriction: evidence => captureCommunityInviteRestriction(evidence, clock),
+    Date: class extends Date { static now() { return clock; } },
+    setTimeout(callback, milliseconds) { clock += milliseconds; callback(); },
+    getCommunityOrderJoinMethod: () => "create_invite", normalizeCommunitySpeedProfile: () => "safe", getCommunitySpeedDelay: (_profile, delay) => delay,
+    checkCommunityBotDirectGuildAccess: async () => { guildChecks += 1; canContinue = !loseLeaseOnCheck; return { accessible: true, payload: guild }; },
+    createCommunityBotInvite: () => null,
     loadCommunityAccessToken: async () => "test-credential",
     requestDiscord: async (path, options) => { requests.push([path, options.method]); return pausedInvitesResponse; },
     diagnoseGuildJoinFailure: async () => assert.fail("a confirmed guild pause requires no account diagnostic"),
@@ -52,9 +64,17 @@ test("Discord 40069 stops live delivery on its first rejection and keeps deliver
     getDiscordRequestFailureDetails: (_label, result) => result.payload.message
   };
   vm.runInNewContext([
-    "isCommunityMembershipScreeningResponse", "resetCommunityResultVerification", "addCommunityGuildMember", "runCommunityOrder"
+    "isCommunityGuildInvitesRestricted", "isCommunityMembershipScreeningResponse", "resetCommunityResultVerification", "addCommunityGuildMember", "runCommunityOrder"
   ].map(name => fn(name).getText(ast)).join("\n") + "; this.run = runCommunityOrder;", scope);
-  await scope.run(order, [{ discord_user_id: "a" }, { discord_user_id: "b" }], { guildId: "guild" });
+  await scope.run(order, [{ discord_user_id: "a" }, { discord_user_id: "b" }], { guildId: "guild" }, async () => canContinue);
+  return { order, requests, guildChecks, elapsed: clock - now };
+}
+
+test("Discord 40069 stops live delivery on its first rejection and keeps delivered and waiting members", async () => {
+  const { order, requests, guildChecks } = await runGuildRestrictionDelivery({
+    guild: { incidents_data: { invites_disabled_until: new Date(now - 1_000).toISOString() } }
+  });
+  assert.equal(guildChecks, 1);
   assert.deepEqual(requests, [["guilds/guild/members/a", "PUT"]]);
   assert.equal(order.status, "INVITES PAUSED");
   assert.equal(order.waitingCode, "discord_guild_invites_limited");
@@ -62,6 +82,36 @@ test("Discord 40069 stops live delivery on its first rejection and keeps deliver
   assert.deepEqual(order.communityResults.map(item => item.state), ["joined", "queued", "queued"]);
   assert.equal(order.inviteRestriction.discordCode, 40069);
   assert.equal(order.inviteRestriction.httpStatus, 403);
+});
+
+test("the existing bot access check pauses disabled guilds before sending a member join", async () => {
+  const { order, requests, guildChecks } = await runGuildRestrictionDelivery({ guild: { features: ["INVITES_DISABLED"] } });
+  assert.equal(guildChecks, 1);
+  assert.deepEqual(requests, []);
+  assert.equal(order.status, "INVITES PAUSED");
+  assert.equal(order.inviteRestriction.source, "guild_settings");
+  assert.equal(order.inviteRestriction.invitesDisabled, true);
+  assert.deepEqual(order.communityResults.map(item => item.state), ["joined", "queued", "queued"]);
+});
+
+test("a timed restriction is picked up at the existing checkpoint inside a long delay", async () => {
+  const until = new Date(now + 3_600_000).toISOString();
+  const { order, requests, guildChecks, elapsed } = await runGuildRestrictionDelivery({
+    guild: { incidents_data: { invites_disabled_until: until } }, delaySeconds: 700
+  });
+  assert.equal(guildChecks, 1);
+  assert.deepEqual(requests, []);
+  assert.equal(elapsed, 60_000);
+  assert.equal(order.status, "INVITES PAUSED");
+  assert.equal(order.inviteRestriction.invitesDisabledUntil, until);
+  assert.equal(order.activeDelay, null);
+  assert.equal(order.nextMemberAt, null);
+});
+
+test("a guild result cannot pause an order after the worker loses its lease", async () => {
+  const { order, requests } = await runGuildRestrictionDelivery({ guild: { features: ["INVITES_DISABLED"] }, loseLeaseOnCheck: true });
+  assert.equal(order.status, "PROCESS");
+  assert.deepEqual(requests, []);
 });
 
 test("the real delivery worker preserves the original restriction evidence when putting accounts back in queue", async () => {

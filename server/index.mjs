@@ -7803,6 +7803,7 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
       const latestDelay = Number.parseInt(currentPayload.delay, 10);
       const latestSpeedProfile = normalizeCommunitySpeedProfile(currentPayload.speedProfile ?? order.speedProfile);
       const invalidInvitePause = payload.waitingCode === "discord_invite_not_found";
+      const invitePause = invalidInvitePause || payload.waitingCode === "discord_guild_invites_limited";
       const deliveryPaused = !invalidInvitePause && currentStatus === "PAUSED";
       const deliveryQueued = !invalidInvitePause && currentStatus === "WAITING" && currentPayload.waitingCode === "server_order_queue";
       const nextPayload = {
@@ -7824,8 +7825,8 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
         ...(deliveryQueued ? { waitingCode: "server_order_queue" } : {}),
         delay: Number.isFinite(latestDelay) && latestDelay >= 0 ? latestDelay : order.delay,
         speedProfile: latestSpeedProfile,
-        activeDelay: terminalStatusRequested || invalidInvitePause ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
-        nextMemberAt: terminalStatusRequested || invalidInvitePause ? null : currentPayload.nextMemberAt ?? payload.nextMemberAt ?? null,
+        activeDelay: terminalStatusRequested || invitePause ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
+        nextMemberAt: terminalStatusRequested || invitePause ? null : currentPayload.nextMemberAt ?? payload.nextMemberAt ?? null,
         communityResults: mergedResults,
         ...(Array.isArray(payload.categoryAllocations) ? {
           categoryAllocations: payload.categoryAllocations.map((allocation) => ({
@@ -7859,13 +7860,29 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
     }
   }
 
-  async function detectMissingCommunityBot() {
+  function inviteRestrictionPause(evidence) {
+    return {
+      status: "INVITES PAUSED",
+      waitingCode: "discord_guild_invites_limited",
+      inviteRestriction: captureCommunityInviteRestriction(evidence),
+      details: "Discord has temporarily limited new member access for this server. Delivery is paused and the member accounts remain active.",
+      memberDetails: "Waiting for Discord to restore new member access for this server."
+    };
+  }
+
+  async function detectCommunityDeliveryPause() {
     if (joinMethod === "directly") return null;
     try {
       const access = await checkCommunityBotDirectGuildAccess(config, config.guildId);
-      if (access.accessible) return null;
+      if (access.accessible) {
+        return isCommunityGuildInvitesRestricted(access.payload) ? inviteRestrictionPause({ guild: access.payload }) : null;
+      }
       const status = Number(access.status) || 0;
-      return [401, 403, 404].includes(status) ? status : null;
+      return [401, 403, 404].includes(status) ? {
+        waitingCode: `discord_${status}`,
+        details: "The Members bot was removed or lost access. Add it to the server to continue delivery.",
+        memberDetails: "Waiting for the Members bot to return to the server."
+      } : null;
     } catch {
       return null;
     }
@@ -7937,13 +7954,10 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
 
       if (Date.now() - lastBotCheckAt >= 60_000) {
         lastBotCheckAt = Date.now();
-        const missingBotStatus = await detectMissingCommunityBot();
-        if (missingBotStatus) {
-          await pauseForCommunityBotIssue(queuedStartIndex, {
-            waitingCode: `discord_${missingBotStatus}`,
-            details: "The Members bot was removed or lost access. Add it to the server to continue delivery.",
-            memberDetails: "Waiting for the Members bot to return to the server."
-          });
+        const pause = await detectCommunityDeliveryPause();
+        if (pause) {
+          if (typeof canContinue === "function" && !await canContinue()) return false;
+          await pauseForCommunityBotIssue(queuedStartIndex, pause);
           return false;
         }
       }
@@ -7973,13 +7987,10 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
   for (let index = 0; index < members.length; index += 1) {
     if (!await canContinue()) return;
     const member = members[index];
-    const missingBotStatus = joinMethod === "directly" ? null : await detectMissingCommunityBot();
-    if (missingBotStatus) {
-      await pauseForCommunityBotIssue(index, {
-        waitingCode: `discord_${missingBotStatus}`,
-        details: "The Members bot was removed or lost access. Add it to the server to continue delivery.",
-        memberDetails: "Waiting for the Members bot to return to the server."
-      });
+    const pause = await detectCommunityDeliveryPause();
+    if (pause) {
+      if (!await canContinue()) return;
+      await pauseForCommunityBotIssue(index, pause);
       return;
     }
     let resultIndex = results.findIndex((result) => result?.discordUserId === member.discord_user_id);
@@ -8050,13 +8061,7 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
         } else {
           memberAuthorizationInvalid = isDiscordMemberAuthorizationInactive(joined);
           if (inviteLimited) {
-            botPauseIssue = {
-              status: "INVITES PAUSED",
-              waitingCode: "discord_guild_invites_limited",
-              inviteRestriction: captureCommunityInviteRestriction({ result: joined }),
-              details: "Discord has temporarily limited new member access for this server. Delivery is paused and the member accounts remain active.",
-              memberDetails: "Waiting for Discord to restore new member access for this server."
-            };
+            botPauseIssue = inviteRestrictionPause({ result: joined });
           } else {
             const botUnavailableStatus = getCommunityBotUnavailableStatus(joined);
             if (botUnavailableStatus) {

@@ -43,7 +43,7 @@ async function waitInProductionWorker({ amount, index = 1, added = 0, existingNe
   const order = { uniqid: "speed-test", amount, added, delay: 300, speedProfile: "balanced2", activeDelay: existingNextMemberAt ? 180 : null };
   class Clock extends Date { static now() { return now; } }
   const scope = { order, added, Date: Clock, getCommunitySpeedDelay, normalizeCommunitySpeedProfile,
-    setTimeout(callback, milliseconds) { now += milliseconds; callback(); }, detectMissingCommunityBot: async () => null,
+    setTimeout(callback, milliseconds) { now += milliseconds; callback(); }, detectCommunityDeliveryPause: async () => null,
     pool: { query: async (sql, params) => {
       if (sql.startsWith("SELECT")) {
         controlReads++;
