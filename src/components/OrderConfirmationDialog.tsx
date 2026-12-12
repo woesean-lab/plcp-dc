@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Bot, Check, ExternalLink, LoaderCircle, TriangleAlert } from "lucide-react";
 import { Button } from "./ui/button";
+import { isGuildId } from "../lib/discord";
 
 export function OrderConfirmationDialog({ service, amount, invite, description = "Creates the order and reserves its stock.", title = "Create this order?", confirmLabel = "Confirm order", busyLabel = "Creating...", busy = false, confirmDisabled = false, tone = "confirmation", onClose, onConfirm, children }: {
   service: string; amount: number; invite: string; description?: string; busy?: boolean;
@@ -36,7 +37,7 @@ export function OrderConfirmationDialog({ service, amount, invite, description =
         <p id={`${id}-description`}>{description}</p>
         <div className="order-confirm-summary">
           <div className="order-confirm-primary"><span className="order-confirm-service-icon" aria-hidden="true"><Bot className="h-4 w-4" /></span><span className="order-confirm-primary-copy"><small>Service</small><strong>{service}</strong></span><span className="order-confirm-amount"><small>Amount</small><strong>{amount}</strong></span></div>
-          <div className="order-confirm-target"><ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /><span><small>Discord invite</small><strong>{invite}</strong></span></div>
+          <div className="order-confirm-target"><ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /><span><small>{isGuildId(invite.trim()) ? "Discord server ID" : "Discord invite"}</small><strong>{invite}</strong></span></div>
           {children}
         </div>
       </div>

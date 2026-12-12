@@ -2,11 +2,12 @@ import { SecretField } from "./ui/secret-field";
 import BotPoolSettings from "./BotPoolSettings";
 import { useSearchParams } from "react-router-dom";
 import { useEffect, useId, useRef, useState, type FormEventHandler, type KeyboardEvent } from "react";
-import { Bot, Check, CheckCircle2, KeyRound, LoaderCircle, LockKeyhole, RefreshCw, Settings2, ShieldCheck, Trash2 } from "lucide-react";
+import { Bot, Check, CheckCircle2, KeyRound, Link2, LoaderCircle, LockKeyhole, RefreshCw, Settings2, ShieldCheck, Trash2 } from "lucide-react";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Skeleton } from "./ui/skeleton";
+import { Switch } from "./ui/switch";
 import type { CommunityBotGuild, CommunityConfig, CommunityConfigInput, CommunityGuildLeaveProgress } from "../lib/community";
 import "./SettingsWorkspace.css";
 import EldoradoIntegrationSettings from "./EldoradoIntegrationSettings";
@@ -19,6 +20,7 @@ export type SettingsWorkspaceProps = {
   integrationPreview?: boolean;
   error?: string;
   onRefresh: () => void;
+  inviteConversion?: { enabled: boolean; onChange: (enabled: boolean) => void };
   members: {
     config: CommunityConfig | null;
     draft: CommunityConfigInput;
@@ -63,7 +65,7 @@ export function SettingsWorkspaceSkeleton() {
   </section>;
 }
 
-export default function SettingsWorkspace({ loading, error, onRefresh, members, dcord, salta7, guilds, integrationPreview = false }: SettingsWorkspaceProps) {
+export default function SettingsWorkspace({ loading, error, onRefresh, inviteConversion, members, dcord, salta7, guilds, integrationPreview = false }: SettingsWorkspaceProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [integrationConfigured, setIntegrationConfigured] = useState(false);
   const requestedSection = searchParams.get("settings");
@@ -159,6 +161,14 @@ export default function SettingsWorkspace({ loading, error, onRefresh, members, 
             <AutoReplaceSettings preview={integrationPreview} />
             <BoostConcurrencySettings preview={integrationPreview} />
             <DeliveryTransferSettings preview={integrationPreview} />
+            {inviteConversion ? <section className="app-panel settings-card" aria-labelledby={`${id}-invite-conversion-title`}>
+              <header className="settings-card-heading">
+                <span className="monitor-panel-icon" aria-hidden="true"><Link2 className="h-4 w-4" /></span>
+                <div className="settings-card-title"><h3 id={`${id}-invite-conversion-title`}>Convert invites to server IDs</h3></div>
+                <Switch checked={inviteConversion.enabled} onCheckedChange={inviteConversion.onChange} aria-labelledby={`${id}-invite-conversion-title`} aria-describedby={`${id}-invite-conversion-description`} />
+              </header>
+              <div className="settings-card-body"><p className="settings-field-note" id={`${id}-invite-conversion-description`}>Converts verified invites in Boosts and Members with Create Invite and shows server age and join application status. Boost delivery uses the original invite. Ends at midnight Türkiye time.</p></div>
+            </section> : null}
           </div>
         </div>
 

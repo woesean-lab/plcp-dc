@@ -1,5 +1,10 @@
 import { describeDiscordAgeRestriction } from "../../shared/discord-age-restriction.mjs";
 
+export type DiscordGuildChecks = {
+  ageRestricted: boolean | null;
+  joinApplicationEnabled: boolean | null;
+};
+
 export interface DiscordGuildResolution {
   guildId: string;
   guildName?: string;
@@ -7,11 +12,12 @@ export interface DiscordGuildResolution {
   bypassesJoinApplication?: boolean;
   nsfwLevel?: number | null;
   ageRestricted?: boolean | null;
+  guildChecks?: DiscordGuildChecks;
 }
 
 const inviteResolutionCache = new Map<string, DiscordGuildResolution>();
 
-function isGuildId(value: string) {
+export function isGuildId(value: string) {
   return /^\d{17,20}$/.test(value);
 }
 
@@ -51,7 +57,7 @@ export function extractDiscordInviteCode(value: string) {
 
 export async function resolveDiscordGuildInfo(
   value: string,
-  { fresh = false, joinMethod }: { fresh?: boolean; joinMethod?: "create_invite" } = {}
+  { fresh = false, joinMethod, includeGuildChecks }: { fresh?: boolean; joinMethod?: "create_invite"; includeGuildChecks?: boolean } = {}
 ): Promise<DiscordGuildResolution> {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -64,7 +70,7 @@ export async function resolveDiscordGuildInfo(
   }
 
   const cached = inviteResolutionCache.get(inviteCode);
-  if (cached && !fresh) {
+  if (cached && !fresh && !includeGuildChecks) {
     return cached;
   }
 
@@ -74,7 +80,7 @@ export async function resolveDiscordGuildInfo(
       method: "POST",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ value: inviteCode, fresh, joinMethod })
+      body: JSON.stringify({ value: inviteCode, fresh, joinMethod, includeGuildChecks })
     });
   } catch {
     throw new Error("The server could not be reached. Please try again.");
@@ -87,6 +93,7 @@ export async function resolveDiscordGuildInfo(
     bypassesJoinApplication?: boolean;
     nsfwLevel?: number | null;
     ageRestricted?: boolean | null;
+    guildChecks?: DiscordGuildChecks;
     message?: string;
   };
 
@@ -99,7 +106,7 @@ export async function resolveDiscordGuildInfo(
     throw new Error("That invite does not resolve to a Discord server ID.");
   }
 
-  const resolution = {
+  const resolution: DiscordGuildResolution = {
     guildId,
     ...describeDiscordAgeRestriction({ nsfw_level: payload.nsfwLevel, nsfw: payload.ageRestricted === true }),
     guildName: normalizeGuildName(payload.guildName),
@@ -107,7 +114,16 @@ export async function resolveDiscordGuildInfo(
     bypassesJoinApplication: typeof payload.bypassesJoinApplication === "boolean" ? payload.bypassesJoinApplication : undefined
   };
   inviteResolutionCache.set(inviteCode, resolution);
-  return resolution;
+  if (!includeGuildChecks) return resolution;
+
+  const checks = payload.guildChecks;
+  return {
+    ...resolution,
+    guildChecks: {
+      ageRestricted: typeof checks?.ageRestricted === "boolean" ? checks.ageRestricted : null,
+      joinApplicationEnabled: typeof checks?.joinApplicationEnabled === "boolean" ? checks.joinApplicationEnabled : null
+    }
+  };
 }
 
 export async function resolveDiscordGuildId(value: string) {

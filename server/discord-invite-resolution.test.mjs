@@ -18,7 +18,7 @@ const resolverSource = [
   "discordInviteResolutionStaleTtlMs", "discordInviteNotFoundTtlMs", "discordInviteReadGate", "discordInviteRateLimitedUntil",
   "DISCORD_INVITE_FLAG_APPLICATION_BYPASS", "isDiscordGuildId", "extractDiscordInviteCode", "normalizeDiscordGuildName", "hashToken",
   "resolveDiscordInviteWithBot", "createDiscordInviteNotFoundError", "persistDiscordInviteResolution", "resolveDiscordInvite", "resolveCreateInviteOrderTarget",
-  "resolveDiscordInviteFromWebPage", "checkDiscordOrderAgeRestriction", "requestDiscord"
+  "resolveDiscordInviteFromWebPage", "readDiscordOrderGuild", "checkDiscordOrderAgeRestriction", "hasCommunityApplyToJoin", "requestDiscord"
 ].map(declaration).join("\n") + "\n"
   + appCall("post", args => args[0]?.text === "/api/discord/resolve") + "\n"
   + appCall("use", args => args[0]?.parameters?.length === 4);
@@ -83,8 +83,8 @@ function fixture(storage = fakeStorage(), { botToken = "", responses = [] } = {}
     calls,
     resolve: (code, options) => scope.resolveDiscordInvite(code, options),
     checkAge: code => scope.checkDiscordOrderAgeRestriction(code),
-    async preview(value, fresh = false, joinMethod) {
-      const req = { body: { value, fresh, joinMethod } };
+    async preview(value, fresh = false, joinMethod, includeGuildChecks = false) {
+      const req = { body: { value, fresh, joinMethod, includeGuildChecks } };
       const res = { statusCode: 200, headers: {}, status(code) { this.statusCode = code; return this; },
         set(name, value) { this.headers[name] = value; return this; }, json(body) { this.body = body; return this; } };
       await preview(req, res, error => errorHandler(error, req, res, () => {}));
@@ -191,6 +191,7 @@ test("Create Invite can reuse a recently verified guild while unknown or stale i
   assert.equal(verified.statusCode, 200);
   assert.equal(verified.body.guildId, guild.id);
   assert.equal(verified.body.ageRestricted, true);
+  assert.equal(Object.hasOwn(verified.body, "guildChecks"), false);
   assert.deepEqual(f.calls.map(call => call.url), [
     `${apiBase}/invites/verified?with_counts=true`,
     `${apiBase}/invites/limited?with_counts=true`,
@@ -206,6 +207,40 @@ test("Create Invite can reuse a recently verified guild while unknown or stale i
   storage.state.now = +cached.expires_at;
   assert.equal((await f.preview("verified", true, "create_invite")).statusCode, 429);
   assert.equal(f.calls.length, 3);
+});
+
+test("conversion checks use one matching guild read for age and join applications during invite cooldown", async () => {
+  const storage = fakeStorage();
+  const applications = ["MEMBER_VERIFICATION_GATE_ENABLED", "MEMBER_VERIFICATION_MANUAL_APPROVAL"];
+  const f = fixture(storage, { botToken: "example", responses: [
+    reply(200, { guild }),
+    reply(429, {}, { "Retry-After": "3600" }),
+    reply(200, { ...guild, nsfw_level: 3, features: applications }),
+    reply(200, { ...guild, features: ["MEMBER_VERIFICATION_GATE_ENABLED"] }),
+    reply(200, { id: guild.id, features: applications }),
+    reply(200, { ...guild, features: [null] }),
+    reply(200, { ...guild, id: "222222222222222222", features: applications }),
+    reply(403, { message: "Missing access" })
+  ] });
+  assert.equal((await f.preview("verified")).body.guildId, guild.id);
+  assert.equal((await f.preview("limited", true, "create_invite", true)).statusCode, 429);
+
+  const expected = [
+    { ageRestricted: true, joinApplicationEnabled: true },
+    { ageRestricted: false, joinApplicationEnabled: false },
+    { ageRestricted: null, joinApplicationEnabled: true },
+    { ageRestricted: false, joinApplicationEnabled: null },
+    { ageRestricted: null, joinApplicationEnabled: null },
+    { ageRestricted: null, joinApplicationEnabled: null }
+  ];
+  for (const checks of expected) {
+    const callsBefore = f.calls.length;
+    const result = await f.preview("verified", true, "create_invite", true);
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.body.guildId, guild.id);
+    assert.deepEqual({ ...result.body.guildChecks }, checks);
+    assert.deepEqual(f.calls.slice(callsBefore), [{ url: `${apiBase}/guilds/${guild.id}`, authorization: "Bot example" }]);
+  }
 });
 
 test("a fresh 10006 replaces the positive cache even when another method checked the invite", async () => {

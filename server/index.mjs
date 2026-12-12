@@ -4771,6 +4771,14 @@ async function createCommunityExperimentalServerInvite(config, guildId) {
   throw error;
 }
 
+async function readDiscordOrderGuild(guildId, config) {
+  if (!config.botToken) return null;
+  const { response, payload } = await requestDiscord(`guilds/${encodeURIComponent(guildId)}`, {
+    headers: { Authorization: `Bot ${config.botToken}` }
+  });
+  return response.ok && String(payload?.id ?? "") === guildId ? payload : null;
+}
+
 async function checkDiscordOrderAgeRestriction(target, config = null) {
   const unknown = describeDiscordAgeRestriction(null);
   try {
@@ -4778,16 +4786,14 @@ async function checkDiscordOrderAgeRestriction(target, config = null) {
     const invite = guildId ? null : extractDiscordInviteCode(target);
     if (!guildId && !invite) return unknown;
     config ??= await getCommunityOAuthConfig();
-    if (guildId && !config.botToken) return unknown;
+    if (guildId) return describeDiscordAgeRestriction(await readDiscordOrderGuild(guildId, config));
     const headers = config.botToken ? { Authorization: `Bot ${config.botToken}` } : {};
-    const result = await requestDiscord(guildId ? `guilds/${encodeURIComponent(guildId)}` : `invites/${encodeURIComponent(invite)}`, { headers });
-    const guild = guildId ? result.payload : result.payload?.guild;
-    if (!result.response.ok || !isDiscordGuildId(String(guild?.id ?? "")) || (guildId && String(guild.id) !== guildId)) return unknown;
+    const result = await requestDiscord(`invites/${encodeURIComponent(invite)}`, { headers });
+    const guild = result.payload?.guild;
+    if (!result.response.ok || !isDiscordGuildId(String(guild?.id ?? ""))) return unknown;
     const age = describeDiscordAgeRestriction(guild);
-    if (age.ageRestricted !== null || guildId || !config.botToken) return age;
-    const fallback = await requestDiscord(`guilds/${encodeURIComponent(guild.id)}`, { headers });
-    return fallback.response.ok && String(fallback.payload?.id ?? "") === String(guild.id)
-      ? describeDiscordAgeRestriction(fallback.payload) : unknown;
+    if (age.ageRestricted !== null || !config.botToken) return age;
+    return describeDiscordAgeRestriction(await readDiscordOrderGuild(String(guild.id), config));
   } catch { return unknown; }
 }
 
@@ -15684,8 +15690,17 @@ app.post("/api/discord/resolve", requireSession, async (req, res, next) => {
     }
     if (req.body?.joinMethod === "create_invite") {
       const resolution = await resolveCreateInviteOrderTarget(value, config.botToken);
-      const age = await checkDiscordOrderAgeRestriction(resolution.guildId, config);
-      return res.json(age.ageRestricted == null ? resolution : { ...resolution, ...age });
+      const guild = await readDiscordOrderGuild(resolution.guildId, config).catch(() => null);
+      const age = describeDiscordAgeRestriction(guild);
+      const result = age.ageRestricted == null ? { ...resolution } : { ...resolution, ...age };
+      if (req.body?.includeGuildChecks === true) {
+        const hasGuildFeatures = Array.isArray(guild?.features) && guild.features.every(feature => typeof feature === "string");
+        result.guildChecks = {
+          ageRestricted: age.ageRestricted,
+          joinApplicationEnabled: hasGuildFeatures ? hasCommunityApplyToJoin(guild) : null
+        };
+      }
+      return res.json(result);
     }
     const botResolution = await resolveDiscordInviteWithBot(value, config.botToken).catch(async error => {
       if (error?.code === "discord_invite_not_found") {

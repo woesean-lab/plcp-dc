@@ -1,5 +1,6 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { OrderAgeRestrictionWarning } from "../components/OrderAgeRestrictionWarning";
+import { DiscordGuildChecks } from "../components/DiscordGuildChecks";
 import { DISCORD_AGE_RESTRICTION_MESSAGE, DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE } from "../../shared/discord-age-restriction.mjs";
 import { isCommunityServerQueued, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../../shared/community-server-queue.mjs";
 import { RotatingDurationField } from "../components/RotatingDurationField";
@@ -81,7 +82,7 @@ import {
   Zap,
 } from "lucide-react";
 import { deleteTrackedOrder, loadTrackedOrders, saveTrackedOrders } from "../data/orders";
-import { extractDiscordInviteCode, resolveDiscordGuildInfo } from "../lib/discord";
+import { extractDiscordInviteCode, isGuildId, resolveDiscordGuildInfo, type DiscordGuildResolution } from "../lib/discord";
 import { buildGuestOrderLink } from "../lib/order-links";
 import {
   addCommunityAccount,
@@ -179,6 +180,9 @@ import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
 import { copyBoostBypassInviteMessage } from "../lib/boost-invite-message";
 import { saveSalta7ApiKey, clearSalta7ApiKey, checkSalta7Connection } from "../lib/integration";
 import { BoostStockStatus, boostStockOrderLink } from "../components/BoostStockStatus";
+
+const ORDER_INVITE_CONVERSION_KEY = "plcp-dc-order-invite-conversion";
+const ORDER_INVITE_CONVERSION_END = Date.parse("2026-12-14T00:00:00+03:00");
 
 const EMPTY_FORM = {
   service: "COMMUNITY-OFFLINE" as ServiceType,
@@ -756,6 +760,16 @@ export default function HomePage() {
   const [availability, setAvailability] = useState("");
   const [availabilityMaximum, setAvailabilityMaximum] = useState<number | null>(null);
   const [communityAvailability, setCommunityAvailability] = useState<Record<string, number>>({});
+  const [inviteConversionAvailable, setInviteConversionAvailable] = useState(() => Date.now() < ORDER_INVITE_CONVERSION_END);
+  const [autoConvertInvites, setAutoConvertInvites] = useState(() => {
+    try {
+      return localStorage.getItem(ORDER_INVITE_CONVERSION_KEY) === String(ORDER_INVITE_CONVERSION_END);
+    } catch {
+      return false;
+    }
+  });
+  const [resolvedOrderInvite, setResolvedOrderInvite] = useState<{ invite: string; resolution: DiscordGuildResolution } | null>(null);
+  const [boostInviteConversionError, setBoostInviteConversionError] = useState<{ invite: string; message: string } | null>(null);
   const availabilityRequestRef = useRef(0);
   const communityStatusRequestRef = useRef(0);
   const communityStatusAbortRef = useRef<AbortController | null>(null);
@@ -808,6 +822,17 @@ export default function HomePage() {
   const effectiveCommunityJoinMethod = selectedCommunityJoinMethods.includes(form.communityJoinMethod)
     ? form.communityJoinMethod
     : selectedCommunityJoinMethods[0] ?? form.communityJoinMethod;
+  const inviteConversionEnabled = inviteConversionAvailable && autoConvertInvites;
+  const canConvertOrderInvite = inviteConversionEnabled && selectedIsCommunity
+    && effectiveCommunityJoinMethod === "create_invite";
+  const canConvertBoostInvite = inviteConversionEnabled && selectedIsBoost;
+  const orderInvite = form.serverId.trim();
+  const matchedInviteResolution = resolvedOrderInvite?.invite === orderInvite ? resolvedOrderInvite.resolution : undefined;
+  const convertedMembersInvite = canConvertOrderInvite ? matchedInviteResolution : undefined;
+  const convertedOrderServerId = convertedMembersInvite?.guildId;
+  const convertedBoostServerId = canConvertBoostInvite ? matchedInviteResolution?.guildId : undefined;
+  const convertedGuildChecks = matchedInviteResolution?.guildChecks;
+  const orderTargetIsServerId = canConvertOrderInvite && isGuildId(convertedOrderServerId ?? orderInvite);
   const selectedCommunityAmount = selectedCommunityAllocations.reduce((total, allocation) => total + allocation.amount, 0);
   const selectedCommunityReady = selectedCommunityCategory?.summary.ready ?? 0;
   const selectedCommunityOrderLimit = availabilityMaximum ?? selectedCommunityReady;
@@ -1284,6 +1309,35 @@ export default function HomePage() {
   }
 
   useEffect(() => {
+    if (!inviteConversionAvailable) return;
+    const timeout = window.setTimeout(() => setInviteConversionAvailable(false), ORDER_INVITE_CONVERSION_END - Date.now());
+    return () => window.clearTimeout(timeout);
+  }, [inviteConversionAvailable]);
+
+  useEffect(() => {
+    if (activeTab !== "create" || !canConvertBoostInvite || convertedBoostServerId
+      || isGuildId(orderInvite) || !extractDiscordInviteCode(orderInvite)) return;
+
+    let active = true;
+    setBoostInviteConversionError(null);
+    const timeout = window.setTimeout(async () => {
+      try {
+        const resolution = await resolveDiscordGuildInfo(orderInvite, { fresh: true, joinMethod: "create_invite", includeGuildChecks: true });
+        if (active && isGuildId(resolution.guildId)) setResolvedOrderInvite({ invite: orderInvite, resolution });
+      } catch (error) {
+        if (active) setBoostInviteConversionError({
+          invite: orderInvite,
+          message: error instanceof Error ? error.message : "Could not convert the Discord invite."
+        });
+      }
+    }, 350);
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [activeTab, canConvertBoostInvite, convertedBoostServerId, orderInvite]);
+
+  useEffect(() => {
     if (activeTab !== "create") return;
 
     const requestId = ++availabilityRequestRef.current;
@@ -1303,9 +1357,12 @@ export default function HomePage() {
       void refreshAvailability(requestId);
     }, 350);
 
-    return () => window.clearTimeout(handle);
+    return () => {
+      window.clearTimeout(handle);
+      if (availabilityRequestRef.current === requestId) availabilityRequestRef.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, form.service, form.serverId, form.duration, form.boostStockPool, form.rotatingDurationDays, form.boostProvider, form.communityCategoryId, form.communityMultiCategory, form.communityCategoryAmounts, effectiveCommunityJoinMethod, form.directJoinProvider]);
+  }, [activeTab, form.service, form.serverId, form.duration, form.boostStockPool, form.rotatingDurationDays, form.boostProvider, form.communityCategoryId, form.communityMultiCategory, form.communityCategoryAmounts, effectiveCommunityJoinMethod, form.directJoinProvider, canConvertOrderInvite]);
 
   useEffect(() => {
     if (activeTab === "create" && selectedIsBoost) void refreshDcordProxies();
@@ -2497,12 +2554,31 @@ export default function HomePage() {
     }
   }
 
+  function changeOrderInviteConversion(enabled: boolean) {
+    setAutoConvertInvites(enabled);
+    setResolvedOrderInvite(null);
+    setBoostInviteConversionError(null);
+    try {
+      if (enabled) localStorage.setItem(ORDER_INVITE_CONVERSION_KEY, String(ORDER_INVITE_CONVERSION_END));
+      else localStorage.removeItem(ORDER_INVITE_CONVERSION_KEY);
+    } catch {
+      // The current tab can still use the preference when storage is unavailable.
+    }
+  }
+
   async function refreshAvailability(requestId: number) {
     try {
       const serverId = form.serverId.trim();
       if (selectedIsCommunity) {
-        const resolvedServer = await resolveDiscordGuildInfo(serverId);
+        const convertInvite = canConvertOrderInvite && !isGuildId(serverId);
+        const resolution = convertedMembersInvite ?? await resolveDiscordGuildInfo(serverId, convertInvite
+          ? { fresh: true, joinMethod: "create_invite", includeGuildChecks: true }
+          : undefined);
         if (requestId !== availabilityRequestRef.current) return;
+        const { guildId } = resolution;
+        if (convertInvite && !convertedMembersInvite && isGuildId(guildId)) {
+          setResolvedOrderInvite({ invite: serverId, resolution });
+        }
         const allocations = form.communityMultiCategory
           ? communityCategories.flatMap((category) => Number(form.communityCategoryAmounts[category.id] ?? 0) > 0 ? [category] : [])
           : communityCategories.filter((category) => category.id === form.communityCategoryId);
@@ -2514,7 +2590,7 @@ export default function HomePage() {
             form.duration,
             category.id,
             effectiveCommunityJoinMethod,
-            resolvedServer.guildId,
+            guildId,
             "regular",
             undefined,
             form.directJoinProvider
@@ -3151,9 +3227,10 @@ export default function HomePage() {
       return;
     }
 
+    const convertedTarget = Date.now() < ORDER_INVITE_CONVERSION_END ? convertedOrderServerId : undefined;
     const payload: CreateOrderPayload = {
       service: form.service,
-      id: form.serverId.trim(),
+      id: convertedTarget ?? form.serverId.trim(),
       amount: form.amount,
       delay: selectedIsBoost ? undefined : form.delay,
       duration: selectedIsBoost ? form.duration : undefined,
@@ -3931,24 +4008,39 @@ export default function HomePage() {
                             </div>
                           </div>
 
-                          <label className="boost-order-field">
-                            <span className="boost-order-label">{selectedIsCommunity && effectiveCommunityJoinMethod === "create_invite" ? "Server Invite or ID" : "Server Invite"}</span>
+                          <div className="boost-order-field">
+                            <label className="boost-order-label" htmlFor="boost-order-invite">{convertedBoostServerId ? "Server ID" : "Server Invite"}</label>
                             <div className="boost-invite-control">
-                              {selectedIsCommunity && effectiveCommunityJoinMethod === "create_invite" ? null : <span>discord.gg/</span>}
+                              {convertedBoostServerId ? null : <span>discord.gg/</span>}
                               <input
-                                value={form.serverId}
+                                id="boost-order-invite"
+                                className={convertedBoostServerId ? "col-span-full" : undefined}
+                                value={convertedBoostServerId ?? form.serverId}
+                                aria-describedby={convertedBoostServerId ? "boost-order-delivery-invite" : undefined}
                                 onChange={(event) => {
                                   const value = event.target.value;
+                                  const serverId = extractDiscordInviteCode(value) ?? value;
+                                  if (serverId === form.serverId) return;
+                                  setResolvedOrderInvite(null);
+                                  setBoostInviteConversionError(null);
                                   availabilityRequestRef.current += 1;
                                   setAvailability("");
                                   setAvailabilityMaximum(null);
-                                  setForm((current) => ({ ...current, serverId: extractDiscordInviteCode(value) ?? value }));
+                                  setForm((current) => ({ ...current, serverId }));
                                 }}
-                                placeholder={selectedIsCommunity && effectiveCommunityJoinMethod === "create_invite" ? "discord.gg/yourcode or server ID" : "yourcode"}
+                                placeholder="yourcode"
                                 required
                               />
                             </div>
-                          </label>
+                            {convertedBoostServerId ? (
+                              <>
+                                <small id="boost-order-delivery-invite" className="app-copy break-all text-xs">Delivery invite discord.gg/{orderInvite}</small>
+                                {convertedGuildChecks ? <DiscordGuildChecks {...convertedGuildChecks} /> : null}
+                              </>
+                            ) : canConvertBoostInvite && boostInviteConversionError?.invite === orderInvite ? (
+                              <small className="app-copy text-xs" role="status">{boostInviteConversionError.message}</small>
+                            ) : null}
+                          </div>
 
                           {form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" ? <label className="boost-proxy-toggle is-enabled">
                             <input
@@ -4096,21 +4188,29 @@ export default function HomePage() {
                             />
                           </div>
 
-                          <label className="boost-order-field">
-                            <span className="boost-order-label">Server Invite</span>
+                          <div className="boost-order-field">
+                            <label className="boost-order-label" htmlFor="members-order-invite">{orderTargetIsServerId ? "Server ID" : "Server Invite"}</label>
                             <div className="boost-invite-control">
-                              <span>discord.gg/</span>
+                              {orderTargetIsServerId ? null : <span>discord.gg/</span>}
                               <input
-                                value={form.serverId}
+                                id="members-order-invite"
+                                className={orderTargetIsServerId ? "col-span-full" : undefined}
+                                value={convertedOrderServerId ?? form.serverId}
                                 onChange={(event) => {
                                   const value = event.target.value;
-                                  setForm((current) => ({ ...current, serverId: extractDiscordInviteCode(value) ?? value }));
+                                  const serverId = extractDiscordInviteCode(value) ?? value;
+                                  if (serverId !== form.serverId) {
+                                    availabilityRequestRef.current += 1;
+                                    setResolvedOrderInvite(null);
+                                  }
+                                  setForm((current) => ({ ...current, serverId }));
                                 }}
-                                placeholder="yourcode"
+                                placeholder={canConvertOrderInvite ? "yourcode or server ID" : "yourcode"}
                                 required
                               />
                             </div>
-                          </label>
+                            {convertedOrderServerId && convertedGuildChecks ? <DiscordGuildChecks {...convertedGuildChecks} /> : null}
+                          </div>
 
 
                           {selectedIsCommunity && selectedCommunityHasPeriodic ? (
@@ -4836,6 +4936,7 @@ export default function HomePage() {
         {activeTab === "settings" ? <SettingsWorkspace
           loading={settingsLoading || (!communityConfig && !settingsError)} error={settingsError}
           onRefresh={() => void refreshSettingsConnections()}
+          inviteConversion={inviteConversionAvailable ? { enabled: autoConvertInvites, onChange: changeOrderInviteConversion } : undefined}
           members={{ config: communityConfig, draft: communityConfigDraft, onDraftChange: setCommunityConfigDraft, saving: savingCommunityConfig, onSave: handleSaveCommunityConfig, onRemove: () => void handleClearCommunityConfig() }}
           dcord={{ configured: dcordConfigured, draft: dcordApiKey, onDraftChange: setDcordApiKey, saving: savingDcordApiKey, onSave: handleSaveDcordApiKey, onRemove: () => void handleClearDcordApiKey() }}
           salta7={{ configured: salta7Configured, draft: salta7ApiKey, onDraftChange: setSalta7ApiKey, saving: savingSalta7ApiKey, onSave: handleSaveSalta7ApiKey, onRemove: () => void handleClearSalta7ApiKey(), checking: checkingSalta7, onCheck: () => void handleCheckSalta7() }}

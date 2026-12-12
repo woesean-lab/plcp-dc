@@ -21,7 +21,7 @@ function fixture(replies = []) {
     normalizeCommunityJoinMethod: value => value ?? "create_invite", normalizeCommunitySpeedProfile: () => "custom", isCommunityServiceType: () => true,
     createCommunityOrderId: () => "sample-order", loadBoostTokenStock: async () => assert.fail("No stock may be read or reserved before acknowledgement"),
     communityBotPool: { acquire: async () => assert.fail("No bot reservation before acknowledgement") } };
-  vm.runInNewContext(["isDiscordGuildId", "extractDiscordInviteCode", "checkDiscordOrderAgeRestriction", "requireDiscordOrderAgeAcknowledgement", "createBoostOrder", "createCommunityOrder"].map(code).join("\n"), scope);
+  vm.runInNewContext(["isDiscordGuildId", "extractDiscordInviteCode", "readDiscordOrderGuild", "checkDiscordOrderAgeRestriction", "requireDiscordOrderAgeAcknowledgement", "createBoostOrder", "createCommunityOrder"].map(code).join("\n"), scope);
   return { scope, calls };
 }
 function response() { return { statusCode: 200, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } }; }
