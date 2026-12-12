@@ -3642,7 +3642,7 @@ async function stopCommunityReactionRequestAfterAccessFailures(orderId, requestI
     const cancelledJobs = await client.query(
       `UPDATE community_reaction_jobs
        SET status = 'cancelled', completed_at = NOW(), last_error = $3
-       WHERE order_id = $1 AND request_id = $2 AND status = 'pending'
+       WHERE order_id = $1 AND request_id = $2 AND status IN ('pending', 'web_pending')
        RETURNING discord_user_id, emoji`,
       [orderId, requestId, reason]
     );
@@ -3750,7 +3750,7 @@ async function processCommunityReactionJobsUnlocked() {
   const jobs = await pool.query(
     `SELECT order_id, request_id, discord_user_id, account_id, channel_id, message_id, emoji, attempts
      FROM community_reaction_jobs
-     WHERE (status = 'pending' OR status = 'processing') AND next_attempt_at <= NOW()
+     WHERE status IN ('web_pending', 'web_processing') AND next_attempt_at <= NOW()
      ORDER BY next_attempt_at ASC, created_at ASC
      LIMIT 1`
   );
@@ -3769,9 +3769,9 @@ async function processCommunityReactionJobsUnlocked() {
   for (const job of jobs.rows) {
     const claimed = await pool.query(
       `UPDATE community_reaction_jobs
-       SET status = 'processing', next_attempt_at = NOW() + INTERVAL '5 minutes'
+       SET status = 'web_processing', next_attempt_at = NOW() + INTERVAL '5 minutes'
        WHERE order_id = $1 AND request_id = $2 AND discord_user_id = $3 AND emoji = $4
-         AND (status = 'pending' OR (status = 'processing' AND next_attempt_at <= NOW()))
+         AND status IN ('web_pending', 'web_processing') AND next_attempt_at <= NOW()
        RETURNING order_id`,
       [job.order_id, job.request_id, job.discord_user_id, job.emoji]
     );
@@ -3813,7 +3813,7 @@ async function processCommunityReactionJobsUnlocked() {
          next_attempt_at = NOW() + INTERVAL '15 seconds', last_error = $6,
          completed_at = CASE WHEN $5 = 'failed' THEN NOW() ELSE completed_at END
          WHERE order_id = $1 AND request_id = $2 AND discord_user_id = $3 AND emoji = $4`,
-        [job.order_id, job.request_id, job.discord_user_id, job.emoji, terminal ? "failed" : "pending", waitingDetails]
+        [job.order_id, job.request_id, job.discord_user_id, job.emoji, terminal ? "failed" : "web_pending", waitingDetails]
       );
       await updateCommunityReactionResult(job, {
         reactionState: terminal ? "failed" : "pending", reactionEmoji: job.emoji, reactionDetails: waitingDetails,
@@ -3874,7 +3874,7 @@ async function processCommunityReactionJobsUnlocked() {
              next_attempt_at = NOW() + INTERVAL '1 minute', last_error = $7,
              completed_at = CASE WHEN $5 = 'failed' THEN NOW() ELSE completed_at END
          WHERE order_id = $1 AND request_id = $2 AND discord_user_id = $3 AND emoji = $4`,
-        [job.order_id, job.request_id, job.discord_user_id, job.emoji, terminal ? "failed" : "pending", account.id, message]
+        [job.order_id, job.request_id, job.discord_user_id, job.emoji, terminal ? "failed" : "web_pending", account.id, message]
       );
       await updateCommunityReactionResult(job, { reactionState: terminal ? "failed" : "pending", reactionEmoji: job.emoji, reactionDetails: message });
       if (terminal && result.response.status === 403 && /missing access|missing permissions/i.test(message)) {
@@ -3896,17 +3896,18 @@ async function processCommunityReactionJobsUnlocked() {
          next_attempt_at = NOW() + INTERVAL '1 minute', last_error = $7,
          completed_at = CASE WHEN $5 = 'failed' THEN NOW() ELSE completed_at END
          WHERE order_id = $1 AND request_id = $2 AND discord_user_id = $3 AND emoji = $4`,
-        [job.order_id, job.request_id, job.discord_user_id, job.emoji, terminal ? "failed" : "pending", account.id, message]
+        [job.order_id, job.request_id, job.discord_user_id, job.emoji, terminal ? "failed" : "web_pending", account.id, message]
       );
       await updateCommunityReactionResult(job, { reactionState: terminal ? "failed" : "pending", reactionEmoji: job.emoji, reactionDetails: message });
     }
   }
 }
 
-const communityReactionJobsLockKey = 1_746_203_914;
+// Web reactions use their own lock; older Onliner replicas keep the legacy key.
+const communityReactionJobsLockKey = 1_746_203_915;
 let communityReactionJobsActive = false;
 async function processCommunityReactionJobs() {
-  if (communityReactionJobsActive) return;
+  if (!serviceRunsWeb || communityReactionJobsActive) return;
   communityReactionJobsActive = true;
   let lockClient = null;
   let acquired = false;
@@ -3916,6 +3917,10 @@ async function processCommunityReactionJobs() {
     const lock = await lockClient.query({ text: "SELECT pg_try_advisory_lock($1) AS acquired", values: [communityReactionJobsLockKey], query_timeout: 5_000 });
     acquired = lock.rows[0]?.acquired === true;
     if (!acquired) return;
+    // Transfer only unclaimed legacy work. PostgreSQL rechecks the status after
+    // row locking, so a legacy worker that claimed first keeps its live job.
+    // Never take legacy processing jobs, even if their retry timestamp passed.
+    await pool.query("UPDATE community_reaction_jobs SET status = 'web_pending' WHERE status = 'pending'");
     await processCommunityReactionJobsUnlocked();
   } catch (error) {
     // A timed-out acquisition may still have reached PostgreSQL. Close that
@@ -8111,8 +8116,8 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
         reactionDetails: "Waiting for the Onliner Gateway connection before reacting."
       };
       await pool.query(
-        `INSERT INTO community_reaction_jobs (order_id, discord_user_id, channel_id, message_id, emoji)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO community_reaction_jobs (order_id, discord_user_id, channel_id, message_id, emoji, status)
+         VALUES ($1, $2, $3, $4, $5, 'web_pending')
          ON CONFLICT DO NOTHING`,
         [order.uniqid, member.discord_user_id, reactionMessage.channelId, reactionMessage.messageId, reactionEmoji]
       );
@@ -8385,8 +8390,8 @@ async function runCommunityReplacement(orderId, resultIndex, member, config, joi
     }
     if (state === "joined" && current?.reactionEmoji && current?.reactionMessage) {
       await client.query(
-        `INSERT INTO community_reaction_jobs (order_id, discord_user_id, channel_id, message_id, emoji)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO community_reaction_jobs (order_id, discord_user_id, channel_id, message_id, emoji, status)
+         VALUES ($1, $2, $3, $4, $5, 'web_pending')
          ON CONFLICT DO NOTHING`,
         [orderId, member.discord_user_id, current.reactionMessage.channelId, current.reactionMessage.messageId, String(current.reactionEmoji)]
       );
@@ -13089,8 +13094,8 @@ async function reconcileCommunityPendingJoinResults(order) {
   for (const item of communityResults) {
       if (!joinedUserIds.has(String(item?.discordUserId ?? "")) || !item?.reactionEmoji || !item?.reactionMessage) continue;
       await pool.query(
-        `INSERT INTO community_reaction_jobs (order_id, discord_user_id, channel_id, message_id, emoji)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO community_reaction_jobs (order_id, discord_user_id, channel_id, message_id, emoji, status)
+         VALUES ($1, $2, $3, $4, $5, 'web_pending')
          ON CONFLICT DO NOTHING`,
         [order.uniqid, item.discordUserId, item.reactionMessage.channelId, item.reactionMessage.messageId, String(item.reactionEmoji)]
       );
@@ -13386,7 +13391,7 @@ app.post("/api/community/orders/:uniqid/cancel", requireSession, async (req, res
       communityResults
     };
 
-    await client.query("UPDATE community_reaction_jobs SET status = 'cancelled', completed_at = NOW(), last_error = 'Order cancelled.' WHERE order_id = $1 AND status = 'pending'", [uniqid]);
+    await client.query("UPDATE community_reaction_jobs SET status = 'cancelled', completed_at = NOW(), last_error = 'Order cancelled.' WHERE order_id = $1 AND status IN ('pending', 'web_pending')", [uniqid]);
     await client.query(
       "UPDATE tracked_orders SET payload = $2::jsonb, updated_at = NOW() WHERE uniqid = $1",
       [uniqid, JSON.stringify(cancelledOrder)]
@@ -14044,8 +14049,8 @@ app.post("/api/reactions/requests", requireSession, async (req, res, next) => {
     const requestId = crypto.randomUUID();
     for (const assignment of assignments) {
       await client.query(
-        `INSERT INTO community_reaction_jobs (order_id, request_id, discord_user_id, channel_id, message_id, emoji)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+        `INSERT INTO community_reaction_jobs (order_id, request_id, discord_user_id, channel_id, message_id, emoji, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 'web_pending')`,
         [anchorOrder.uniqid, requestId, assignment.discordUserId, reactionMessage.channelId, reactionMessage.messageId, assignment.reactionEmoji]
       );
     }
@@ -14100,7 +14105,7 @@ app.post("/api/reactions/requests/:requestId/cancel", requireSession, async (req
     const cancelledJobs = await client.query(
       `UPDATE community_reaction_jobs
        SET status = 'cancelled', completed_at = NOW(), last_error = 'Cancelled by request.'
-       WHERE order_id = $1 AND request_id = $2 AND status = 'pending'
+       WHERE order_id = $1 AND request_id = $2 AND status IN ('pending', 'web_pending')
        RETURNING discord_user_id, emoji`,
       [orderId, requestId]
     );
@@ -14210,7 +14215,7 @@ async function cancelPendingCommunityReactions(req, res, next) {
     const cancelledJobs = await client.query(
       `UPDATE community_reaction_jobs
        SET status = 'cancelled', completed_at = NOW(), last_error = 'Cancelled by request.'
-       WHERE order_id = $1 AND status = 'pending' AND ($2::text[] IS NULL OR request_id = ANY($2::text[]))
+       WHERE order_id = $1 AND status IN ('pending', 'web_pending') AND ($2::text[] IS NULL OR request_id = ANY($2::text[]))
        RETURNING request_id, discord_user_id, emoji`,
       [uniqid, useCustomerAllowance ? order.reactionRequests.filter((request) => request?.source === "customer"
         && (!req.body?.requestId || request.id === req.body.requestId)).map((request) => request.id) : null]

@@ -10,8 +10,11 @@ const code = name => source.statements.find(node => ts.isFunctionDeclaration(nod
 function fixture() {
   const releases = [], queries = [];
   let acquired = true, unlock = true, acquisitionError = false, work = async () => {};
-  const scope = { communityReactionJobsActive: false, communityReactionJobsLockKey: 123,
-    console: { error() {} }, processCommunityReactionJobsUnlocked: () => work(), pool: { async connect() {
+  const scope = { serviceRunsWeb: true, communityReactionJobsActive: false, communityReactionJobsLockKey: 123,
+    console: { error() {} }, processCommunityReactionJobsUnlocked: () => work(), pool: { async query(sql) {
+      assert.match(sql, /SET status = 'web_pending' WHERE status = 'pending'/);
+      return { rows: [] };
+    }, async connect() {
       return { async query(input) {
         queries.push(input); assert.equal(input.query_timeout, 5_000);
         if (input.text.includes("pg_try_advisory_lock")) {
@@ -38,6 +41,12 @@ test("overlapping ticks never send concurrently and the next tick runs after com
   assert.deepEqual(f.releases, [false]);
   f.work(async () => { calls++; }); await f.run();
   assert.equal(calls, 2); assert.equal(f.scope.communityReactionJobsActive, false);
+});
+
+test("the standalone Onliner role does not run the new web queue", async () => {
+  const f = fixture(); f.scope.serviceRunsWeb = false;
+  f.work(async () => assert.fail("the Onliner must not process web-owned jobs"));
+  await f.run(); assert.equal(f.queries.length, 0); assert.equal(f.releases.length, 0);
 });
 
 test("failed or timed-out unlocks destroy the session so a pooled lock cannot survive until restart", async () => {

@@ -100,8 +100,8 @@ export function createCommunityReactionMessageHandler({ pool, parseDiscordMessag
     }
     for (const assignment of assignments) {
       await client.query(
-        `INSERT INTO community_reaction_jobs (order_id, request_id, discord_user_id, channel_id, message_id, emoji)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO community_reaction_jobs (order_id, request_id, discord_user_id, channel_id, message_id, emoji, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 'web_pending')
          ON CONFLICT DO NOTHING`,
         [uniqid, requestId, assignment.discordUserId, reactionMessage.channelId, reactionMessage.messageId, assignment.reactionEmoji]
       );
