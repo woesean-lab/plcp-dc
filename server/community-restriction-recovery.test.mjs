@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { captureCommunityInviteRestriction } from "../shared/community-invite-restriction.mjs";
+import { captureCommunityInviteRestriction, COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN, getCommunityInviteRestrictionFailures } from "../shared/community-invite-restriction.mjs";
 
 const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -25,12 +25,13 @@ function fixture(current, failOrderUpdate = false) {
   };
   const scope = {
     captureCommunityInviteRestriction,
+    COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN,
+    getCommunityInviteRestrictionFailures,
     pool: { query, connect: async () => ({ query, release: () => calls.push({ sql: "RELEASE" }) }) },
-    isDiscordGuildId: value => /^\d{17,20}$/.test(String(value)),
     saveTrackedOrderPayload: async order => { calls.push({ sql: "UNGUARDED_SAVE", params: [order] }); },
     Date
   };
-  vm.runInNewContext(`${functionCode("isDiscordGuildInviteLimited")}\n${functionCode("recoverCommunityGuildRestrictionOrder")}\nthis.recover = recoverCommunityGuildRestrictionOrder;`, scope);
+  vm.runInNewContext(`${functionCode("recoverCommunityGuildRestrictionOrder")}\nthis.recover = recoverCommunityGuildRestrictionOrder;`, scope);
   return { calls, recover: scope.recover };
 }
 
@@ -80,6 +81,31 @@ test("confirmed legacy restriction is recovered atomically without disabling acc
   assert.ok(api.calls.some(call => /UPDATE tracked_orders/.test(call.sql)));
   assert.ok(!api.calls.some(call => call.sql === "UNGUARDED_SAVE"));
   assert.ok(api.calls.some(call => call.sql === "COMMIT"));
+});
+
+test("historical Discord 40069 repairs only restriction failures and keeps the actual evidence", async () => {
+  const deliveredId = "345678901234567890";
+  const unrelatedId = "456789012345678901";
+  const pendingId = "567890123456789012";
+  const details = "Discord Add Guild Member failed (HTTP 403, Discord code 40069): Invites are currently paused for this server. Please try again later.";
+  const delivered = { discordUserId: deliveredId, state: "joined" };
+  const pending = { discordUserId: pendingId, state: "pending_join" };
+  const sameDeliveredUser = { ...delivered, state: "failed", details };
+  const samePendingUser = { ...pending, state: "failed", details };
+  const otherFailure = { discordUserId: unrelatedId, state: "failed", details: "Discord Add Guild Member failed (HTTP 403): Missing Access." };
+  const order = legacy({ added: 26, amount: 50, communityResults: [delivered, pending, sameDeliveredUser, samePendingUser, otherFailure,
+    { discordUserId: userId, state: "failed", details }, { discordUserId: userId, state: "failed", details: "Account verification required." }] });
+  const api = fixture(order);
+  const recovered = await api.recover(order);
+  assert.equal(recovered.status, "INVITES PAUSED");
+  assert.equal(recovered.added, 26);
+  assert.equal(recovered.inviteRestriction.discordCode, 40069);
+  assert.equal(recovered.inviteRestriction.httpStatus, 403);
+  assert.equal(recovered.communityResults[5].state, "queued");
+  for (const index of [0, 1, 2, 3, 4, 6]) assert.deepEqual(recovered.communityResults[index], order.communityResults[index]);
+  const stockUpdate = api.calls.find(call => call.sql.includes("UPDATE community_oauth_joins"));
+  assert.deepEqual(Array.from(stockUpdate.params[1]), [userId]);
+  assert.match(stockUpdate.sql, /COALESCE\(details, ''\) ~\* \$4/);
 });
 
 test("deleted and fully delivered orders cannot modify stock during legacy recovery", async () => {

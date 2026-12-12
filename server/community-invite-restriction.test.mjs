@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { captureCommunityInviteRestriction, communityInviteRestrictionSummary } from "../shared/community-invite-restriction.mjs";
+import { captureCommunityInviteRestriction, communityInviteRestrictionSummary, isDiscordGuildInviteLimited } from "../shared/community-invite-restriction.mjs";
 
 const now = Date.parse("2026-11-25T12:00:00Z");
 const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const fn = name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
 const response = { response: { status: 400 }, payload: { code: 400002, message: "private raw response", access_token: "secret" }, diagnosticSecrets: ["secret"] };
+const pausedInvitesResponse = { response: { status: 403 }, payload: { code: 40069, message: "Invites are currently paused for this server. Please try again later." } };
 
 test("restriction snapshots distinguish a live join rejection from guild settings without copying sensitive fields", () => {
   const snapshot = captureCommunityInviteRestriction({ result: response, added: 464, delay: 20, speedProfile: "custom" }, now);
@@ -27,7 +28,40 @@ test("expired pause timestamps are omitted and unknown historical reasons are no
   const settings = captureCommunityInviteRestriction({ guild: { features: [], incidents_data: { invites_disabled_until: "2026-11-25T11:00:00Z" } } }, now);
   assert.equal(settings.invitesDisabledUntil, undefined);
   assert.equal(communityInviteRestrictionSummary(), "Server restriction detected. Open order details to review.");
-  assert.match(communityInviteRestrictionSummary(captureCommunityInviteRestriction({ legacy: true }, now)), /earlier delivery results · Discord 400002/);
+  assert.equal(communityInviteRestrictionSummary(captureCommunityInviteRestriction({ legacy: true }, now)), "Restriction recorded in earlier delivery results");
+});
+
+test("Discord 40069 stops live delivery on its first rejection and keeps delivered and waiting members", async () => {
+  let order = { uniqid: "order", provider: "community", serverId: "guild", status: "PROCESS", added: 1, amount: 3, delay: 20,
+    communityResults: [{ discordUserId: "done", state: "joined" }, { discordUserId: "a", state: "queued" }, { discordUserId: "b", state: "queued" }] };
+  const requests = [];
+  const query = async (sql, params) => {
+    if (sql.startsWith("SELECT payload FROM tracked_orders")) return { rows: [{ payload: order }] };
+    if (sql.startsWith("UPDATE tracked_orders")) order = JSON.parse(params[1]);
+    if (sql.includes("UPDATE community_oauth_joins")) assert.fail("a guild restriction must not disable or release stock");
+    return { rows: [] };
+  };
+  const scope = {
+    pool: { connect: async () => ({ query, release() {} }), query }, captureCommunityInviteRestriction, isDiscordGuildInviteLimited,
+    getCommunityOrderJoinMethod: () => "create_invite", normalizeCommunitySpeedProfile: () => "safe",
+    checkCommunityBotDirectGuildAccess: async () => ({ accessible: true }), createCommunityBotInvite: () => null,
+    loadCommunityAccessToken: async () => "test-credential",
+    requestDiscord: async (path, options) => { requests.push([path, options.method]); return pausedInvitesResponse; },
+    diagnoseGuildJoinFailure: async () => assert.fail("a confirmed guild pause requires no account diagnostic"),
+    isDiscordMemberAuthorizationInactive: () => false,
+    getDiscordRequestFailureDetails: (_label, result) => result.payload.message
+  };
+  vm.runInNewContext([
+    "isCommunityMembershipScreeningResponse", "resetCommunityResultVerification", "addCommunityGuildMember", "runCommunityOrder"
+  ].map(name => fn(name).getText(ast)).join("\n") + "; this.run = runCommunityOrder;", scope);
+  await scope.run(order, [{ discord_user_id: "a" }, { discord_user_id: "b" }], { guildId: "guild" });
+  assert.deepEqual(requests, [["guilds/guild/members/a", "PUT"]]);
+  assert.equal(order.status, "INVITES PAUSED");
+  assert.equal(order.waitingCode, "discord_guild_invites_limited");
+  assert.equal(order.added, 1);
+  assert.deepEqual(order.communityResults.map(item => item.state), ["joined", "queued", "queued"]);
+  assert.equal(order.inviteRestriction.discordCode, 40069);
+  assert.equal(order.inviteRestriction.httpStatus, 403);
 });
 
 test("the real delivery worker preserves the original restriction evidence when putting accounts back in queue", async () => {
@@ -57,13 +91,13 @@ test("the real single-member replacement saves the same restriction evidence wit
     if (sql.includes("UPDATE community_oauth_joins")) assert.fail("a guild restriction must not disable a stock account");
     return { rows: [] };
   };
-  const scope = { pool: { connect: async () => ({ query, release() {} }), query }, captureCommunityInviteRestriction,
-    normalizeCommunityJoinMethod: () => "create_invite", addCommunityGuildMember: async () => response, loadCommunityAccessToken: async () => "test-credential",
+  const scope = { pool: { connect: async () => ({ query, release() {} }), query }, captureCommunityInviteRestriction, isDiscordGuildInviteLimited,
+    normalizeCommunityJoinMethod: () => "create_invite", addCommunityGuildMember: async () => pausedInvitesResponse, loadCommunityAccessToken: async () => "test-credential",
     isCommunityMembershipScreeningResponse: () => false, isDiscordMemberAuthorizationInactive: () => false,
     createCommunityBotInvite: () => "https://discord.com/oauth2/authorize", getCommunityOrderJoinMethod: () => "create_invite" };
-  vm.runInNewContext(`${fn("isDiscordGuildInviteLimited").getText(ast)}\n${fn("runCommunityReplacement").getText(ast)}; this.run = runCommunityReplacement;`, scope);
+  vm.runInNewContext(`${fn("runCommunityReplacement").getText(ast)}; this.run = runCommunityReplacement;`, scope);
   await scope.run("order", 0, { discord_user_id: "member" }, { guildId: "guild" });
-  assert.equal(saved.status, "INVITES PAUSED"); assert.equal(saved.inviteRestriction.discordCode, 400002);
+  assert.equal(saved.status, "INVITES PAUSED"); assert.equal(saved.inviteRestriction.discordCode, 40069);
   assert.equal(saved.inviteRestriction.source, "join_response"); assert.equal(saved.added, 1);
 });
 

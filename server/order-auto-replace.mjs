@@ -1,3 +1,5 @@
+import { getCommunityInviteRestrictionFailures } from "../shared/community-invite-restriction.mjs";
+
 export const AUTO_REPLACE_DEFAULTS = Object.freeze({ members: 3, boosts: 3 });
 export const AUTO_REPLACE_MAX_ROUNDS = 100;
 
@@ -125,6 +127,8 @@ export function createAutoReplaceRunner({ pool, readSettings, memberEligible, bo
             const limit = settings[order?.provider === "community" ? "members" : "boosts"];
             if (!limit) return;
             if (order?.provider === "dcord" && boostBusy(order)) return;
+            // Restriction recovery pauses the order and requeues these results.
+            if (getCommunityInviteRestrictionFailures(order).length) return;
             const indices = getAutoReplaceIndices(order, eligibility);
             if (!indices.length) {
               const pending = order?.provider === "community"

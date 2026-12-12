@@ -89,6 +89,30 @@ test("persisted limits stop repeated failures across runner restarts and respect
   assert.equal((await read("boosts")).autoReplaceRounds, 1);
 }));
 
+test("historical Discord invite restrictions skip replacement without writing to the order", pgOptions, async () => database(async ({ pool, write, read }) => {
+  const details = "Discord Add Guild Member failed (HTTP 403, Discord code 40069): Invites are currently paused for this server.";
+  const restriction = { state: "failed", details, discordUserId: "100000000000000001" };
+  const otherFailure = { state: "failed", details: "Unknown user", discordUserId: "100000000000000002" };
+  const restricted = ["PARTIAL", "ERROR"].map(status => memberOrder({ uniqid: `restricted-${status}`, status, autoReplace: false,
+    autoReplaceRounds: 1, autoReplaceStopped: "limit_reached", autoReplaceLastAttemptAt: "original",
+    communityResults: [{ state: "joined" }, restriction, otherFailure] }));
+  for (const order of restricted) await write(order);
+  await write(memberOrder());
+  await write(memberOrder({ uniqid: "resolved-restriction", communityResults: [restriction, otherFailure, { ...restriction, state: "joined" }] }));
+  await write(boostOrder({ dcordResults: [{ status: "error", details }] }));
+  const calls = [];
+  const guardedPool = { ...pool, query(sql, params) {
+    if (sql.startsWith("UPDATE tracked_orders")) assert.ok(!restricted.some(order => order.uniqid === params[0]), "Restriction skips every order write");
+    return pool.query(sql, params);
+  } };
+  const scan = createAutoReplaceRunner({ pool: guardedPool, ...deps, readSettings: async () => ({ members: 3, boosts: 3 }),
+    replaceMembers: order => calls.push(order.uniqid), replaceBoosts: order => calls.push(order.uniqid), onError: message => assert.fail(message) });
+
+  await scan();
+  assert.deepEqual(calls.sort(), ["boosts", "members", "resolved-restriction"]);
+  for (const order of restricted) assert.deepEqual(await read(order.uniqid), order);
+}));
+
 test("live Boosts settings alone enable legacy orders and disabling preserves the round budget", pgOptions, async () => database(async ({ pool, write, read }) => {
   await write(boostOrder({ uniqid: "legacy-false", autoReplace: false }));
   const legacyMissing = boostOrder({ uniqid: "legacy-missing" });

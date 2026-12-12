@@ -9,8 +9,11 @@ export type CommunityInviteRestriction = {
   configuredDelay?: number;
   speedProfile?: string;
 };
+export const COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN: string;
+export function isDiscordGuildInviteLimited(value: unknown): boolean;
+export function getCommunityInviteRestrictionFailures(order: unknown): unknown[];
 export function captureCommunityInviteRestriction(input?: {
-  result?: { payload?: { code?: unknown }; response?: { status?: unknown } };
+  result?: { payload?: { code?: unknown }; response?: { status?: unknown }; details?: unknown };
   guild?: { features?: unknown; incidents_data?: { invites_disabled_until?: unknown } };
   legacy?: boolean;
   added?: number;

@@ -8,7 +8,7 @@ import { createBotsOnliner, registerBotsOnliner } from "./bots-onliner.mjs";
 import { createBotSync, registerBotSync, startBotSyncWorker, BOT_SYNC_STORAGE_SQL } from "./community-bot-sync.mjs";
 import { createCommunityAccountProxies } from "./community-account-proxies.mjs";
 import { createBotAuthorizations, registerBotAuthorizations, BOT_AUTHORIZATION_STORAGE_SQL } from "./community-bot-authorizations.mjs";
-import { captureCommunityInviteRestriction } from "../shared/community-invite-restriction.mjs";
+import { captureCommunityInviteRestriction, COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN, getCommunityInviteRestrictionFailures, isDiscordGuildInviteLimited } from "../shared/community-invite-restriction.mjs";
 import { createDiscordInviteRateLimitError, createDiscordInviteReadGate, discordInviteCooldownUntil } from "./discord-invite-read-gate.mjs";
 import { normalizeCommunitySpeedProfile, getCommunitySpeedDelay, getCommunitySpeedPresetDelay } from "../shared/community-speed.mjs";
 import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceRunner, invokeReplacement, withOrderReplacementLock } from "./order-auto-replace.mjs";
@@ -4833,8 +4833,8 @@ async function markCommunityFailedDeliveriesInactive(queryable, guildId) {
        AND status = 'failed'
        AND encrypted_access_token IS NOT NULL
        AND access_token_expires_at > NOW()
-       AND COALESCE(details, '') ~* '(400002|access to inviting new users through invite links has been limited for this guild)'`,
-    [guildId]
+       AND COALESCE(details, '') ~* $2`,
+    [guildId, COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN]
   );
   return queryable.query(
     `UPDATE community_oauth_joins AS stock
@@ -4860,13 +4860,13 @@ async function markCommunityFailedDeliveriesInactive(queryable, guildId) {
              LOWER(COALESCE(member_result."authorizationStatus", '')) = 'inactive'
              OR COALESCE(member_result.details, '') ~* '(unknown user|discord code 10013|discord code 50178|user account must first be verified)'
            )
-           AND COALESCE(member_result.details, '') !~* '(400002|access to inviting new users through invite links has been limited for this guild)'
+           AND COALESCE(member_result.details, '') !~* $2
            AND CASE
              WHEN member_result."completedAt" ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN member_result."completedAt"::timestamptz
              ELSE NULL
            END >= stock.authorized_at
        )`,
-    [guildId]
+    [guildId, COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN]
   );
 }
 
@@ -6435,8 +6435,8 @@ async function syncCommunityAuthorizations(config, stockType, onProgress = () =>
          LOWER(COALESCE(result->>'authorizationStatus', '')) = 'inactive'
          OR COALESCE(result->>'details', '') ~* '(unknown user|discord code 10013|discord code 50178|user account must first be verified)'
        )
-       AND COALESCE(result->>'details', '') !~* '(400002|access to inviting new users through invite links has been limited for this guild)'`,
-    [config.guildId]
+       AND COALESCE(result->>'details', '') !~* $2`,
+    [config.guildId, COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN]
   );
   const latestFailureByUserId = new Map();
   for (const failed of failedResults.rows) {
@@ -7208,6 +7208,7 @@ async function addCommunityGuildMember(config, discordUserId, accessToken) {
       body: JSON.stringify({ access_token: accessToken })
     });
   }
+  if (isDiscordGuildInviteLimited(result)) return result;
   return diagnoseGuildJoinFailure(result, {
     request: requestDiscord, userId: discordUserId, applicationId: config.clientId,
     accessToken, botToken: config.botToken
@@ -7604,38 +7605,23 @@ function isDiscordMemberAuthorizationInactive(value) {
     || /unknown user|user account must first be verified/i.test(message);
 }
 
-function isDiscordGuildInviteLimited(value) {
-  const payload = value?.payload && typeof value.payload === "object" ? value.payload : value;
-  const code = Number(payload?.code ?? value?.code);
-  const message = String(payload?.message ?? value?.message ?? value?.details ?? value?.discordError ?? "");
-  return code === 400002 || /access to inviting new users through invite links has been limited for this guild/i.test(message);
-}
-
 async function recoverCommunityGuildRestrictionOrder(order) {
   // This is a legacy repair, not a live restriction detector. A historical
   // member failure must never undo a restart, manual pause or active delivery.
-  const canRecover = (value) => value?.provider === "community"
-    && !value.remainingTransfer
-    && ["ERROR", "PARTIAL"].includes(String(value.status ?? "").toUpperCase())
-    && !(Number(value.amount) > 0 && Number(value.added ?? 0) >= Number(value.amount))
-    && Array.isArray(value.communityResults);
-  const getRestrictedUserIds = (value) => value.communityResults
-    .filter((item) => String(item?.state ?? "").toLowerCase() === "failed" && isDiscordGuildInviteLimited(item))
-    .map((item) => String(item?.discordUserId ?? ""))
-    .filter(isDiscordGuildId);
-  if (!canRecover(order) || !getRestrictedUserIds(order).length) return order;
+  if (!getCommunityInviteRestrictionFailures(order).length) return order;
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const tracked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [order.uniqid]);
     const current = tracked.rows[0]?.payload;
-    if (!canRecover(current) || !getRestrictedUserIds(current).length) {
+    const restrictedResults = getCommunityInviteRestrictionFailures(current);
+    if (!restrictedResults.length) {
       await client.query("COMMIT");
       return current ?? order;
     }
     order = current;
-    const restrictedUserIds = getRestrictedUserIds(order);
+    const restrictedUserIds = restrictedResults.map((item) => String(item.discordUserId));
     await client.query(
       `UPDATE community_oauth_joins
        SET status = 'authorized', details = NULL, reserved_order_id = NULL
@@ -7643,20 +7629,21 @@ async function recoverCommunityGuildRestrictionOrder(order) {
          AND discord_user_id = ANY($2::text[])
          AND (reserved_order_id IS NULL OR reserved_order_id = $3)
          AND encrypted_access_token IS NOT NULL
-         AND access_token_expires_at > NOW()`,
-      [order.serverId, restrictedUserIds, order.uniqid]
+         AND access_token_expires_at > NOW()
+         AND COALESCE(details, '') ~* $4`,
+      [order.serverId, restrictedUserIds, order.uniqid, COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN]
     );
 
-    const restrictedUserIdSet = new Set(restrictedUserIds);
+    const restrictedResultSet = new Set(restrictedResults);
     const recoveredOrder = {
       ...order,
       status: "INVITES PAUSED",
       waitingCode: "discord_guild_invites_limited",
-      inviteRestriction: captureCommunityInviteRestriction({ legacy: true, added: Number(order.added) || 0, delay: order.delay, speedProfile: order.speedProfile }),
+      inviteRestriction: captureCommunityInviteRestriction({ result: restrictedResults[0], legacy: true, added: Number(order.added) || 0, delay: order.delay, speedProfile: order.speedProfile }),
       details: "Discord has temporarily limited new member access for this server. Delivery is paused and the member accounts remain active.",
       pausedAt: order.pausedAt ?? new Date().toISOString(),
       pausedFromStatus: "PROCESS",
-      communityResults: order.communityResults.map((item) => restrictedUserIdSet.has(String(item?.discordUserId ?? ""))
+      communityResults: order.communityResults.map((item) => restrictedResultSet.has(item)
         ? {
             ...item,
             state: "queued",
@@ -8043,7 +8030,8 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
         }
       } else {
         const joined = await addCommunityGuildMember(config, member.discord_user_id, await loadCommunityAccessToken(member, config));
-        if (isCommunityMembershipScreeningResponse(joined)) {
+        const inviteLimited = isDiscordGuildInviteLimited(joined);
+        if (!inviteLimited && isCommunityMembershipScreeningResponse(joined)) {
           if (joined.response.status === 201 && joined.payload?.pending === true) {
             state = "joined";
             details = "Member joined the server and is pending Discord's server-rules screening.";
@@ -8061,7 +8049,7 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
           details = "User was already in the server.";
         } else {
           memberAuthorizationInvalid = isDiscordMemberAuthorizationInactive(joined);
-          if (isDiscordGuildInviteLimited(joined)) {
+          if (inviteLimited) {
             botPauseIssue = {
               status: "INVITES PAUSED",
               waitingCode: "discord_guild_invites_limited",
@@ -8277,7 +8265,8 @@ async function runCommunityReplacement(orderId, resultIndex, member, config, joi
       const accessToken = await loadCommunityAccessToken(member, config);
       if (!await canContinue()) return;
       const joined = await addCommunityGuildMember(config, member.discord_user_id, accessToken);
-      if (isCommunityMembershipScreeningResponse(joined)) {
+      const inviteLimited = isDiscordGuildInviteLimited(joined);
+      if (!inviteLimited && isCommunityMembershipScreeningResponse(joined)) {
         if (joined.response.status === 201 && joined.payload?.pending === true) {
           state = "joined";
           details = "Replacement member joined and is pending Discord's server-rules screening.";
@@ -8293,7 +8282,7 @@ async function runCommunityReplacement(orderId, resultIndex, member, config, joi
         details = "Replacement user was already in the server.";
       } else {
         memberAuthorizationInvalid = isDiscordMemberAuthorizationInactive(joined);
-        if (isDiscordGuildInviteLimited(joined)) {
+        if (inviteLimited) {
           botPauseIssue = {
             status: "INVITES PAUSED",
             waitingCode: "discord_guild_invites_limited",
