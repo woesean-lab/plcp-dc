@@ -468,6 +468,7 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, bot
           ? "Discord invite check timed out. Please try again."
           : "Discord invite could not be resolved right now.");
         error.statusCode = 502;
+        error.code = "discord_invite_lookup_unavailable";
         error.expose = true;
         throw error;
       }
@@ -12824,12 +12825,11 @@ async function activateWaitingCommunityOrder(order) {
   let storedGuildAccess = null;
   const targetConfig = normalizeCommunityOAuthConfig({ ...latestConfig, guildId: targetGuildId });
   const poolGrantUserIds = targetConfig.poolBotId && joinMethod === "create_invite" ? await communityBotPool.grantUserIds(targetConfig.poolBotId) : [];
-  const shouldUseStoredGuildRecovery = joinMethod !== "directly" && targetConfig.configured && isDiscordGuildId(targetGuildId);
-  // Create Invite resumes OAuth delivery to the saved guild, even before the first join.
-  // Prior deliveries also establish the destination on orders without a saved join method.
-  const hasDeliveredToStoredGuild = isRecovering && joinMethod === "create_invite" && Number(order.added) > 0;
-  const recoverFromStoredGuild = canRecoverCreateInviteFromStoredGuild(order) || hasDeliveredToStoredGuild;
-  if (shouldUseStoredGuildRecovery && !recoverFromStoredGuild && order.serverInvite && order.activationVerifiedInvite !== order.serverInvite
+  const hasStoredGuildId = isDiscordGuildId(targetGuildId);
+  const shouldUseStoredGuildRecovery = joinMethod !== "directly" && targetConfig.configured && hasStoredGuildId;
+  // Create Invite verifies the destination at creation and delivers through the saved guild ID.
+  const useStoredGuildForCreateInvite = joinMethod === "create_invite" && hasStoredGuildId;
+  if (shouldUseStoredGuildRecovery && !useStoredGuildForCreateInvite && order.serverInvite && order.activationVerifiedInvite !== order.serverInvite
     && !isDiscordGuildId(String(order.serverInvite).trim()) && extractDiscordInviteCode(order.serverInvite)) {
     let currentInvite;
     try {
@@ -12912,16 +12912,18 @@ async function activateWaitingCommunityOrder(order) {
         return pauseCommunityActivationForInvalidInvite(order, "The Discord invite opens a different server. Enter a new invite for this order's server.");
       }
     }
-    resolved ??= await resolveConfiguredCommunityInvite(order.serverInvite, {
+    resolved ??= await resolveConfiguredCommunityInvite(useStoredGuildForCreateInvite ? targetGuildId : order.serverInvite, {
       joinMethod, configOverride: order.customBot ? latestConfig : null, resolvedServerInfo: verifiedServerInfo
     });
   } catch (error) {
     if (error?.code === "discord_invite_not_found") return pauseCommunityActivationForInvalidInvite(order);
     if (error?.statusCode === 429) return deferCommunityInviteRecovery(order, error);
-    if (isRecovering && error?.statusCode === 502) {
+    if (error?.statusCode === 502 && (isRecovering || error.code === "discord_invite_lookup_unavailable")) {
       return updateWaitingCommunityActivation(order, {
         waitingCode: "discord_502",
-        details: "Discord is temporarily unavailable while checking this delivery. The check will retry automatically.",
+        details: isRecovering
+          ? "Discord is temporarily unavailable while checking this delivery. The check will retry automatically."
+          : "Discord could not verify the invite right now. Wait a minute before checking again.",
         recoveryRetryAt: Date.now() + 60_000
       });
     }
@@ -12978,7 +12980,7 @@ async function activateWaitingCommunityOrder(order) {
     const locked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [order.uniqid]);
     const current = locked.rows[0]?.payload;
     if (!current || current.provider !== "community" || current.serverInvite !== order.serverInvite || current.serverId !== order.serverId
-      || (recoverFromStoredGuild && current.botApplicationId !== order.botApplicationId)
+      || (useStoredGuildForCreateInvite && current.botApplicationId !== order.botApplicationId)
       || current.waitingCode === "discord_invite_not_found" || isCommunityRecoveryDeferred(current)
       || !["WAITING", "RECOVERING"].includes(String(current.status).toUpperCase())) {
       await client.query("COMMIT");

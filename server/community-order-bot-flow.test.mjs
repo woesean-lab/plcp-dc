@@ -98,7 +98,9 @@ test("Create Invite uses the server-verified destination for age checks and deli
   assert.equal(f.calls[1].sql, "CHECK_AGE");
   assert.deepEqual(verifiedServer, { guildId, guildName: "Nova", ageRestricted: true });
   assert.strictEqual(f.calls.find(call => call.sql === "RESOLVE").options.resolvedServerInfo, verifiedServer);
-  assert.equal(f.calls.find(call => call.sql === "PROCESS").order.serverId, guildId);
+  const order = f.calls.find(call => call.sql === "PROCESS").order;
+  assert.equal(order.serverId, guildId);
+  assert.equal(order.serverInvite, "invite");
 });
 
 test("Create Invite accepts a server ID without looking up an invite", async () => {
@@ -308,10 +310,10 @@ const invalidInvite = Object.assign(new Error("Discord invite could not be found
 const invalidInviteDetails = "Discord invite could not be found. Enter a new invite to resume delivery.";
 const inviteCode = value => String(value ?? "").split("/").at(-1);
 
-function activationFixture(original, { discordResult = { guildId }, guildAccess = [], guildRestricted = true, resumeMembers = [] } = {}) {
+function activationFixture(original, { discordResult = { guildId }, publicInviteError, configuredTargetError, guildAccess = [], guildRestricted = true, resumeMembers = [] } = {}) {
   let now = 10_000;
   let persisted = original;
-  const checkedGuilds = [], checkedInvites = [], saved = [], started = [];
+  const checkedGuilds = [], checkedInvites = [], publicInviteChecks = [], configuredTargets = [], saved = [], started = [];
   const scope = {
     Date: class extends Date { static now() { return now; } },
     canRecoverCreateInviteFromStoredGuild,
@@ -334,7 +336,16 @@ function activationFixture(original, { discordResult = { guildId }, guildAccess 
       if (discordResult instanceof Error) throw discordResult;
       return discordResult;
     },
-    resolveConfiguredCommunityInvite: () => assert.fail("Unexpected configured invite check"),
+    resolveDiscordInvite: async value => {
+      publicInviteChecks.push(value);
+      if (publicInviteError) throw publicInviteError;
+      assert.fail("Unexpected public invite check");
+    },
+    resolveConfiguredCommunityInvite: async target => {
+      configuredTargets.push(target);
+      if (configuredTargetError) throw configuredTargetError;
+      assert.fail("Unexpected configured invite check");
+    },
     isCommunityGuildInvitesRestricted: () => guildRestricted,
     captureCommunityInviteRestriction: () => ({}),
     loadCommunityAtServerCapacityUserIds: async () => [], communityJoinMethodUsesAccountToken: () => false,
@@ -370,16 +381,37 @@ function activationFixture(original, { discordResult = { guildId }, guildAccess 
   const activate = vm.runInNewContext(["updateWaitingCommunityActivation", "pauseCommunityActivationForInvalidInvite", "isCommunityRecoveryDeferred",
     "deferCommunityInviteRecovery", "activateWaitingCommunityOrder"]
     .map(code).join("\n") + "\nactivateWaitingCommunityOrder;", scope);
-  return { activate, checkedGuilds, checkedInvites, saved, started, advance(ms = 5_000) { now += ms; }, setStored(order) { persisted = order; } };
+  return { activate, checkedGuilds, checkedInvites, publicInviteChecks, configuredTargets, saved, started, advance(ms = 5_000) { now += ms; }, setStored(order) { persisted = order; } };
 }
 
 const waitingInviteOrder = { provider: "community", uniqid: "invite-resume", status: "WAITING", waitingCode: "discord_missing",
   joinMethod: "create_invite", serverId: guildId, serverInvite: "discord.gg/customer-invite", botApplicationId: clientId, botInvite: "https://example.com/bot" };
 
-test("a waiting order confirms its invite once, then waits on the saved target guild", async () => {
-  const f = activationFixture(waitingInviteOrder, { guildAccess: [{ accessible: false, status: 404 }, { accessible: true, payload: { name: "Nova" } }] });
-  const waiting = await f.activate(waitingInviteOrder);
-  assert.equal(waiting.activationVerifiedInvite, waitingInviteOrder.serverInvite);
+test("a waiting Create Invite order uses its saved server ID if the original invite was deleted", async () => {
+  const member = { discord_user_id: userId, category_id: "offline" };
+  const order = { ...waitingInviteOrder, amount: 1, added: 0, communityResults: [{ discordUserId: userId, state: "queued" }] };
+  const f = activationFixture(order, {
+    discordResult: invalidInvite, guildAccess: [{ accessible: false, status: 404 }, { accessible: true, payload: { name: "Nova" } }],
+    guildRestricted: false, resumeMembers: [member]
+  });
+  const waiting = await f.activate(order);
+  assert.equal(waiting.status, "WAITING");
+  assert.equal(waiting.waitingCode, "discord_404");
+  f.advance();
+  const active = await f.activate(waiting);
+  assert.equal(active.status, "PROCESS");
+  assert.equal(active.serverInvite, order.serverInvite);
+  assert.deepEqual(f.checkedGuilds, [guildId, guildId]);
+  assert.deepEqual(f.checkedInvites, []);
+  assert.deepEqual(f.publicInviteChecks, []);
+  assert.deepEqual(f.started.map(start => [start.guildId, start.members]), [[guildId, [member]]]);
+});
+
+test("a waiting Experimental Join order confirms its invite once, then waits on the saved target guild", async () => {
+  const order = { ...waitingInviteOrder, joinMethod: "experimental_join" };
+  const f = activationFixture(order, { guildAccess: [{ accessible: false, status: 404 }, { accessible: true, payload: { name: "Nova" } }] });
+  const waiting = await f.activate(order);
+  assert.equal(waiting.activationVerifiedInvite, order.serverInvite);
   assert.equal(waiting.waitingCode, "discord_404");
   assert.equal(await f.activate(waiting), waiting);
   assert.deepEqual(f.checkedGuilds, [guildId]);
@@ -387,7 +419,17 @@ test("a waiting order confirms its invite once, then waits on the saved target g
   const restricted = await f.activate(waiting);
   assert.equal(restricted.status, "INVITES PAUSED");
   assert.deepEqual(f.checkedGuilds, [guildId, guildId]);
-  assert.deepEqual(f.checkedInvites, [waitingInviteOrder.serverInvite]);
+  assert.deepEqual(f.checkedInvites, [order.serverInvite]);
+});
+
+test("a legacy Create Invite order without a saved server ID still checks the invite", async () => {
+  const order = { ...waitingInviteOrder, serverId: null };
+  const f = activationFixture(order, { configuredTargetError: invalidInvite });
+  const paused = await f.activate(order);
+  assert.equal(paused.status, "PAUSED");
+  assert.equal(paused.waitingCode, invalidInvite.code);
+  assert.deepEqual(f.configuredTargets, [order.serverInvite]);
+  assert.deepEqual(f.checkedGuilds, []);
 });
 
 test("a recovering Create Invite order with progress checks the pinned guild during an invite rate limit", async () => {
@@ -470,8 +512,8 @@ test("invite and guild rate limits keep recovery waiting until the respective Di
   assert.deepEqual(guild.checkedInvites, []);
 });
 
-test("a confirmed missing invite pauses bot-based and Directly orders and survives monitor reloads without new Discord calls", async () => {
-  for (const joinMethod of ["create_invite", "experimental_join", "directly"]) {
+test("a confirmed missing invite pauses invite-based orders and survives Monitor reloads without new Discord calls", async () => {
+  for (const joinMethod of ["experimental_join", "directly"]) {
     const order = { ...waitingInviteOrder, joinMethod, added: 1, activeDelay: 5,
       communityResults: [{ state: "joined" }, { state: "queued" }] };
     const f = activationFixture(order, { discordResult: invalidInvite });
@@ -491,16 +533,46 @@ test("a confirmed missing invite pauses bot-based and Directly orders and surviv
   }
 });
 
+test("a transient invite rejection waits before another Monitor lookup, including after reload", async () => {
+  const order = { ...waitingInviteOrder, joinMethod: "directly", added: 800, amount: 1000,
+    communityResults: [{ state: "joined" }, { state: "queued" }] };
+  const publicInviteError = Object.assign(new Error("Discord invite could not be resolved right now."), {
+    statusCode: 502, code: "discord_invite_lookup_unavailable"
+  });
+  const options = { discordResult: null, publicInviteError };
+  const original = activationFixture(order, options);
+  const deferred = await original.activate(order);
+  assert.equal(deferred.status, "WAITING");
+  assert.equal(deferred.waitingCode, "discord_502");
+  assert.equal(deferred.recoveryRetryAt, 70_000);
+  assert.equal(deferred.added, 800);
+  assert.deepEqual(deferred.communityResults, order.communityResults);
+  assert.deepEqual(original.publicInviteChecks, [order.serverInvite]);
+
+  const reloaded = activationFixture(deferred, options);
+  for (let poll = 0; poll < 11; poll += 1) {
+    reloaded.advance();
+    assert.equal(await reloaded.activate(deferred), deferred);
+  }
+  assert.deepEqual(reloaded.checkedInvites, []);
+  assert.deepEqual(reloaded.publicInviteChecks, []);
+  reloaded.advance();
+  const next = await reloaded.activate(deferred);
+  assert.deepEqual(reloaded.publicInviteChecks, [order.serverInvite]);
+  assert.equal(next.recoveryRetryAt, 130_000);
+});
+
 test("legacy invite failures are paused without a lookup and stale activation cannot overwrite a concurrent cancellation", async () => {
   const legacy = { ...waitingInviteOrder, waitingCode: invalidInvite.code };
   const blocked = activationFixture(legacy);
   assert.equal((await blocked.activate(legacy)).status, "PAUSED");
   assert.deepEqual(blocked.checkedInvites, []);
 
-  const cancelled = { ...waitingInviteOrder, status: "CANCELLED" };
-  const stale = activationFixture(waitingInviteOrder, { discordResult: invalidInvite });
+  const order = { ...waitingInviteOrder, joinMethod: "experimental_join" };
+  const cancelled = { ...order, status: "CANCELLED" };
+  const stale = activationFixture(order, { discordResult: invalidInvite });
   stale.setStored(cancelled);
-  assert.equal(await stale.activate(waitingInviteOrder), cancelled);
+  assert.equal(await stale.activate(order), cancelled);
   assert.deepEqual(stale.saved, []);
 });
 

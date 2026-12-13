@@ -195,7 +195,7 @@ test("a confirmed unknown bot invite is persisted and prevents a public fallback
 test("an unclassified anonymous 404 leaves the invite eligible for another lookup", async () => {
   const storage = fakeStorage();
   const f = fixture(storage, { responses: [reply(404, {}), reply(200, { guild })] });
-  await assert.rejects(f.resolve("available"), { statusCode: 502 });
+  await assert.rejects(f.resolve("available"), { statusCode: 502, code: "discord_invite_lookup_unavailable" });
   assert.equal(storage.state.cache.has("available"), false);
   assert.equal((await f.resolve("available")).guildId, guild.id);
   assert.equal(f.calls.length, 2);
