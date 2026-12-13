@@ -20,7 +20,7 @@ import { ListPagination, PaginatedList, paginate } from "../components/ListPagin
 import { normalizeOnlinerProxyImportDraft } from "../../shared/onliner-proxy-import.mjs";
 import { getOnlinerProxyStatus } from "../lib/onliner";
 import { bulkDiscordOnlinerAccounts } from "../lib/onliner";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -768,6 +768,7 @@ export default function HomePage() {
       return false;
     }
   });
+  const [committedOrderTarget, setCommittedOrderTarget] = useState<string | null>(null);
   const [resolvedOrderInvite, setResolvedOrderInvite] = useState<{ invite: string; resolution: DiscordGuildResolution } | null>(null);
   const [boostInviteConversionError, setBoostInviteConversionError] = useState<{ invite: string; message: string } | null>(null);
   const availabilityRequestRef = useRef(0);
@@ -827,6 +828,8 @@ export default function HomePage() {
     && effectiveCommunityJoinMethod === "create_invite";
   const canConvertBoostInvite = inviteConversionEnabled && selectedIsBoost;
   const orderInvite = form.serverId.trim();
+  const isOrderTargetCommitted = orderInvite !== "" && (orderInvite === committedOrderTarget || isGuildId(orderInvite));
+  const canCheckOrderAvailability = !selectedIsCommunity || isOrderTargetCommitted;
   const matchedInviteResolution = resolvedOrderInvite?.invite === orderInvite ? resolvedOrderInvite.resolution : undefined;
   const convertedMembersInvite = canConvertOrderInvite ? matchedInviteResolution : undefined;
   const convertedOrderServerId = convertedMembersInvite?.guildId;
@@ -840,7 +843,7 @@ export default function HomePage() {
     : Boolean(communityStatus?.configured) && (effectiveCommunityJoinMethod !== "directly" || (form.directJoinProvider === "dcord" ? dcordConfigured : salta7Configured));
   const selectedCanCreate = selectedApiConfigured && (
     !selectedIsCommunity || (
-      Boolean(form.serverId.trim()) &&
+      isOrderTargetCommitted &&
       !checkingAvailability &&
       availabilityMaximum !== null &&
       selectedCommunityAllocations.length > 0 &&
@@ -1315,7 +1318,7 @@ export default function HomePage() {
   }, [inviteConversionAvailable]);
 
   useEffect(() => {
-    if (activeTab !== "create" || !canConvertBoostInvite || convertedBoostServerId
+    if (activeTab !== "create" || !canConvertBoostInvite || !isOrderTargetCommitted || convertedBoostServerId
       || isGuildId(orderInvite) || !extractDiscordInviteCode(orderInvite)) return;
 
     let active = true;
@@ -1335,14 +1338,15 @@ export default function HomePage() {
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [activeTab, canConvertBoostInvite, convertedBoostServerId, orderInvite]);
+  }, [activeTab, canConvertBoostInvite, convertedBoostServerId, isOrderTargetCommitted, orderInvite]);
 
   useEffect(() => {
     if (activeTab !== "create") return;
 
     const requestId = ++availabilityRequestRef.current;
 
-    if (!form.serverId.trim() || (selectedIsBoost && form.boostStockPool === "rotating" && !isValidRotatingDurationDays(Number(form.rotatingDurationDays)))) {
+    if (!orderInvite || !canCheckOrderAvailability
+      || (selectedIsBoost && form.boostStockPool === "rotating" && !isValidRotatingDurationDays(Number(form.rotatingDurationDays)))) {
       setAvailability("");
       setAvailabilityMaximum(null);
       setCommunityAvailability({});
@@ -1362,7 +1366,7 @@ export default function HomePage() {
       if (availabilityRequestRef.current === requestId) availabilityRequestRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, form.service, form.serverId, form.duration, form.boostStockPool, form.rotatingDurationDays, form.boostProvider, form.communityCategoryId, form.communityMultiCategory, form.communityCategoryAmounts, effectiveCommunityJoinMethod, form.directJoinProvider, canConvertOrderInvite]);
+  }, [activeTab, form.service, form.serverId, form.duration, form.boostStockPool, form.rotatingDurationDays, form.boostProvider, form.communityCategoryId, form.communityMultiCategory, form.communityCategoryAmounts, effectiveCommunityJoinMethod, form.directJoinProvider, canConvertOrderInvite, canCheckOrderAvailability]);
 
   useEffect(() => {
     if (activeTab === "create" && selectedIsBoost) void refreshDcordProxies();
@@ -2566,6 +2570,38 @@ export default function HomePage() {
     }
   }
 
+  function updateOrderInvite(value: string, committed = false) {
+    const serverId = extractDiscordInviteCode(value) ?? value;
+    if (committed) setCommittedOrderTarget(serverId.trim());
+    if (serverId === form.serverId) return;
+
+    if (!committed) setCommittedOrderTarget(null);
+    availabilityRequestRef.current += 1;
+    setResolvedOrderInvite(null);
+    setBoostInviteConversionError(null);
+    setAvailability("");
+    setAvailabilityMaximum(null);
+    setForm((current) => ({ ...current, serverId }));
+  }
+
+  function handleOrderInvitePaste(event: ClipboardEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    if (input.selectionStart !== 0 || input.selectionEnd !== input.value.length) return;
+
+    const pasted = event.clipboardData.getData("text").trim();
+    const inviteCode = extractDiscordInviteCode(pasted);
+    if (!inviteCode) return;
+
+    event.preventDefault();
+    updateOrderInvite(pasted, true);
+  }
+
+  function handleOrderInviteKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || isOrderTargetCommitted) return;
+    if (selectedIsCommunity) event.preventDefault();
+    setCommittedOrderTarget(orderInvite);
+  }
+
   async function refreshAvailability(requestId: number) {
     try {
       const serverId = form.serverId.trim();
@@ -3214,7 +3250,7 @@ export default function HomePage() {
       notifyError(`Choose a Rotating duration between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} whole days.`);
       return;
     }
-    if (selectedIsCommunity && (checkingAvailability || availabilityMaximum === null)) {
+    if (selectedIsCommunity && (!isOrderTargetCommitted || checkingAvailability || availabilityMaximum === null)) {
       notifyError("Wait for the available member count to load.");
       return;
     }
@@ -4017,17 +4053,10 @@ export default function HomePage() {
                                 className={convertedBoostServerId ? "col-span-full" : undefined}
                                 value={convertedBoostServerId ?? form.serverId}
                                 aria-describedby={convertedBoostServerId ? "boost-order-delivery-invite" : undefined}
-                                onChange={(event) => {
-                                  const value = event.target.value;
-                                  const serverId = extractDiscordInviteCode(value) ?? value;
-                                  if (serverId === form.serverId) return;
-                                  setResolvedOrderInvite(null);
-                                  setBoostInviteConversionError(null);
-                                  availabilityRequestRef.current += 1;
-                                  setAvailability("");
-                                  setAvailabilityMaximum(null);
-                                  setForm((current) => ({ ...current, serverId }));
-                                }}
+                                onChange={(event) => updateOrderInvite(event.target.value)}
+                                onBlur={() => setCommittedOrderTarget(orderInvite)}
+                                onPaste={handleOrderInvitePaste}
+                                onKeyDown={handleOrderInviteKeyDown}
                                 placeholder="yourcode"
                                 required
                               />
@@ -4196,15 +4225,10 @@ export default function HomePage() {
                                 id="members-order-invite"
                                 className={orderTargetIsServerId ? "col-span-full" : undefined}
                                 value={convertedOrderServerId ?? form.serverId}
-                                onChange={(event) => {
-                                  const value = event.target.value;
-                                  const serverId = extractDiscordInviteCode(value) ?? value;
-                                  if (serverId !== form.serverId) {
-                                    availabilityRequestRef.current += 1;
-                                    setResolvedOrderInvite(null);
-                                  }
-                                  setForm((current) => ({ ...current, serverId }));
-                                }}
+                                onChange={(event) => updateOrderInvite(event.target.value)}
+                                onBlur={() => setCommittedOrderTarget(orderInvite)}
+                                onPaste={handleOrderInvitePaste}
+                                onKeyDown={handleOrderInviteKeyDown}
                                 placeholder={canConvertOrderInvite ? "yourcode or server ID" : "yourcode"}
                                 required
                               />

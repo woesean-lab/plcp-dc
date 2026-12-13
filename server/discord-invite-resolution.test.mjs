@@ -249,15 +249,55 @@ test("preview, conversion and guild checks use the selected bot and keep its inv
 });
 
 test("a fresh preview and age check can reuse the same just-read Discord invite", async () => {
-  const storage = fakeStorage();
-  const f = fixture(storage, { botToken: "example", responses: [reply(200, { guild }), reply(200, { guild: { ...guild, nsfw_level: 3 } })] });
-  assert.equal((await f.preview("age-check", true)).body.ageRestricted, false);
-  assert.equal((await f.checkAge("age-check")).ageRestricted, false);
-  assert.equal(f.calls.length, 1);
+  for (const botToken of ["example", ""]) {
+    const storage = fakeStorage();
+    const f = fixture(storage, { botToken, responses: [reply(200, { guild }), reply(200, { guild: { ...guild, nsfw_level: 3 } })] });
+    assert.equal((await f.preview("age-check", true)).body.ageRestricted, false);
+    assert.equal((await f.checkAge("age-check")).ageRestricted, false);
+    assert.equal(f.calls.length, 1);
 
+    storage.state.now += 1_000;
+    assert.equal((await f.preview("age-check", true)).body.ageRestricted, true);
+    assert.deepEqual(f.calls, Array.from({ length: 2 }, () => ({
+      url: `${apiBase}/invites/age-check?with_counts=true`, authorization: botToken ? `Bot ${botToken}` : null
+    })));
+  }
+});
+
+test("a fresh preview reuses authoritative anonymous age data after a bot lookup fails", async () => {
+  const f = fixture(fakeStorage(), { botToken: "example", responses: [reply(403, {}), reply(200, { guild })] });
+  const preview = await f.preview("age-check", true);
+  assert.equal(preview.statusCode, 200);
+  assert.equal(preview.body.ageRestricted, false);
+  assert.deepEqual(f.calls, [
+    { url: `${apiBase}/invites/age-check?with_counts=true`, authorization: "Bot example" },
+    { url: `${apiBase}/invites/age-check?with_counts=true`, authorization: null }
+  ]);
+});
+
+test("a fresh anonymous invite without age data checks the resolved guild", async () => {
+  const f = fixture(fakeStorage(), { botToken: "example", responses: [
+    reply(403, {}), reply(200, { guild: { id: guild.id, name: guild.name } }), reply(200, { ...guild, nsfw_level: 3 })
+  ] });
+  const preview = await f.preview("age-check", true);
+  assert.equal(preview.statusCode, 200);
+  assert.equal(preview.body.ageRestricted, true);
+  assert.deepEqual(f.calls, [
+    { url: `${apiBase}/invites/age-check?with_counts=true`, authorization: "Bot example" },
+    { url: `${apiBase}/invites/age-check?with_counts=true`, authorization: null },
+    { url: `${apiBase}/guilds/${guild.id}`, authorization: "Bot example" }
+  ]);
+});
+
+test("a fresh anonymous preview honors a rate limit even with a recent display result", async () => {
+  const storage = fakeStorage();
+  const f = fixture(storage, { responses: [reply(200, { guild }), reply(429, {}, { "Retry-After": "300" })] });
+  assert.equal((await f.preview("age-check")).statusCode, 200);
   storage.state.now += 1_000;
-  assert.equal((await f.preview("age-check", true)).body.ageRestricted, true);
-  assert.deepEqual(f.calls, Array.from({ length: 2 }, () => ({ url: `${apiBase}/invites/age-check?with_counts=true`, authorization: "Bot example" })));
+  const blocked = await f.preview("age-check", true);
+  assert.equal(blocked.statusCode, 429);
+  assert.equal(blocked.headers["Retry-After"], "300");
+  assert.equal(f.calls.length, 2);
 });
 
 test("Create Invite can reuse a recently verified guild while unknown or stale invites still follow the Discord cooldown", async () => {

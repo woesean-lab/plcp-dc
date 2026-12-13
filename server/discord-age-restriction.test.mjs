@@ -94,20 +94,23 @@ test("age acknowledgement is explicit and does not treat unknown/clear states as
   }
 });
 
-test("fresh console resolution replaces cached age data and can fill missing invite data from guild access", async () => {
+test("fresh console resolution uses current age data or fills it from the matching guild", async () => {
   const route = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
     && node.expression.expression.getText(ast) === "app.post" && node.expression.arguments[0]?.text === "/api/discord/resolve");
   for (const useBot of [true, false]) {
-    const f = fixture([ok(useBot ? { id: guildId, nsfw_level: 3 } : { guild: { id: guildId, nsfw_level: 3 } })]);
+    const f = fixture(useBot ? [ok({ id: guildId, nsfw_level: 3 })] : []);
     let handler;
     Object.assign(f.scope, { app: { post(_path, _auth, fn) { handler = fn; } }, requireSession() {}, pool: {},
       resolveDiscordInviteWithBot: async () => useBot ? { guildId, ageRestricted: null, nsfwLevel: null } : null,
-      resolveDiscordInvite: async () => ({ guildId, ageRestricted: false, nsfwLevel: 0 }),
+      resolveDiscordInvite: async (_value, options) => {
+        assert.equal(options.requireCurrent, true);
+        return { guildId, ageRestricted: true, nsfwLevel: 3 };
+      },
       persistDiscordInviteResolution: async (_pool, _code, resolution) => resolution });
     vm.runInNewContext(route.getText(ast), f.scope);
     const res = response();
     await handler({ body: { value: "sample", fresh: true } }, res, error => { throw error; });
     assert.equal(res.body.ageRestricted, true); assert.equal(res.body.nsfwLevel, 3);
-    assert.equal(f.calls.length, 1);
+    assert.deepEqual(f.calls.map(call => call.path), useBot ? [`guilds/${guildId}`] : []);
   }
 });

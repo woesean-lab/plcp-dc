@@ -15743,8 +15743,9 @@ app.post("/api/discord/resolve", requireSession, async (req, res, next) => {
         : botResolution);
     }
 
-    const resolution = await resolveDiscordInvite(value, { allowWebFallback: true });
-    res.json({ ...resolution, ...await checkDiscordOrderAgeRestriction(value, config) });
+    const resolution = await resolveDiscordInvite(value, { requireCurrent: true });
+    if (resolution.ageRestricted != null) return res.json(resolution);
+    res.json({ ...resolution, ...await checkDiscordOrderAgeRestriction(resolution.guildId, config) });
   } catch (error) {
     if (error?.name === "TimeoutError" || error?.name === "AbortError" || error instanceof TypeError) {
       return res.status(502).json({ message: "Discord could not be reached. Please try again." });
