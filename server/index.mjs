@@ -531,7 +531,10 @@ const pool = new Pool({ ...databaseOptions, max: 5 });
 const inviteCooldownPool = new Pool({ ...databaseOptions, max: 1 });
 
 const communityServerQueue = createCommunityServerQueue({ pool, leaseSeconds: communityWorkerLeaseSeconds });
-const discordInviteReadGate = createDiscordInviteReadGate({ pool: inviteCooldownPool });
+const discordInviteReadGate = createDiscordInviteReadGate({
+  pool: inviteCooldownPool,
+  onUpstreamRateLimit: details => console.warn("Discord invite upstream 429", JSON.stringify(details))
+});
 
 pool.on("error", (error) => {
   console.error("Unexpected PostgreSQL pool error:", error instanceof Error ? error.message : error);
@@ -643,7 +646,8 @@ const communityBotPool = createCommunityBotPool({ pool, encrypt: encryptCredenti
 const botOrderSettings = createBotOrderSettings({ load: loadEncryptedSetting, save: saveEncryptedSetting, getConfig: getCommunityOAuthConfig, bots: communityBotPool });
 const inviteVerificationBotSettings = createInviteVerificationBotSettings({
   pool, load: loadEncryptedSetting, save: saveEncryptedSetting,
-  getDefaultConfig: getCommunityOAuthConfig, loadPoolBot: communityBotPool.load
+  getDefaultConfig: getCommunityOAuthConfig, loadPoolBot: communityBotPool.load,
+  readAuthenticatedCooldown: discordInviteReadGate.readAuthenticatedCooldown
 });
 const botAuthorizations = createBotAuthorizations({ pool, getConfig: getCommunityOAuthConfig,
   loadBot: communityBotPool.load, token: orderBotService.token, encrypt: encryptCredential, decrypt: decryptCredential,

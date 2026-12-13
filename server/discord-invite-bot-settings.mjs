@@ -15,7 +15,7 @@ function parseSelection(raw) {
   return unavailableClientId;
 }
 
-export function createInviteVerificationBotSettings({ pool, load, save, getDefaultConfig, loadPoolBot }) {
+export function createInviteVerificationBotSettings({ pool, load, save, getDefaultConfig, loadPoolBot, readAuthenticatedCooldown = () => null }) {
   async function listBots(defaultConfig, botClientId) {
     // Keep a pool pin visible if that application later becomes the default.
     const { rows } = await pool.query(
@@ -56,15 +56,35 @@ export function createInviteVerificationBotSettings({ pool, load, save, getDefau
     return { botClientId, bots };
   }
 
-  async function resolve(defaultConfig) {
-    const botClientId = await readSelection();
+  async function resolveSelection(botClientId, defaultConfig) {
     if (botClientId === null) return defaultConfig ?? await getDefaultConfig();
     if (!isClientId(botClientId)) throw unavailable();
 
     return { clientId: botClientId, botToken: await loadBotToken(botClientId) };
   }
 
-  return { read, update, resolve };
+  async function resolve(defaultConfig) {
+    return resolveSelection(await readSelection(), defaultConfig);
+  }
+
+  async function diagnostics() {
+    const [currentDefault, botClientId] = await Promise.all([getDefaultConfig(), readSelection()]);
+    const defaultConfig = currentDefault ?? {};
+    const verificationConfig = await resolveSelection(botClientId, defaultConfig);
+    const defaultToken = defaultConfig.botToken;
+    const verificationToken = verificationConfig.botToken;
+    const readCooldown = token => typeof token === "string" && token.trim() ? readAuthenticatedCooldown(token) : null;
+    const defaultRead = readCooldown(defaultToken);
+    const verificationRead = verificationToken === defaultToken ? defaultRead : readCooldown(verificationToken);
+    const [defaultCooldown, verificationCooldown] = await Promise.all([defaultRead, verificationRead]);
+
+    return {
+      defaultBot: { clientId: isClientId(defaultConfig.clientId) ? defaultConfig.clientId : null, cooldown: defaultCooldown ?? null },
+      verificationBot: { clientId: isClientId(verificationConfig.clientId) ? verificationConfig.clientId : null, cooldown: verificationCooldown ?? null }
+    };
+  }
+
+  return { read, update, resolve, diagnostics };
 }
 
 export function registerInviteVerificationBotSettings(app, requireSession, service) {
@@ -79,4 +99,5 @@ export function registerInviteVerificationBotSettings(app, requireSession, servi
   };
   app.get(path, requireSession, route(() => service.read()));
   app.put(path, requireSession, route(req => service.update(req.body)));
+  app.get(`${path}/diagnostics`, requireSession, route(() => service.diagnostics()));
 }

@@ -88,6 +88,69 @@ test("a cached wait identifies its upstream response without recording credentia
   });
 });
 
+test("only real upstream 429s report allowlisted diagnostics once", async () => {
+  const seen = [];
+  const now = Date.parse("2026-12-12T22:02:01.967Z");
+  const gate = createDiscordInviteReadGate({ now: () => now, onUpstreamRateLimit: details => seen.push(details) });
+  const authorization = { headers: { Authorization: "Bot private-token" } };
+  const rateLimited = {
+    ...reply(429, { code: 20028, global: false, retry_after: 645, message: "upstream-private-data" }, {
+      "Retry-After": "645", "X-RateLimit-Scope": "shared", "X-RateLimit-Global": "true",
+      "Content-Type": "Application/Problem+JSON; charset=UTF-8", "CF-Ray": "89ab01cd23ef4567-IST",
+      "CF-Error-Type": "1015", "CF-Error-Origin": "edge-private-data", "X-Extra": "header-private-data"
+    }),
+    nonJsonResponse: false
+  };
+  const first = gate.read("invites/private-code", authorization, async () => rateLimited);
+  const shared = gate.read("invites/private-code", authorization, () => assert.fail("Duplicate network request"));
+  assert.strictEqual(await first, rateLimited);
+  assert.strictEqual(await shared, rateLimited);
+  await assert.rejects(gate.read("invites/another", authorization, () => assert.fail("Cooldown incorrectly triggered a request")), { statusCode: 429 });
+  await gate.read("invites/success", {}, async () => reply(200, {}, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset-After": "5" }));
+
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], {
+    authentication: "authenticated",
+    upstreamStatus: 429,
+    scope: "shared",
+    receivedAt: new Date(now).toISOString(),
+    retryAt: new Date(now + 645_000).toISOString(),
+    retryAfterHeaderSeconds: 645,
+    retryAfterBodySeconds: 645,
+    resetAfterSeconds: null,
+    resetEpochSeconds: null,
+    discordGlobalHeader: true,
+    discordGlobalBody: false,
+    nonJsonResponse: false,
+    discordCode: 20028,
+    responseType: "json",
+    cloudflareRay: "89ab01cd23ef4567-IST",
+    cloudflareErrorCode: 1015,
+    cloudflareErrorOrigin: true
+  });
+  assert.doesNotMatch(JSON.stringify(seen), /private|authorization|scope_key/i);
+});
+
+test("a Ray ID alone does not show error origin, while a structured Cloudflare error does", async () => {
+  const events = [];
+  const gate = createDiscordInviteReadGate({ now: () => 1_000, onUpstreamRateLimit: details => events.push(details) });
+  await gate.read("invites/transit", {}, async () => ({
+    ...reply(429, { error_code: 1015 }, { "CF-Ray": "123456789abcdef0-IST", "Content-Type": "text/html" }),
+    nonJsonResponse: true
+  }));
+  await gate.read("invites/edge", { headers: { Authorization: "Bot example" } }, async () => reply(429,
+    { cloudflare_error: true, error_code: 1015 }, { "CF-Ray": "not-a-ray-value" }));
+
+  assert.equal(events[0].cloudflareRay, "123456789abcdef0-IST");
+  assert.equal(events[0].responseType, "html");
+  assert.equal(events[0].nonJsonResponse, true);
+  assert.equal(Object.hasOwn(events[0], "cloudflareErrorOrigin"), false);
+  assert.equal(Object.hasOwn(events[0], "cloudflareErrorCode"), false);
+  assert.equal(Object.hasOwn(events[1], "cloudflareRay"), false);
+  assert.equal(events[1].cloudflareErrorCode, 1015);
+  assert.equal(events[1].cloudflareErrorOrigin, true);
+});
+
 test("authenticated invite cooldowns persist across gates without affecting other credentials", { skip: !existsSync(pgRuntime) }, async t => {
   const { PGlite } = await import(pgRuntime.href);
   const pool = new PGlite();
@@ -133,8 +196,25 @@ test("authenticated invite cooldowns persist across gates without affecting othe
   assert.equal(new Date(stored.rows[0].limited_until).toISOString(), expected.inviteCooldown.retryAt);
   assert.deepEqual(stored.rows[0].details, expected.inviteCooldown);
   assert.doesNotMatch(JSON.stringify(stored.rows), /private-token|private-code|upstream-private-data/);
+  assert.deepEqual(await replica.readAuthenticatedCooldown(" private-token "), expected.inviteCooldown);
+  assert.equal(await replica.readAuthenticatedCooldown("different-token"), null);
+  assert.equal(await replica.readAuthenticatedCooldown(""), null);
+
+  await pool.query("UPDATE discord_invite_auth_cooldowns SET details = details || $1::jsonb WHERE scope_key = $2", [
+    JSON.stringify({
+      upstreamStatus: "untrusted-value", scope: "upstream-private-data", retryAt: "2099-01-01",
+      discordGlobalBody: false, cloudflareRay: "unsafe-upstream-private-data", cloudflareErrorOrigin: "edge-private-data",
+      authorization: "private-token", invite: "private-code"
+    }), stored.rows[0].scope_key
+  ]);
+  assert.deepEqual(await replica.readAuthenticatedCooldown("private-token"), {
+    ...expected.inviteCooldown,
+    upstreamStatus: null,
+    discordGlobalBody: false
+  });
 
   clock = retryAt;
+  assert.equal(await replica.readAuthenticatedCooldown("private-token"), null);
   assert.equal((await replica.read("invites/private-code", authorization, async () => reply())).response.status, 200);
 
   const { promise: shorterStarted, resolve: markShorterStarted } = Promise.withResolvers();

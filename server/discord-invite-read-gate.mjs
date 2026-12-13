@@ -23,6 +23,69 @@ function parseSeconds(value) {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
+function authorizationScopeKey(authorization) {
+  return createHash("sha256").update(authorization ?? "").digest("hex");
+}
+
+function normalizeDiscordScope(value) {
+  return ["user", "global", "shared"].includes(value) ? value : null;
+}
+
+function safeRateLimitSignals(details) {
+  const signals = {};
+  for (const key of ["discordGlobalHeader", "discordGlobalBody", "nonJsonResponse"]) {
+    if (typeof details?.[key] === "boolean") signals[key] = details[key];
+  }
+  if (Number.isSafeInteger(details?.discordCode) && details.discordCode >= 0) signals.discordCode = details.discordCode;
+  if (["json", "html", "other"].includes(details?.responseType)) signals.responseType = details.responseType;
+  if (typeof details?.cloudflareRay === "string" && /^[a-f0-9]{16,32}(?:-[a-z]{3})?$/i.test(details.cloudflareRay)) {
+    signals.cloudflareRay = details.cloudflareRay;
+  }
+  if (Number.isInteger(details?.cloudflareErrorCode) && details.cloudflareErrorCode >= 1000 && details.cloudflareErrorCode <= 1999) {
+    signals.cloudflareErrorCode = details.cloudflareErrorCode;
+  }
+  if (details?.cloudflareErrorOrigin === true) signals.cloudflareErrorOrigin = true;
+  return signals;
+}
+
+function upstreamRateLimitSignals({ response, payload, nonJsonResponse }) {
+  const globalHeader = String(readHeader(response, "x-ratelimit-global") ?? "").trim().toLowerCase();
+  const contentType = String(readHeader(response, "content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
+  const responseType = !contentType ? undefined : contentType === "application/json" || contentType.endsWith("+json")
+    ? "json" : ["text/html", "application/xhtml+xml"].includes(contentType) ? "html" : "other";
+  const cloudflareType = String(readHeader(response, "cf-error-type") ?? "").trim();
+  const cloudflareResponse = payload?.cloudflare_error === true;
+
+  return safeRateLimitSignals({
+    discordGlobalHeader: globalHeader === "true" ? true : globalHeader === "false" ? false : undefined,
+    discordGlobalBody: payload?.global,
+    discordCode: payload?.code,
+    responseType,
+    nonJsonResponse,
+    cloudflareRay: readHeader(response, "cf-ray"),
+    cloudflareErrorCode: /^1\d{3}$/.test(cloudflareType) ? Number(cloudflareType)
+      : cloudflareResponse ? payload.error_code : undefined,
+    cloudflareErrorOrigin: Boolean(String(readHeader(response, "cf-error-origin") ?? "").trim()) || cloudflareResponse
+  });
+}
+
+function savedCooldownDetails(row) {
+  const details = row.details;
+  const receivedAt = typeof details?.receivedAt === "string" ? Date.parse(details.receivedAt) : NaN;
+  return {
+    authentication: "authenticated",
+    upstreamStatus: details?.upstreamStatus === 429 ? 429 : null,
+    scope: normalizeDiscordScope(details?.scope),
+    receivedAt: Number.isFinite(receivedAt) ? new Date(receivedAt).toISOString() : null,
+    retryAt: new Date(row.limited_until).toISOString(),
+    retryAfterHeaderSeconds: parseSeconds(details?.retryAfterHeaderSeconds),
+    retryAfterBodySeconds: parseSeconds(details?.retryAfterBodySeconds),
+    resetAfterSeconds: parseSeconds(details?.resetAfterSeconds),
+    resetEpochSeconds: parseSeconds(details?.resetEpochSeconds),
+    ...safeRateLimitSignals(details)
+  };
+}
+
 export function discordInviteCooldownUntil(response, payload, now = Date.now()) {
   const rateLimited = response?.status === 429;
   if (!rateLimited && parseSeconds(readHeader(response, "x-ratelimit-remaining")) !== 0) return 0;
@@ -58,19 +121,36 @@ export function createDiscordInviteRateLimitError(until, now = Date.now()) {
     { statusCode: 429, retryAfterSeconds, expose: true });
 }
 
-export function createDiscordInviteReadGate({ now = Date.now, pool = null } = {}) {
+export function createDiscordInviteReadGate({ now = Date.now, pool = null, onUpstreamRateLimit } = {}) {
   const cache = new Map();
   const pending = new Map();
   const scopes = new Map();
 
+  async function readSavedCooldown(scopeKey, readAt) {
+    const { rows } = await pool.query(
+      `SELECT limited_until, details FROM discord_invite_auth_cooldowns
+       WHERE scope_key = $1 AND limited_until > $2`,
+      [scopeKey, new Date(readAt)]
+    );
+    const row = rows[0];
+    return row && new Date(row.limited_until).getTime() > readAt ? row : null;
+  }
+
   return {
+    async readAuthenticatedCooldown(botToken) {
+      const token = typeof botToken === "string" ? botToken.trim() : "";
+      if (!pool || !token) return null;
+      const row = await readSavedCooldown(authorizationScopeKey(`Bot ${token}`), now());
+      return row ? savedCooldownDetails(row) : null;
+    },
+
     async read(pathname, init, perform) {
       const match = String(pathname).match(/^\/*invites\/([^/?#]+)(?:\?([^#]*))?$/);
       if (!match || String(init?.method ?? "GET").toUpperCase() !== "GET") return perform(pathname);
 
       const headers = new Headers(init?.headers);
       const authorization = headers.get("authorization");
-      const scopeKey = createHash("sha256").update(authorization ?? "").digest("hex");
+      const scopeKey = authorizationScopeKey(authorization);
       const params = new URLSearchParams(match[2]);
       params.set("with_counts", "true");
       params.sort();
@@ -95,14 +175,10 @@ export function createDiscordInviteReadGate({ now = Date.now, pool = null } = {}
 
       const work = scope.tail.then(async () => {
         if (pool && authorization && scope.limitedUntil <= now()) {
-          const { rows } = await pool.query(
-            `SELECT limited_until, details FROM discord_invite_auth_cooldowns
-             WHERE scope_key = $1 AND limited_until > $2`,
-            [scopeKey, new Date(now())]
-          );
-          if (rows[0]) {
-            scope.limitedUntil = new Date(rows[0].limited_until).getTime();
-            scope.cooldown = rows[0].details;
+          const row = await readSavedCooldown(scopeKey, now());
+          if (row) {
+            scope.limitedUntil = new Date(row.limited_until).getTime();
+            scope.cooldown = row.details;
           }
         }
         const startedAt = now();
@@ -117,19 +193,20 @@ export function createDiscordInviteReadGate({ now = Date.now, pool = null } = {}
         scope.limitedUntil = discordInviteCooldownUntil(value.response, value.payload, receivedAt);
         scope.cooldown = null;
         if (scope.limitedUntil > receivedAt) {
-          const discordScope = readHeader(value.response, "x-ratelimit-scope");
+          const upstreamRateLimited = value.response.status === 429;
           scope.cooldown = {
             authentication: authorization ? "authenticated" : "anonymous",
             upstreamStatus: value.response.status,
-            scope: ["user", "global", "shared"].includes(discordScope) ? discordScope : null,
+            scope: normalizeDiscordScope(readHeader(value.response, "x-ratelimit-scope")),
             receivedAt: new Date(receivedAt).toISOString(),
             retryAt: new Date(scope.limitedUntil).toISOString(),
             retryAfterHeaderSeconds: parseSeconds(readHeader(value.response, "retry-after")),
             retryAfterBodySeconds: parseSeconds(value.payload?.retry_after),
             resetAfterSeconds: parseSeconds(readHeader(value.response, "x-ratelimit-reset-after")),
-            resetEpochSeconds: parseSeconds(readHeader(value.response, "x-ratelimit-reset"))
+            resetEpochSeconds: parseSeconds(readHeader(value.response, "x-ratelimit-reset")),
+            ...(upstreamRateLimited ? upstreamRateLimitSignals(value) : {})
           };
-          if (pool && authorization && value.response.status === 429) {
+          if (pool && authorization && upstreamRateLimited) {
             await pool.query(
               `INSERT INTO discord_invite_auth_cooldowns (scope_key, limited_until, details)
                VALUES ($1, $2, $3::jsonb)
@@ -137,6 +214,13 @@ export function createDiscordInviteReadGate({ now = Date.now, pool = null } = {}
                WHERE discord_invite_auth_cooldowns.limited_until < EXCLUDED.limited_until`,
               [scopeKey, new Date(scope.limitedUntil), JSON.stringify(scope.cooldown)]
             ).catch(error => console.error("Could not persist Discord invite cooldown:", error instanceof Error ? error.message : error));
+          }
+          if (upstreamRateLimited) {
+            try {
+              onUpstreamRateLimit?.({ ...scope.cooldown });
+            } catch {
+              // An observation must not change the response or its cooldown.
+            }
           }
         }
         const unknownInvite = value.response.status === 404 && value.payload?.code === 10006;

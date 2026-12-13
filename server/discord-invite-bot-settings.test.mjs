@@ -8,7 +8,7 @@ const otherPoolId = "333333333333333333";
 const defaultConfig = { clientId: defaultId, botToken: "default-token", clientSecret: "default-secret", guildId: "444444444444444444" };
 const settingKey = "discord_invite_verification_bot";
 
-function fixture(stored = null) {
+function fixture(stored = null, cooldowns) {
   const settings = new Map([["community_oauth_config", "default-credentials"], [settingKey, stored]]);
   const rows = [
     { client_id: defaultId, name: "Current default" },
@@ -19,6 +19,9 @@ function fixture(stored = null) {
     [otherPoolId, { clientId: otherPoolId, botToken: "other-token" }]]);
   const reads = [];
   const writes = [];
+  const cooldownReads = [];
+  let defaultReads = 0;
+  let selectionReads = 0;
   let base = defaultConfig;
   let loadCredentials = async clientId => credentials.get(clientId);
   const service = createInviteVerificationBotSettings({
@@ -26,12 +29,14 @@ function fixture(stored = null) {
       assert.match(sql, /^SELECT client_id, name FROM community_bot_pool WHERE client_id <> \$1/);
       return { rows: rows.filter(row => row.client_id !== id || row.client_id === selectedId) };
     } },
-    load: async key => settings.get(key),
+    load: async key => { selectionReads++; return settings.get(key); },
     save: async (key, value) => { writes.push(key); settings.set(key, value); },
-    getDefaultConfig: async () => base,
-    loadPoolBot: async clientId => { reads.push(clientId); return loadCredentials(clientId); }
+    getDefaultConfig: async () => { defaultReads++; return base; },
+    loadPoolBot: async clientId => { reads.push(clientId); return loadCredentials(clientId); },
+    readAuthenticatedCooldown: cooldowns && (async token => { cooldownReads.push(token); return cooldowns.get(token); })
   });
-  return { service, settings, rows, credentials, reads, writes, setDefault: value => { base = value; },
+  return { service, settings, rows, credentials, reads, writes, cooldownReads,
+    get defaultReads() { return defaultReads; }, get selectionReads() { return selectionReads; }, setDefault: value => { base = value; },
     setCredentialLoader: loader => { loadCredentials = loader; } };
 }
 
@@ -122,17 +127,67 @@ test("lookup keeps its selected identity if another request saves a different bo
   assert.equal((await f.service.resolve()).clientId, otherPoolId);
 });
 
+test("diagnostics read separate active cooldowns for the effective bots without exposing credentials", async () => {
+  const defaultCooldown = { retryAt: "2026-12-13T17:38:31.967Z", scope: "user" };
+  const verificationCooldown = { retryAt: "2026-12-13T18:00:00.000Z", scope: "shared" };
+  const f = fixture(JSON.stringify({ botClientId: poolId }), new Map([
+    ["default-token", defaultCooldown], ["pool-token", verificationCooldown]
+  ]));
+  assert.deepEqual(await f.service.diagnostics(), {
+    defaultBot: { clientId: defaultId, cooldown: defaultCooldown },
+    verificationBot: { clientId: poolId, cooldown: verificationCooldown }
+  });
+  assert.deepEqual(f.cooldownReads, ["default-token", "pool-token"]);
+  assert.deepEqual(f.reads, [poolId]);
+  assert.equal(f.selectionReads, 1);
+  assert.equal(f.defaultReads, 1);
+  assert.deepEqual(f.writes, []);
+});
+
+test("diagnostics use one read for a shared credential and tolerate an unconfigured default", async () => {
+  const cooldown = { retryAt: "2026-12-13T17:38:31.967Z", scope: null };
+  const f = fixture(null, new Map([["default-token", cooldown]]));
+  const expected = { clientId: defaultId, cooldown };
+  assert.deepEqual(await f.service.diagnostics(), { defaultBot: expected, verificationBot: expected });
+  assert.deepEqual(f.cooldownReads, ["default-token"]);
+  f.setDefault(null);
+  assert.deepEqual(await f.service.diagnostics(), {
+    defaultBot: { clientId: null, cooldown: null },
+    verificationBot: { clientId: null, cooldown: null }
+  });
+  assert.deepEqual(f.cooldownReads, ["default-token"]);
+  assert.equal(f.defaultReads, 2);
+  assert.equal(f.selectionReads, 2);
+});
+
+test("diagnostics reject an unavailable explicit verifier", async () => {
+  const f = fixture(JSON.stringify({ botClientId: poolId }), new Map());
+  f.credentials.delete(poolId);
+  await assert.rejects(f.service.diagnostics(), { statusCode: 409 });
+  assert.deepEqual(f.cooldownReads, []);
+  assert.deepEqual(f.writes, []);
+});
+
 test("settings routes require an admin session and return uncached public data", async () => {
   const f = fixture();
   const routes = [];
   const auth = () => {};
   registerInviteVerificationBotSettings({ get: (...args) => routes.push(args), put: (...args) => routes.push(args) }, auth, f.service);
-  assert.equal(routes.length, 2);
-  assert.ok(routes.every(([path, handler]) => path === "/api/settings/invite-verification-bot" && handler === auth));
+  assert.deepEqual(routes.map(([path, handler]) => [path, handler]), [
+    ["/api/settings/invite-verification-bot", auth],
+    ["/api/settings/invite-verification-bot", auth],
+    ["/api/settings/invite-verification-bot/diagnostics", auth]
+  ]);
   const res = { set(name, value) { this[name] = value; }, json(body) { this.body = body; } };
   await routes[1][2]({ body: { botClientId: poolId } }, res, error => { throw error; });
   assert.equal(res["Cache-Control"], "no-store");
   assert.equal(res.body.botClientId, poolId);
   assert.ok(!JSON.stringify(res.body).includes("pool-token"));
   assert.ok(!JSON.stringify(res.body).includes("pool-secret"));
+  await routes[2][2]({}, res, error => { throw error; });
+  assert.equal(res["Cache-Control"], "no-store");
+  assert.deepEqual(res.body, {
+    defaultBot: { clientId: defaultId, cooldown: null }, verificationBot: { clientId: poolId, cooldown: null }
+  });
+  assert.deepEqual(f.writes, [settingKey]);
 });
