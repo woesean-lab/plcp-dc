@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { shuffleSelectedBoostStock } from "./boost-stock-shuffle.mjs";
+import { publicTokenCheck } from "./rotating-token-check.mjs";
 import { ROTATING_DAY_MS, ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, ROTATING_BUFFER_DAYS, ROTATING_SUBSCRIPTION_DAYS, getRotatingDurationDays, getRotatingSubscriptionDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
 
 export const BOOST_PERIOD_MS = ROTATING_DEFAULT_DAYS * ROTATING_DAY_MS;
@@ -11,6 +12,22 @@ export const tokenIdentity = (token) => {
 };
 const fingerprint = (token) => crypto.createHash("sha256").update(tokenIdentity(token)).digest("hex");
 const fail = (message) => { throw Object.assign(new Error(message), { statusCode: 409 }); };
+const legacyStockKey = "dcord_boost_token_stock";
+const legacyStockPools = [[1, "oneMonth"], [3, "threeMonth"]];
+const legacyTokenLine = token => token.trim().replace(/^(?:recovered\|\s*)+/i, "");
+export const legacyTokenCheckId = (duration, token) => `${duration}:${crypto.createHash("sha256").update(legacyTokenLine(token)).digest("hex")}`;
+
+function legacyTokenCheckRows(stock) {
+  return legacyStockPools.flatMap(([duration, key]) => {
+    const tokens = new Set((stock[key] ?? []).map(legacyTokenLine).filter(Boolean));
+    return [...tokens].map(token => {
+      const id = legacyTokenCheckId(duration, token);
+      return { id, duration, token, tokenCheck: stock.tokenChecks?.[id] };
+    });
+  });
+}
+
+const legacyChecksById = rows => Object.fromEntries(rows.filter(row => row.tokenCheck).map(row => [row.id, row.tokenCheck]));
 
 function finishAssignment(row, now) {
   row.history = [...(row.history ?? []), {
@@ -98,19 +115,12 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
     }));
     return { tokens: selected.map((row) => row.token), proxies: [] };
   }
-  async function mutate(operation) {
+  async function withInventoryLock(operation) {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(73190452)");
-      const result = await client.query("SELECT encrypted_value FROM app_settings WHERE setting_key = $1", [key]);
-      const rows = refreshRotatingRows(result.rows[0] ? JSON.parse(decrypt(result.rows[0].encrypted_value)) : []);
-      const value = await operation(rows, client);
-      await client.query(
-        `INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW())
-         ON CONFLICT (setting_key) DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()`,
-        [key, encrypt(JSON.stringify(rows))]
-      );
+      const value = await operation(client);
       await client.query("COMMIT");
       return value;
     } catch (error) {
@@ -118,9 +128,48 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
       throw error;
     } finally { client.release(); }
   }
-  const publicRows = (rows, includeTokens = false) => rows.map(({ token, proxy: _proxy, fingerprint: _fingerprint, tokenCheck, ...row }) => ({ ...row, ...(tokenCheck ? { tokenCheck: (({ jobId, requestId, polledAt, ...value }) => value)(tokenCheck) } : {}), ...(includeTokens ? { token } : {}), redactedToken: `${tokenIdentity(token).slice(0, 6)}…${tokenIdentity(token).slice(-4)}` }));
+  function writeSetting(client, settingKey, value) {
+    return client.query(
+      `INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW())
+       ON CONFLICT (setting_key) DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()`,
+      [settingKey, encrypt(JSON.stringify(value))]
+    );
+  }
+  async function mutate(operation) {
+    return withInventoryLock(async client => {
+      const result = await client.query("SELECT encrypted_value FROM app_settings WHERE setting_key = $1", [key]);
+      const rows = refreshRotatingRows(result.rows[0] ? JSON.parse(decrypt(result.rows[0].encrypted_value)) : []);
+      const value = await operation(rows, client);
+      await writeSetting(client, key, rows);
+      return value;
+    });
+  }
+  async function readLegacyStock(client, lock = false) {
+    const result = await client.query(
+      lock ? "SELECT encrypted_value FROM app_settings WHERE setting_key = $1 FOR UPDATE" : "SELECT encrypted_value FROM app_settings WHERE setting_key = $1",
+      [legacyStockKey]
+    );
+    return result.rows[0] ? JSON.parse(decrypt(result.rows[0].encrypted_value)) : {};
+  }
+  function writeLegacyStock(client, stock, tokenChecks) {
+    const checks = tokenChecks ? legacyChecksById(legacyTokenCheckRows({ ...stock, tokenChecks })) : {};
+    return writeSetting(client, legacyStockKey, Object.keys(checks).length ? { ...stock, tokenChecks: checks } : stock);
+  }
+  const publicRows = (rows, includeTokens = false) => rows.map(({ token, proxy: _proxy, fingerprint: _fingerprint, tokenCheck, ...row }) => ({ ...row, ...(tokenCheck ? { tokenCheck: publicTokenCheck(tokenCheck) } : {}), ...(includeTokens ? { token } : {}), redactedToken: `${tokenIdentity(token).slice(0, 6)}…${tokenIdentity(token).slice(-4)}` }));
   return {
     withAccounts: (operation) => mutate(operation),
+    withLegacyStockCheckRows: (operation) => withInventoryLock(async client => {
+      const stock = await readLegacyStock(client, true);
+      const rows = legacyTokenCheckRows(stock);
+      const previous = JSON.stringify(stock.tokenChecks ?? {});
+      const value = await operation(rows);
+      const tokenChecks = legacyChecksById(rows);
+      if (JSON.stringify(tokenChecks) !== previous) await writeSetting(client, legacyStockKey, { ...stock, tokenChecks });
+      return value;
+    }),
+    listLegacyStockChecks: async () => legacyTokenCheckRows(await readLegacyStock(pool))
+      .filter(row => row.tokenCheck)
+      .map(({ duration, token, tokenCheck }) => ({ duration, token, check: publicTokenCheck(tokenCheck) })),
     withAccount: (id, operation) => mutate(async (rows, client) => {
       const row = rows.find((item) => item.id === id);
       if (!row) throw Object.assign(new Error("Rotating account could not be found."), { statusCode: 404 });
@@ -159,24 +208,16 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
     saveLegacyStock: (stock) => mutate(async (rows, client) => {
       const ids = new Set([...stock.oneMonth, ...stock.threeMonth].map(fingerprint));
       if (rows.some((row) => ids.has(row.fingerprint))) fail("Rotating accounts must be managed in the Rotating stock section.");
-      await client.query(
-        `INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW())
-         ON CONFLICT (setting_key) DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()`,
-        ["dcord_boost_token_stock", encrypt(JSON.stringify(stock))]
-      );
+      const raw = await readLegacyStock(client, true);
+      await writeLegacyStock(client, stock, raw.tokenChecks);
       return stock;
     }),
     shuffleLegacyStock: (duration, tokens) => mutate(async (_rows, client) => {
       // Read only after taking the same transaction lock as stock saves/moves.
       // Never write a browser snapshot that could restore already removed tokens.
-      const result = await client.query("SELECT encrypted_value FROM app_settings WHERE setting_key = $1 FOR UPDATE", ["dcord_boost_token_stock"]);
-      const raw = result.rows[0] ? JSON.parse(decrypt(result.rows[0].encrypted_value)) : {};
+      const raw = await readLegacyStock(client, true);
       const resultStock = shuffleSelectedBoostStock({ oneMonth: raw.oneMonth ?? [], threeMonth: raw.threeMonth ?? [] }, duration, tokens);
-      await client.query(
-        `INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW())
-         ON CONFLICT (setting_key) DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()`,
-        ["dcord_boost_token_stock", encrypt(JSON.stringify(resultStock.stock))]
-      );
+      await writeLegacyStock(client, resultStock.stock, raw.tokenChecks);
       return resultStock;
     }),
     hasTokens: (tokens) => mutate((rows) => {
@@ -186,8 +227,7 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
     moveFromStock: (count, duration = 3) => mutate(async (rows, client) => {
       if (duration !== 1 && duration !== 3) throw Object.assign(new Error("Choose 1 month or 3 month source stock."), { statusCode: 400 });
       if (!Number.isSafeInteger(count) || count < 1 || count > 1000) fail("Choose between 1 and 1000 accounts to move.");
-      const result = await client.query("SELECT encrypted_value FROM app_settings WHERE setting_key = $1 FOR UPDATE", ["dcord_boost_token_stock"]);
-      const raw = result.rows[0] ? JSON.parse(decrypt(result.rows[0].encrypted_value)) : {};
+      const raw = await readLegacyStock(client, true);
       const stock = { oneMonth: raw.oneMonth ?? [], threeMonth: raw.threeMonth ?? [] };
       const existing = new Set(rows.map((row) => row.fingerprint));
       const source = duration === 1 ? "oneMonth" : "threeMonth";
@@ -205,11 +245,7 @@ export function createRotatingBoostStock({ pool, encrypt, decrypt }) {
         rows.push({ id: crypto.randomUUID(), fingerprint: id, token, subscriptionMonths: duration, subscriptionStartedAt: new Date(now).toISOString(), expiresAt: new Date(now + getRotatingSubscriptionDays({ subscriptionMonths: duration }) * ROTATING_DAY_MS).toISOString(), status: "available", history: [], createdAt: new Date(now).toISOString() });
       }
       stock[source] = stock[source].filter((token) => !moved.has(fingerprint(token)));
-      await client.query(
-        `INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW())
-         ON CONFLICT (setting_key) DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()`,
-        ["dcord_boost_token_stock", encrypt(JSON.stringify(stock))]
-      );
+      await writeLegacyStock(client, stock, raw.tokenChecks);
       return { accounts: publicRows(rows), stock: { oneMonth: stock.oneMonth.length, threeMonth: stock.threeMonth.length } };
     }),
     reserve: (count, order, offset = 0) => mutate(async (rows, client) => (await reserveRows(rows, count, order, offset)).tokens),

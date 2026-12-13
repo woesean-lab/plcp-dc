@@ -26,6 +26,8 @@ import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNo
 import { CommunityInvalidInviteNotice } from "../components/CommunityInvalidInviteNotice";
 import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
 import { BoostStockStatus } from "../components/BoostStockStatus";
+import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton } from "../components/BoostTokenCheckControls";
+import type { BoostTokenCheck } from "../types";
 import { RotatingDurationField } from "../components/RotatingDurationField";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
@@ -419,12 +421,25 @@ function BoostStockShuffleExample() {
   const previewClick = () => toast.success("Sample action previewed.");
   const [tokens, setTokens] = useState(["Sample token 01", "Sample token 02", "Sample token 03", "Sample token 04", "Sample token 05", "Sample token 06"]);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checked, setChecked] = useState(false);
+  useEffect(() => {
+    if (!checking) return;
+    const timer = window.setTimeout(() => { setChecked(true); setChecking(false); }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [checking]);
+  const sampleResult = (token: string): BoostTokenCheck | undefined => {
+    if (!checking && !checked) return undefined;
+    const status = checking ? "running" : token.endsWith("02") ? "locked" : token.endsWith("03") ? "invalid" : "valid";
+    return { status, startedAt: "2026-12-13T12:00:00Z" };
+  };
   return <div className="ui-ref-stack">
     <label className="ui-ref-row"><Switch checked={busy} onCheckedChange={setBusy} aria-label="Preview stock shuffling" /><span>Preview shuffling state</span></label>
     <div className="boost-workbench app-panel">
       <div className="stock-selection-bar has-selection"><span className="stock-select-all">6 selected</span><div className="stock-selection-actions">
         <Button size="xs" variant="secondary" onClick={previewClick}><Copy className="h-3.5 w-3.5" />Copy</Button>
-        <BoostStockShuffleButton count={tokens.length} busy={busy} onShuffle={() => setTokens(current => {
+        <BoostTokenCheckSelectedButton count={tokens.length} busy={checking} disabled={busy} onCheck={() => setChecking(true)} />
+        <BoostStockShuffleButton count={tokens.length} busy={busy} disabled={checking} onShuffle={() => setTokens(current => {
           const next = [...current];
           for (let index = next.length - 1; index > 0; index--) {
             const other = Math.floor(Math.random() * (index + 1));
@@ -433,10 +448,22 @@ function BoostStockShuffleExample() {
           if (next.every((token, index) => token === current[index])) next.push(next.shift()!);
           return next;
         })} />
-        <Button size="xs" variant="secondary" disabled={busy} onClick={previewClick}><CheckCircle2 className="h-3.5 w-3.5" />Mark used</Button>
-        <Button size="xs" variant="dangerGhost" disabled={busy} onClick={previewClick}><Trash2 className="h-3.5 w-3.5" />Remove</Button>
+        <Button size="xs" variant="secondary" disabled={busy || checking} onClick={previewClick}><CheckCircle2 className="h-3.5 w-3.5" />Mark used</Button>
+        <Button size="xs" variant="dangerGhost" disabled={busy || checking} onClick={previewClick}><Trash2 className="h-3.5 w-3.5" />Remove</Button>
       </div></div>
-      <ol className="stock-token-list">{tokens.map((token, index) => <li key={token} className="is-selected"><input type="checkbox" checked readOnly aria-label={`Selected sample token ${index + 1}`} /><span className="stock-token-index">{String(index + 1).padStart(2, "0")}</span><code>{token}</code><span className="boost-token-tools"><BoostStockStatus tone="success">Ready</BoostStockStatus><Button size="icon-sm" variant="ghost" className="stock-row-action" aria-label={`Copy sample token ${index + 1}`} onClick={previewClick}><Copy className="h-3.5 w-3.5" /></Button></span></li>)}</ol>
+      <ol className="stock-token-list">{tokens.map((token, index) => <li key={token} className="is-selected">
+        <input type="checkbox" checked readOnly aria-label={`Selected sample token ${index + 1}`} />
+        <span className="stock-token-index">{String(index + 1).padStart(2, "0")}</span>
+        <code>{token}</code>
+        <span className="boost-token-tools boost-checked-token-tools">
+          <BoostStockStatus tone="success">Ready</BoostStockStatus>
+          <BoostTokenCheckBadge check={sampleResult(token)} />
+          <span className="community-member-row-actions">
+            <Button size="icon-sm" variant="ghost" className="stock-row-action" aria-label={`Copy sample token ${index + 1}`} onClick={previewClick}><Copy className="h-3.5 w-3.5" /></Button>
+            <Button size="icon-sm" variant="ghost" className="stock-row-action" disabled={checking || busy} aria-label={`Check sample token ${index + 1}`} onClick={previewClick}><ShieldCheck className="h-3.5 w-3.5" /></Button>
+          </span>
+        </span>
+      </li>)}</ol>
     </div>
     <div className="ui-ref-row"><BoostStockShuffleButton count={1} onShuffle={previewClick} /><span className="ui-ref-hint">Select at least two tokens. Sample data only.</span></div>
   </div>;
@@ -825,7 +852,7 @@ export default function UiKitPage() {
           </Example>
         </Section> : null}
 
-        {visible("lists") ? <Section id="lists"><Example title="Boost stock shuffle" source="src/components/BoostStockShuffleButton.tsx · HomePage.tsx" code={'<BoostStockShuffleButton count={selectedCount} busy={shuffling} disabled={mutating} onShuffle={shuffleSelected} />\n// Selected tokens shuffle across all pages in the current 1/3 month pool.\n// The server saves the order; unselected slots and token values stay unchanged.'}><BoostStockShuffleExample /></Example><Example title="Members Stock rows & shared pagination" source="src/pages/HomePage.tsx · src/components/ListPagination.tsx" code={'const [page, setPage] = useState(1);\nconst [pageSize, setPageSize] = useState(50);\nconst pagination = paginate(items, page, pageSize);\n\n// Shared First/Previous/Next/Last navigation; endpoints disable at list boundaries.\n// Render pagination.items, then use the shared controls:\n<ListPagination {...pagination} onChange={setPage}\n  onPageSizeChange={setPageSize} label="Members pages" showNavigationLabels />'}><MembersList /></Example><Example title="Member delivery rows" source="src/components/MemberDeliveryRow.tsx" code={'<MemberDeliveryPanel completed={processed} total={total} status={status} actions={tools}>\n  <div className="community-order-result-list humanizer-results member-delivery-list">\n    <MemberDeliveryAccordion><MemberDeliveryRow item={member} formatTime={formatTime} /></MemberDeliveryAccordion>\n  </div>\n</MemberDeliveryPanel>\n// Monitor uses audience=\"public\" for plain labels and safe notes; usernames stay masked.\n// Wrap rows in community-order-result-list humanizer-results member-delivery-list.\n// checkingProgress={memberCheckProgress} keeps the status counter and progress bar in sync with Check members.\n// operation="leaving" leavingProgress={leaveProgress} uses the current Leave all processed/total snapshot.\n// The panel starts open; its header toggles the body while toolbar buttons stay independent.\n// The list uses one Humanizer surface with dividers; status badges stay on the right.\n// Joined rows have a green leading accent; failed/blocked rows use red.\n// Missing status fields are omitted; explicit Offline/Inactive values remain visible.\n// MemberDeliveryAccordion keeps only one row open; rows start collapsed.'}><MemberDeliveryExample /></Example></Section> : null}
+        {visible("lists") ? <Section id="lists"><Example title="Boost stock actions" source="src/components/BoostTokenCheckControls.tsx · BoostStockShuffleButton.tsx · HomePage.tsx" code={'<BoostTokenCheckSelectedButton count={selectedCount} busy={checking} onCheck={checkSelected} />\n<BoostTokenCheckBadge check={tokenCheck} />\n<BoostStockShuffleButton count={selectedCount} busy={shuffling} disabled={mutating} onShuffle={shuffleSelected} />\n// Selected tokens shuffle across all pages in the current 1/3 month pool.\n// The server saves the order; unselected slots and token values stay unchanged.'}><BoostStockShuffleExample /></Example><Example title="Members Stock rows & shared pagination" source="src/pages/HomePage.tsx · src/components/ListPagination.tsx" code={'const [page, setPage] = useState(1);\nconst [pageSize, setPageSize] = useState(50);\nconst pagination = paginate(items, page, pageSize);\n\n// Shared First/Previous/Next/Last navigation; endpoints disable at list boundaries.\n// Render pagination.items, then use the shared controls:\n<ListPagination {...pagination} onChange={setPage}\n  onPageSizeChange={setPageSize} label="Members pages" showNavigationLabels />'}><MembersList /></Example><Example title="Member delivery rows" source="src/components/MemberDeliveryRow.tsx" code={'<MemberDeliveryPanel completed={processed} total={total} status={status} actions={tools}>\n  <div className="community-order-result-list humanizer-results member-delivery-list">\n    <MemberDeliveryAccordion><MemberDeliveryRow item={member} formatTime={formatTime} /></MemberDeliveryAccordion>\n  </div>\n</MemberDeliveryPanel>\n// Monitor uses audience=\"public\" for plain labels and safe notes; usernames stay masked.\n// Wrap rows in community-order-result-list humanizer-results member-delivery-list.\n// checkingProgress={memberCheckProgress} keeps the status counter and progress bar in sync with Check members.\n// operation="leaving" leavingProgress={leaveProgress} uses the current Leave all processed/total snapshot.\n// The panel starts open; its header toggles the body while toolbar buttons stay independent.\n// The list uses one Humanizer surface with dividers; status badges stay on the right.\n// Joined rows have a green leading accent; failed/blocked rows use red.\n// Missing status fields are omitted; explicit Offline/Inactive values remain visible.\n// MemberDeliveryAccordion keeps only one row open; rows start collapsed.'}><MemberDeliveryExample /></Example></Section> : null}
 
     {visible("feedback") ? <Section id="feedback">
           <Example title="Inactive reaction access" source="src/components/OrderReactionAccessCard.tsx" code={'// Render the whole section only when summary.canConfigure is true.\n// The server checks current category permissions and active support.\n<OrderReactionAccessCard disabled={summary.disabled}\n  dailyLimit={summary.dailyLimit} firstDayLimit={summary.firstDayLimit}\n  onManage={openSettings} />'}><ReactionAccessExample /></Example>

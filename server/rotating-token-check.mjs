@@ -5,8 +5,30 @@ import { ROTATING_DAY_MS, ROTATING_MIN_DAYS, ROTATING_BUFFER_DAYS } from "../sha
 const active = check => ["submitting", "running"].includes(check?.status);
 const conflict = message => { throw Object.assign(new Error(message), { statusCode: 409 }); };
 
+export function publicTokenCheck({ jobId, requestId, polledAt, ...result }) {
+  return result;
+}
+
 // Claims and results are persisted under the inventory lock. Network work never holds it.
 export function createRotatingTokenChecker({ stock, client, now = Date.now }) {
+  return createStockTokenChecker({ stock, client, now, onValid: async (validated, rows, connection) => {
+    const candidates = validated.filter(row => ["review", "reserved"].includes(row.status) && !row.startedAt && !row.customerEndsAt);
+    if (!candidates.length) return;
+    const ids = [...new Set(candidates.map(row => row.orderId).filter(Boolean))];
+    const tracked = ids.length ? await connection.query("SELECT payload FROM tracked_orders WHERE uniqid = ANY($1::text[])", [ids]) : { rows: [] };
+    const orders = new Map(tracked.rows.map(({ payload }) => [payload.uniqid, payload]));
+    for (const row of candidates) {
+      const order = orders.get(row.orderId);
+      const replaced = row.status === "review" && rows.some(other => other.id !== row.id && other.orderId === row.orderId && other.orderIndex === row.orderIndex && ["reserved", "in_use"].includes(other.status));
+      const unassigned = row.status === "review" && !row.orderId;
+      if (!replaced && !unassigned && (!order || ["NEW", "PROCESS", "WAITING", "RECOVERING"].includes(String(order.status).toUpperCase()) || !isSettledZeroBoostResult(order.dcordResults?.[row.orderIndex]))) continue;
+      const available = !row.expiresAt || Date.parse(row.expiresAt) >= now() + (ROTATING_MIN_DAYS + ROTATING_BUFFER_DAYS) * ROTATING_DAY_MS;
+      Object.assign(row, { status: available ? "available" : "expired", orderId: null, orderIndex: null, serverName: null, serverId: null, reservedAt: null, startedAt: null, customerEndsAt: null, rotatingDurationDays: null });
+    }
+  } });
+}
+
+export function createStockTokenChecker({ stock, client, now = Date.now, onValid }) {
   async function update(claims, value) {
     const byId = new Map(claims.map((claim, index) => [claim.id, { claim, index }]));
     return stock.withAccounts(async (rows, connection) => {
@@ -16,20 +38,9 @@ export function createRotatingTokenChecker({ stock, client, now = Date.now }) {
         if (!match || row.tokenCheck?.requestId !== match.claim.requestId) continue;
         const result = typeof value === "function" ? value(match.index) : value;
         Object.assign(row.tokenCheck, result);
-        if (result.status === "valid" && ["review", "reserved"].includes(row.status) && !row.startedAt && !row.customerEndsAt) validated.push(row);
+        if (result.status === "valid") validated.push(row);
       }
-      if (!validated.length) return;
-      const ids = [...new Set(validated.map(row => row.orderId).filter(Boolean))];
-      const tracked = ids.length ? await connection.query("SELECT payload FROM tracked_orders WHERE uniqid = ANY($1::text[])", [ids]) : { rows: [] };
-      const orders = new Map(tracked.rows.map(({ payload }) => [payload.uniqid, payload]));
-      for (const row of validated) {
-        const order = orders.get(row.orderId);
-        const replaced = row.status === "review" && rows.some(other => other.id !== row.id && other.orderId === row.orderId && other.orderIndex === row.orderIndex && ["reserved", "in_use"].includes(other.status));
-        const unassigned = row.status === "review" && !row.orderId;
-        if (!replaced && !unassigned && (!order || ["NEW", "PROCESS", "WAITING", "RECOVERING"].includes(String(order.status).toUpperCase()) || !isSettledZeroBoostResult(order.dcordResults?.[row.orderIndex]))) continue;
-        const available = !row.expiresAt || Date.parse(row.expiresAt) >= now() + (ROTATING_MIN_DAYS + ROTATING_BUFFER_DAYS) * ROTATING_DAY_MS;
-        Object.assign(row, { status: available ? "available" : "expired", orderId: null, orderIndex: null, serverName: null, serverId: null, reservedAt: null, startedAt: null, customerEndsAt: null, rotatingDurationDays: null });
-      }
+      if (validated.length) await onValid?.(validated, rows, connection);
     });
   }
   async function startChecks(ids, single = false) {
@@ -39,7 +50,7 @@ export function createRotatingTokenChecker({ stock, client, now = Date.now }) {
     const unique = [...new Set(ids)];
     const claims = await stock.withAccounts(rows => {
       const byId = new Map(rows.map(row => [row.id, row]));
-      if (unique.some(id => !byId.has(id))) throw Object.assign(new Error("A selected Rotating account could not be found. Refresh the list."), { statusCode: 404 });
+      if (unique.some(id => !byId.has(id))) throw Object.assign(new Error("A selected account could not be found. Refresh the stock list."), { statusCode: 404 });
       const claims = [];
       for (const id of unique) {
         const row = byId.get(id); const previous = row.tokenCheck;

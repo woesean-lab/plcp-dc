@@ -151,12 +151,14 @@ import {
 import { isBoostService, isCommunityService, SERVICE_OPTIONS } from "../lib/services";
 import {
   checkAvailableAmount,
+  checkBoostStockTokens,
   clearDcordApiKey,
   createOrder,
   deleteBoostStockTokens,
   deleteUsedBoostTokens,
   clearDcordProxies,
   getBoostStockTokens,
+  getBoostStockTokenChecks,
   getDcordProxies,
   getOrderStatus,
   getAdminConfig,
@@ -170,7 +172,8 @@ import {
   saveDcordProxies,
   getRotatingBoostStock,
 } from "../lib/integration";
-import type { BoostStock, BoostTokenStockInput, BoostTokenStockSnapshot, BoostUsedToken, CommunityJoinMethod, CreateOrderPayload, OrderStatusResponse, ServiceType, TrackedOrder, RotatingBoostAccount } from "../types";
+import type { BoostStock, BoostTokenCheck, BoostTokenStockInput, BoostTokenStockSnapshot, BoostUsedToken, CommunityJoinMethod, CreateOrderPayload, OrderStatusResponse, ServiceType, TrackedOrder, RotatingBoostAccount } from "../types";
+import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton, isBoostTokenCheckPending } from "../components/BoostTokenCheckControls";
 import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { ProxyRoutingEditor } from "../components/ProxyRoutingEditor";
 import { OrderReactionOption } from "../components/OrderReactionOption";
@@ -604,6 +607,10 @@ export default function HomePage() {
   const [stockView, setStockView] = useState<"active" | "used" | "rotating" | "rotating_used">("active");
   const [boostPool, setBoostPool] = useState<1 | 3>(1);
   const [boostSearch, setBoostSearch] = useState("");
+  const [boostTokenChecks, setBoostTokenChecks] = useState<Map<string, BoostTokenCheck>>(() => new Map());
+  const [boostCheckAction, setBoostCheckAction] = useState<{ duration: 1 | 3; token?: string } | null>(null);
+  const [boostCheckRevision, setBoostCheckRevision] = useState(0);
+  const [loadingBoostChecks, setLoadingBoostChecks] = useState(false);
   const [usedTokenDurationFilter, setUsedTokenDurationFilter] = useState<"all" | 1 | 3>("all");
   const [usedTokenStatusFilter, setUsedTokenStatusFilter] = useState<"all" | "boosted" | "issues">("all");
   const [usedBoostTokenPage, setUsedBoostTokenPage] = useState(1);
@@ -1297,6 +1304,31 @@ export default function HomePage() {
       setRotatingError(error instanceof Error ? error.message : "Rotating stock could not be loaded.");
     } finally { setRotatingLoading(false); }
   }
+
+  useEffect(() => {
+    if (activeTab !== "stock" || stockCategory !== "boosts" || stockView !== "active") return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    async function poll() {
+      let keepPolling = true;
+      try {
+        const { checks } = await getBoostStockTokenChecks(controller.signal);
+        if (controller.signal.aborted) return;
+        setBoostTokenChecks(new Map(checks.map(({ duration, token, check }) => [`${duration}:${token}`, check])));
+        keepPolling = checks.some(({ check }) => isBoostTokenCheckPending(check));
+      } catch {
+        // Retry a failed status read without resubmitting the checks.
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingBoostChecks(false);
+          if (keepPolling) timer = window.setTimeout(poll, 5000);
+        }
+      }
+    }
+    setLoadingBoostChecks(true);
+    void poll();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [activeTab, stockCategory, stockView, boostTokenLists, boostCheckRevision]);
 
   async function refreshDcordProxies() {
     try {
@@ -2918,6 +2950,28 @@ export default function HomePage() {
     }
   }
 
+  async function submitBoostTokenChecks(duration: 1 | 3, tokens: string[], rowToken?: string) {
+    if (boostStockMutationInFlight.current || loadingBoostStock || loadingBoostChecks || !tokens.length) return;
+    boostStockMutationInFlight.current = true;
+    setBoostCheckAction({ duration, token: rowToken });
+    try {
+      const result = await checkBoostStockTokens(duration, tokens);
+      if (result.submitted) {
+        const skipped = result.skipped ? ` ${result.skipped} already pending.` : "";
+        notifySuccess(`${result.submitted} token check${result.submitted === 1 ? "" : "s"} queued.${skipped}`);
+      } else {
+        notifySuccess("Selected tokens are already being checked.");
+      }
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : "Token check failed.");
+    } finally {
+      boostStockMutationInFlight.current = false;
+      setBoostCheckAction(null);
+      setLoadingBoostChecks(true);
+      setBoostCheckRevision(revision => revision + 1);
+    }
+  }
+
   function toggleUsedBoostToken(id: string, checked: boolean) {
     setSelectedUsedBoostTokens((current) => ({
       ...current,
@@ -4326,11 +4380,11 @@ export default function HomePage() {
                 <p className="app-copy page-copy">Manage Boost Stock and Members Stock separately.</p>
               </div>
               {stockCategory === "boosts" ? <div className="stock-heading-actions">
-                <Button type="button" size="sm" disabled={shufflingBoostTokens} onClick={() => setShowAddTokensModal(true)}>
+                <Button type="button" size="sm" disabled={shufflingBoostTokens || boostCheckAction !== null} onClick={() => setShowAddTokensModal(true)}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
                   Add tokens
                 </Button>
-                <Button type="button" variant="secondary" size="sm" disabled={loadingBoostStock || rotatingLoading || shufflingBoostTokens} onClick={() => { void refreshBoostStockTokens(); void refreshRotatingStock(); }}>
+                <Button type="button" variant="secondary" size="sm" disabled={loadingBoostStock || rotatingLoading || shufflingBoostTokens || boostCheckAction !== null} onClick={() => { void refreshBoostStockTokens(); void refreshRotatingStock(); }}>
                   <RefreshCw className={`h-4 w-4 ${loadingBoostStock || rotatingLoading ? "animate-spin" : ""}`} aria-hidden="true" />
                   Refresh
                 </Button>
@@ -4367,7 +4421,9 @@ export default function HomePage() {
                       { duration: 3 as const, label: "3 month", tokens: boostTokenLists.threeMonthTokens }
                     ].filter((group) => group.duration === boostPool).map((group) => {
                       const visibleTokens = group.tokens.filter((token) => token.toLowerCase().includes(boostSearch.toLowerCase().trim()));
-                      const selectedCount = getSelectedTokens(group.duration).length;
+                      const selectedTokens = getSelectedTokens(group.duration);
+                      const selectedCount = selectedTokens.length;
+                      const checkDisabled = loadingBoostStock || loadingBoostChecks || savingBoostStock || markingBoostTokensUsed || deletingBoostTokens || shufflingBoostTokens || boostCheckAction !== null;
                       return (
                         <section key={group.duration} className="stock-duration-section">
                           <div className={`stock-selection-bar ${selectedCount ? "has-selection" : ""}`}>
@@ -4383,12 +4439,16 @@ export default function HomePage() {
                               <Button type="button" size="xs" variant="secondary" onClick={() => void copyBoostTokens(getSelectedTokens(group.duration))} disabled={!selectedCount}>
                                 <Copy className="h-3.5 w-3.5" aria-hidden="true" /> Copy
                               </Button>
-                              <BoostStockShuffleButton count={selectedCount} busy={shufflingBoostTokens} disabled={loadingBoostStock || savingBoostStock || markingBoostTokensUsed || deletingBoostTokens} onShuffle={() => void shuffleSelectedBoostTokens(group.duration)} />
-                              <Button type="button" size="xs" variant="secondary" onClick={() => void markSelectedBoostTokensUsed(group.duration)} disabled={!selectedCount || markingBoostTokensUsed || deletingBoostTokens || shufflingBoostTokens}>
+                              {selectedCount > 0 && <BoostTokenCheckSelectedButton count={selectedCount}
+                                busy={boostCheckAction?.duration === group.duration && boostCheckAction.token === undefined}
+                                disabled={checkDisabled || selectedTokens.every(token => isBoostTokenCheckPending(boostTokenChecks.get(`${group.duration}:${token}`)))}
+                                onCheck={() => void submitBoostTokenChecks(group.duration, selectedTokens)} />}
+                              <BoostStockShuffleButton count={selectedCount} busy={shufflingBoostTokens} disabled={loadingBoostStock || savingBoostStock || markingBoostTokensUsed || deletingBoostTokens || boostCheckAction !== null} onShuffle={() => void shuffleSelectedBoostTokens(group.duration)} />
+                              <Button type="button" size="xs" variant="secondary" onClick={() => void markSelectedBoostTokensUsed(group.duration)} disabled={!selectedCount || markingBoostTokensUsed || deletingBoostTokens || shufflingBoostTokens || boostCheckAction !== null}>
                                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
                                 {markingBoostTokensUsed ? "Moving..." : "Mark used"}
                               </Button>
-                              <Button type="button" size="xs" variant="dangerGhost" onClick={() => void removeSelectedBoostTokens(group.duration)} disabled={!selectedCount || deletingBoostTokens || markingBoostTokensUsed || shufflingBoostTokens}>
+                              <Button type="button" size="xs" variant="dangerGhost" onClick={() => void removeSelectedBoostTokens(group.duration)} disabled={!selectedCount || deletingBoostTokens || markingBoostTokensUsed || shufflingBoostTokens || boostCheckAction !== null}>
                                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Remove
                               </Button>
                             </div>
@@ -4398,14 +4458,29 @@ export default function HomePage() {
                             {visibleTokens.length ? (
                               <PaginatedList key={`${group.duration}:${boostSearch}`} items={visibleTokens} label="Ready token pages">{(pageItems, pageStart) => (
                               <ol className="stock-token-list">
-                                {pageItems.map((token, pageIndex) => (
-                                  <li key={`${group.duration}-${token}`} className={selectedBoostTokens[`${group.duration}:${token}`] ? "is-selected" : ""}>
-                                    <input type="checkbox" checked={Boolean(selectedBoostTokens[`${group.duration}:${token}`])} onChange={(event) => toggleBoostToken(group.duration, token, event.target.checked)} aria-label={`Select ${group.label} token ${pageStart + pageIndex + 1}`} />
-                                    <span className="stock-token-index">{String(pageStart + pageIndex + 1).padStart(2, "0")}</span>
-                                    <code title={token}>{token}</code>
-                                    <span className="boost-token-tools"><BoostStockStatus tone="success">Ready</BoostStockStatus><Button type="button" variant="ghost" className="stock-row-action" size="icon-sm" title="Copy token" aria-label={`Copy token ${pageStart + pageIndex + 1}`} onClick={() => void copyBoostTokens([token])}><Copy className="h-3.5 w-3.5" /></Button></span>
-                                  </li>
-                                ))}
+                                {pageItems.map((token, pageIndex) => {
+                                  const check = boostTokenChecks.get(`${group.duration}:${token}`);
+                                  const pending = isBoostTokenCheckPending(check);
+                                  const submitting = boostCheckAction?.duration === group.duration && boostCheckAction.token === token;
+                                  const rowNumber = pageStart + pageIndex + 1;
+                                  return (
+                                    <li key={`${group.duration}-${token}`} className={selectedBoostTokens[`${group.duration}:${token}`] ? "is-selected" : ""}>
+                                      <input type="checkbox" checked={Boolean(selectedBoostTokens[`${group.duration}:${token}`])} onChange={(event) => toggleBoostToken(group.duration, token, event.target.checked)} aria-label={`Select ${group.label} token ${rowNumber}`} />
+                                      <span className="stock-token-index">{String(rowNumber).padStart(2, "0")}</span>
+                                      <code title={token}>{token}</code>
+                                      <span className="boost-token-tools boost-checked-token-tools">
+                                        <BoostStockStatus tone="success">Ready</BoostStockStatus>
+                                        <BoostTokenCheckBadge check={check} />
+                                        <span className="community-member-row-actions">
+                                          <Button type="button" variant="ghost" className="stock-row-action" size="icon-sm" title="Copy token" aria-label={`Copy token ${rowNumber}`} onClick={() => void copyBoostTokens([token])}><Copy className="h-3.5 w-3.5" /></Button>
+                                          <Button type="button" variant="ghost" className="stock-row-action" size="icon-sm" title="Check token with Salta7 · 5 checks per token daily" aria-label={`Check token ${rowNumber}`} disabled={checkDisabled || pending} onClick={() => void submitBoostTokenChecks(group.duration, [token], token)}>
+                                            {submitting || pending ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+                                          </Button>
+                                        </span>
+                                      </span>
+                                    </li>
+                                  );
+                                })}
                               </ol>
                               )}</PaginatedList>
                             ) : (

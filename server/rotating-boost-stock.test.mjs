@@ -4,9 +4,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { createRotatingBoostStock, refreshRotatingRows, syncRotatingOrder, tokenIdentity, BOOST_PERIOD_MS, BOOST_SUBSCRIPTION_MS } from "./rotating-boost-stock.mjs";
+import { createRotatingBoostStock, legacyTokenCheckId, refreshRotatingRows, syncRotatingOrder, tokenIdentity, BOOST_PERIOD_MS, BOOST_SUBSCRIPTION_MS } from "./rotating-boost-stock.mjs";
 
-import { createRotatingTokenChecker } from "./rotating-token-check.mjs";
+import { createRotatingTokenChecker, createStockTokenChecker } from "./rotating-token-check.mjs";
 import { isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
 
 const day = 86400_000;
@@ -19,7 +19,15 @@ function fixture() {
   const assignments = new Map();
   let queue = Promise.resolve();
   let failInventoryWrite = false;
+  function readSetting(key) {
+    const value = settings.get(key);
+    return { rows: value ? [{ encrypted_value: value }] : [] };
+  }
   const pool = {
+    async query(sql, [key]) {
+      assert.match(sql, /^SELECT encrypted_value/);
+      return readSetting(key);
+    },
     async connect() {
       let unlock;
       let writes = new Map();
@@ -38,8 +46,7 @@ function fixture() {
             return { rows: [] };
           }
           if (sql.startsWith("SELECT encrypted_value")) {
-            const value = settings.get(args[0]);
-            return { rows: value ? [{ encrypted_value: value }] : [] };
+            return readSetting(args[0]);
           }
           if (sql.includes("INSERT INTO app_settings")) {
             if (args[0] === "dcord_rotating_boost_stock" && failInventoryWrite) {
@@ -73,6 +80,60 @@ function fixture() {
   const readRegular = () => JSON.parse(Buffer.from(settings.get("dcord_boost_token_stock"), "base64").toString());
   return { stock, seed, seedRegular, readRegular, orders, assignments, reopen, read, write, settings, failNextInventoryWrite: () => { failInventoryWrite = true; } };
 }
+
+test("regular checks batch one duration, survive reopen and shuffle, and keep the other duration independent", async () => {
+  const f = fixture();
+  f.seedRegular({ oneMonth: ["recovered| alpha", "beta"], threeMonth: ["alpha"] });
+  const submissions = [];
+  const client = {
+    createTokenCheck: async token => { submissions.push([token]); return "three-month"; },
+    createTokenChecks: async tokens => { submissions.push(tokens); return "one-month"; },
+    getTokenCheck: async job => { assert.equal(job, "three-month"); return { status: "invalid" }; },
+    getTokenChecks: async (job, tokens) => {
+      assert.equal(job, "one-month");
+      return tokens.map(token => ({ status: token === "alpha" ? "valid" : "locked" }));
+    }
+  };
+  const checkerFor = stock => createStockTokenChecker({ stock: { withAccounts: stock.withLegacyStockCheckRows }, client });
+  const oneMonth = ["alpha", "beta"].map(token => legacyTokenCheckId(1, token));
+  const threeMonth = [legacyTokenCheckId(3, "alpha")];
+  const checker = checkerFor(f.stock);
+  assert.equal((await checker.startMany(oneMonth)).submitted, 2);
+  assert.equal((await checker.startMany(oneMonth)).skipped, 2);
+  await assert.rejects(checker.startMany([legacyTokenCheckId(3, "beta")]), { statusCode: 404 });
+  assert.equal((await checker.startMany(threeMonth)).submitted, 1);
+  assert.deepEqual(submissions, [["alpha", "beta"], ["alpha"]]);
+
+  await f.stock.shuffleLegacyStock(1, ["alpha", "beta"]);
+  const reopened = f.reopen();
+  await checkerFor(reopened).refresh();
+  assert.deepEqual((await reopened.listLegacyStockChecks()).map(({ duration, token, check }) => {
+    assert.ok(check.checkedAt);
+    assert.equal(check.jobId, undefined);
+    assert.equal(check.requestId, undefined);
+    return [duration, token, check.status];
+  }), [[1, "beta", "locked"], [1, "alpha", "valid"], [3, "alpha", "invalid"]]);
+  assert.deepEqual(f.readRegular().oneMonth, ["beta", "recovered| alpha"]);
+  assert.deepEqual(f.readRegular().threeMonth, ["alpha"]);
+});
+
+test("regular checks ignore late results when the account leaves stock and is later re-added", async () => {
+  const f = fixture();
+  f.seedRegular({ oneMonth: [], threeMonth: ["alpha"] });
+  const client = {
+    createTokenCheck: async () => "job",
+    getTokenCheck: async () => {
+      await f.stock.saveLegacyStock({ oneMonth: [], threeMonth: [] });
+      await f.stock.saveLegacyStock({ oneMonth: [], threeMonth: ["alpha"] });
+      return { status: "valid" };
+    }
+  };
+  const checker = createStockTokenChecker({ stock: { withAccounts: f.stock.withLegacyStockCheckRows }, client });
+  await checker.startMany([legacyTokenCheckId(3, "alpha")]);
+  await checker.refresh();
+  assert.deepEqual(await f.stock.listLegacyStockChecks(), []);
+  assert.deepEqual(f.readRegular(), { oneMonth: [], threeMonth: ["alpha"] });
+});
 
 test("regular stock shuffle persists across reopen and leaves Rotating accounts untouched", async () => {
   const f = fixture();

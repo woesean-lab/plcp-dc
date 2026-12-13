@@ -24,7 +24,7 @@ import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { createPublicBoostHumanizer, sanitizePublicBoostOrder } from "./public-boost-humanizer.mjs";
 import { canRetrySalta7BoostResult } from "../shared/boost-token-retry.mjs";
 import { createRocketJoiner, createRocketService, registerRocketRoutes } from "./rocket.mjs";
-import { createRotatingTokenChecker } from "./rotating-token-check.mjs";
+import { createRotatingTokenChecker, createStockTokenChecker } from "./rotating-token-check.mjs";
 import { diagnoseGuildJoinFailure, discordFailureDetails } from "./discord-join-diagnostics.mjs";
 import https from "node:https";
 import path from "node:path";
@@ -40,7 +40,7 @@ import { HttpsProxyAgent } from "https-proxy-agent";
 import pg from "pg";
 import { SocksProxyAgent } from "socks-proxy-agent";
 import WebSocket from "ws";
-import { createRotatingBoostStock } from "./rotating-boost-stock.mjs";
+import { createRotatingBoostStock, legacyTokenCheckId } from "./rotating-boost-stock.mjs";
 import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays, isRotatingAccountAvailable } from "../shared/rotating-duration.mjs";
 import { createRotatingBoostOnliner } from "./rotating-boost-onliner.mjs";
 import { planCommunityOnlinerDisconnect } from "./community-onliner-disconnect.mjs";
@@ -5932,6 +5932,10 @@ const rotatingBoostStock = createRotatingBoostStock({
 });
 
 const rotatingTokenChecker = createRotatingTokenChecker({ stock: rotatingBoostStock, client: salta7Client });
+const regularTokenChecker = createStockTokenChecker({
+  stock: { withAccounts: rotatingBoostStock.withLegacyStockCheckRows },
+  client: salta7Client
+});
 
 const rotatingBoostOnliner = createRotatingBoostOnliner({
   stock: rotatingBoostStock,
@@ -15544,6 +15548,29 @@ app.put("/api/dcord/boost-stock", requireSession, async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+app.get("/api/dcord/boost-stock/check-tokens", requireSession, async (_req, res, next) => {
+  try {
+    await regularTokenChecker.refresh();
+    res.set("Cache-Control", "no-store").json({ checks: await rotatingBoostStock.listLegacyStockChecks() });
+  } catch (error) { next(error); }
+});
+
+app.post("/api/dcord/boost-stock/check-tokens", requireSession, async (req, res, next) => {
+  try {
+    const { duration, tokens } = req.body ?? {};
+    if (duration !== 1 && duration !== 3) {
+      return res.status(400).json({ message: "A valid boost duration is required." });
+    }
+    if (!Array.isArray(tokens) || !tokens.length || tokens.length > 5000 || tokens.some(token => typeof token !== "string" || !token.trim())) {
+      return res.status(400).json({ message: "Select between 1 and 5000 stock tokens to check." });
+    }
+    await loadSalta7ApiKey();
+    res.set("Cache-Control", "no-store").status(202).json(
+      await regularTokenChecker.startMany(tokens.map(token => legacyTokenCheckId(duration, token)))
+    );
+  } catch (error) { next(error); }
 });
 
 app.post("/api/dcord/boost-stock/shuffle", requireSession, async (req, res, next) => {

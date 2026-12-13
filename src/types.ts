@@ -432,19 +432,27 @@ export interface BoostStock {
   threeMonth: number;
 }
 
+export interface BoostTokenCheck {
+  status: "submitting" | "running" | "valid" | "locked" | "invalid" | "error" | "unknown";
+  startedAt: string;
+  checkedAt?: string;
+  message?: string | null;
+  nitro?: boolean | null;
+  premiumType?: number | null;
+  nitroDays?: number | null;
+  boostFree?: number | null;
+  lockType?: string | null;
+}
+
+export interface RegularBoostTokenCheck {
+  duration: 1 | 3;
+  token: string;
+  check: BoostTokenCheck;
+}
+
 export interface RotatingBoostAccount {
   subscriptionMonths?: 1 | 3;
-  tokenCheck?: {
-    status: "submitting" | "running" | "valid" | "locked" | "invalid" | "error" | "unknown";
-    startedAt: string;
-    checkedAt?: string;
-    message?: string | null;
-    nitro?: boolean | null;
-    premiumType?: number | null;
-    nitroDays?: number | null;
-    boostFree?: number | null;
-    lockType?: string | null;
-  };
+  tokenCheck?: BoostTokenCheck;
   token?: string;
   id: string;
   redactedToken: string;

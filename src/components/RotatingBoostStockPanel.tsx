@@ -7,6 +7,7 @@ import { getRotatingSubscriptionDays, ROTATING_BUFFER_DAYS } from "../../shared/
 import type { BoostStock, RotatingBoostAccount } from "../types";
 import { Button } from "./ui/button";
 import { BoostStockStatus, boostStockOrderLink } from "./BoostStockStatus";
+import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton, boostTokenCheckLabel, isBoostTokenCheckPending } from "./BoostTokenCheckControls";
 import toast from "react-hot-toast";
 import { Input } from "./ui/input";
 import { RotatingStockRemoveDialog } from "./RotatingStockRemoveDialog";
@@ -15,9 +16,7 @@ const labels: Record<RotatingBoostAccount["status"], string> = {
   available: "Available", reserved: "Reserved", in_use: "In use", review: "Delivery issue", expired: "Expired / low time"
 };
 const formatDate = (value?: string | null) => value ? new Date(value).toLocaleString() : "—";
-const checking = (row: RotatingBoostAccount) => ["submitting", "running"].includes(row.tokenCheck?.status ?? "");
-const checkLabel = (row: RotatingBoostAccount) => checking(row) ? "Checking…" : ({ valid: "Valid", locked: "Locked", invalid: "Invalid", error: "Check failed", unknown: "Unconfirmed" }[row.tokenCheck?.status as string] ?? "Not checked");
-const checkTone = (row: RotatingBoostAccount) => checking(row) ? "accent" : row.tokenCheck?.status === "valid" ? "success" : ["invalid", "locked", "error"].includes(row.tokenCheck?.status ?? "") ? "danger" : "neutral";
+const checking = (row: RotatingBoostAccount) => isBoostTokenCheckPending(row.tokenCheck);
 
 export function RotatingBoostStockPanel({ search = "", accounts, availableOneMonth, availableThreeMonth, loading, error, onRefresh, onChange, onMove = moveBoostStockToRotating }: {
   search?: string;
@@ -53,9 +52,9 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableOneMon
     return () => window.clearInterval(timer);
   }, [hasPendingChecks, loading, onRefresh]);
 
-  async function checkAccounts(rows: RotatingBoostAccount[]) {
+  async function checkAccounts(rows: RotatingBoostAccount[], fromSelection = false) {
     if (actionLock.current || !rows.length) return;
-    actionLock.current = true; setAccountAction(rows.length === 1 ? rows[0].id : "bulk-check");
+    actionLock.current = true; setAccountAction(fromSelection ? "bulk-check" : rows[0].id);
     try {
       if (rows.length === 1) { await checkRotatingBoostToken(rows[0].id); toast.success("Token check queued."); }
       else {
@@ -152,7 +151,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableOneMon
       <div className="stock-selection-actions flex items-center">
         {selectedRows.length ? <>
           <Button size="xs" variant="ghost" disabled={accountAction !== null} onClick={() => setSelected([])}>Clear</Button>
-          <Button size="xs" variant="secondary" disabled={accountAction !== null || selectedRows.every(checking)} onClick={() => void checkAccounts(selectedRows)}>{accountAction === "bulk-check" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}Check selected ({selectedRows.length})</Button>
+          <BoostTokenCheckSelectedButton count={selectedRows.length} busy={accountAction === "bulk-check"} disabled={accountAction !== null || selectedRows.every(checking)} onCheck={() => void checkAccounts(selectedRows, true)} />
           <Button size="xs" variant="dangerGhost" disabled={accountAction !== null} onClick={() => openRemoval(selectedRows)}><Trash2 className="h-3.5 w-3.5" />Delete selected ({selectedRows.length})</Button>
         </> : null}
         <Button size="xs" variant="secondary" disabled={!exportRows.length || exportRows.some((row) => !row.token)} onClick={() => void copy(exportRows)}><Copy className="h-3.5 w-3.5" />{selectedRows.length ? "Copy selected" : "Copy visible"}</Button>
@@ -170,7 +169,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableOneMon
           </label>
           <div className="boost-current-order">{row.orderId ? <><Link target="_blank" rel="noopener noreferrer" to={boostStockOrderLink(row.orderId)} title={row.orderId}>{row.orderId}<ArrowUpRight className="h-3.5 w-3.5" /></Link><small>{row.serverName || row.serverId || "Server pending"}</small></> : <><span>Unassigned</span><small>{row.status === "available" ? "Ready for a new order" : "No current order"}</small></>}</div>
           <div className="boost-rotating-status"><BoostStockStatus tone={statusTone(row.status)}>{labels[row.status]}</BoostStockStatus>
-            <span title={row.tokenCheck?.message || (row.tokenCheck?.checkedAt ? "Checked " + formatDate(row.tokenCheck.checkedAt) : "Salta7 token check")}><BoostStockStatus tone={checkTone(row)}>{checking(row) ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />}{checkLabel(row)}</BoostStockStatus></span>
+            <BoostTokenCheckBadge check={row.tokenCheck} />
           </div>
           <div className="boost-time-left" title={row.customerEndsAt ? "Delivery ends " + formatDate(row.customerEndsAt) : "Delivery has not started"}>
             <strong>{row.customerEndsAt ? Math.max(0, Math.ceil((Date.parse(row.customerEndsAt) - Date.now()) / 86400_000)) + " days left" : "Delivery not started"}</strong>
@@ -188,7 +187,7 @@ export function RotatingBoostStockPanel({ search = "", accounts, availableOneMon
         </div>
         {expanded === row.id ? <div id={`boost-details-${row.id}`} className="boost-account-drawer">
           <div className="boost-rotating-details">
-            <div><small>Token check · Salta7</small><strong>{checkLabel(row)}</strong><span>{row.tokenCheck?.message || (row.tokenCheck?.checkedAt ? "Checked " + formatDate(row.tokenCheck.checkedAt) : "5 checks per token daily")}</span></div>
+            <div><small>Token check · Salta7</small><strong>{boostTokenCheckLabel(row.tokenCheck)}</strong><span>{row.tokenCheck?.message || (row.tokenCheck?.checkedAt ? "Checked " + formatDate(row.tokenCheck.checkedAt) : "5 checks per token daily")}</span></div>
             {row.tokenCheck?.nitro != null ? <div><small>Nitro</small><strong>{row.tokenCheck.nitro ? "Active" : "None"}</strong><span>{row.tokenCheck.nitroDays != null ? row.tokenCheck.nitroDays + " days left" : "—"}</span></div> : null}
             {row.tokenCheck?.boostFree != null ? <div><small>Free boost slots</small><strong>{row.tokenCheck.boostFree}</strong><span>At the last token check</span></div> : null}
             {row.tokenCheck?.lockType ? <div><small>Verification required</small><strong>{row.tokenCheck.lockType}</strong></div> : null}

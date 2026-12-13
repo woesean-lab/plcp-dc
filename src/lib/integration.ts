@@ -1,4 +1,4 @@
-import type { BoostStock, BoostTokenStockInput, BoostTokenStockSnapshot, CommunityDeliveryTransferPreview, CreateOrderPayload, CreateOrderResponse, OrderProvider, OrderStatusResponse, ReactionMemberCheckProgress, ReactionWorkspaceSummary, RotatingBoostAccount } from "../types";
+import type { BoostStock, BoostTokenStockInput, BoostTokenStockSnapshot, CommunityDeliveryTransferPreview, CreateOrderPayload, CreateOrderResponse, OrderProvider, OrderStatusResponse, ReactionMemberCheckProgress, ReactionWorkspaceSummary, RegularBoostTokenCheck, RotatingBoostAccount } from "../types";
 import { isBoostService, isCommunityService } from "./services";
 
 async function requestJson<T>(path: string, init: RequestInit = {}) {
@@ -531,6 +531,16 @@ export function saveBoostStock(stock: BoostTokenStockInput) {
 
 export function getBoostStockTokens() {
   return requestJson<BoostTokenStockSnapshot>("/api/dcord/boost-stock?includeTokens=true");
+}
+
+export function getBoostStockTokenChecks(signal?: AbortSignal) {
+  return requestJson<{ checks: RegularBoostTokenCheck[] }>("/api/dcord/boost-stock/check-tokens", { signal });
+}
+
+export function checkBoostStockTokens(duration: 1 | 3, tokens: string[]) {
+  return requestJson<{ queued: boolean; submitted: number; skipped: number }>("/api/dcord/boost-stock/check-tokens", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ duration, tokens })
+  });
 }
 
 export function getRotatingBoostStock() {

@@ -12215,6 +12215,7 @@
   .boost-workbench .stock-token-list > li { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 10px; }
   .boost-workbench .stock-token-index { display: none; }
   .boost-token-tools { gap: 6px; }
+  .boost-checked-token-tools { grid-column: 2 / -1; flex-wrap: wrap; }
   .boost-rotating-controls { padding: 0 16px 16px; }
   .boost-pool-actions { gap: 8px; }
   .boost-rotating-line { grid-template-columns: minmax(0, 1fr) auto; gap: 14px 10px; }
