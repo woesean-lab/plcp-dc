@@ -5,6 +5,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { createDiscordInviteReadGate, createDiscordInviteRateLimitError, discordInviteCooldownUntil } from "./discord-invite-read-gate.mjs";
+import { readDiscordInviteErrorBody } from "./discord-invite-error-body.mjs";
 import { describeDiscordAgeRestriction } from "../shared/discord-age-restriction.mjs";
 
 const source = ts.createSourceFile("index.mjs", fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -60,11 +61,18 @@ function reply(status, payload, headers) {
 function fixture(storage = fakeStorage(), { botToken = "", verifierToken, responses = [] } = {}) {
   const { state, pool } = storage;
   const calls = [];
+  const upstreamRateLimits = [];
+  const upstreamIpBlocks = [];
   let preview, errorHandler;
   const scope = {
     URL, AbortSignal, crypto, pool, inviteCooldownPool: pool, describeDiscordAgeRestriction, discordApiBase: apiBase,
     Date: class extends Date { static now() { return state.now; } },
-    createDiscordInviteReadGate: () => createDiscordInviteReadGate({ now: () => state.now }),
+    createDiscordInviteReadGate: () => createDiscordInviteReadGate({
+      now: () => state.now,
+      onUpstreamRateLimit: details => upstreamRateLimits.push(details),
+      onUpstreamIpBlock: details => upstreamIpBlocks.push(details)
+    }),
+    readDiscordInviteErrorBody,
     createDiscordInviteRateLimitError: (until, now = state.now) => createDiscordInviteRateLimitError(until, now),
     discordInviteCooldownUntil: (response, payload, now = state.now) => discordInviteCooldownUntil(response, payload, now),
     getCommunityOAuthConfig: async () => ({ botToken }),
@@ -82,6 +90,8 @@ function fixture(storage = fakeStorage(), { botToken = "", verifierToken, respon
   vm.runInNewContext(resolverSource, scope);
   return {
     calls,
+    upstreamRateLimits,
+    upstreamIpBlocks,
     resolve: (code, options) => scope.resolveDiscordInvite(code, options),
     checkAge: code => scope.checkDiscordOrderAgeRestriction(code),
     async preview(value, fresh = false, joinMethod, includeGuildChecks = false) {
@@ -93,6 +103,39 @@ function fixture(storage = fakeStorage(), { botToken = "", verifierToken, respon
     }
   };
 }
+
+test("a real invite 429 records its HTML error marker and honors Retry-After without another upstream call", async () => {
+  const html = '<html><head><title>Access denied | discord.com used Cloudflare to restrict access</title></head><body><div id="cf-error-details"><h1><span data-translate="error">Error</span><span>1015</span></h1><p>You are being rate limited</p><p>Private response text</p></div></body></html>';
+  const f = fixture(fakeStorage(), { botToken: "example", responses: [new Response(html, {
+    status: 429, headers: { "Content-Type": "text/html", "Retry-After": "3600", "CF-Ray": "a691325d3b1bfbe7-AMS" }
+  })] });
+
+  const first = await f.preview("limited-first", true, "create_invite");
+  const second = await f.preview("limited-second", true, "create_invite");
+  assert.equal(first.statusCode, 429);
+  assert.equal(second.statusCode, 429);
+  assert.equal(first.headers["Retry-After"], "3600");
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.upstreamRateLimits.length, 1);
+  assert.equal(f.upstreamRateLimits[0].cloudflareHtmlErrorCode, 1015);
+  assert.equal(f.upstreamRateLimits[0].rateLimitKind, "cloudflare-rate-limit");
+  assert.doesNotMatch(JSON.stringify(f.upstreamRateLimits), /Private response text|limited-first|example/);
+});
+
+test("an explicit Cloudflare IP-block page on invite HTTP 403 is logged without recording a 429", async () => {
+  const html = '<html><body><div id="cf-error-details"><h1><span data-translate="error">Error</span><span>1006</span></h1></div></body></html>';
+  const f = fixture(fakeStorage(), { botToken: "example", responses: [
+    new Response(html, { status: 403, headers: { "Content-Type": "text/html" } }),
+    reply(200, { guild })
+  ] });
+
+  assert.equal((await f.resolve("ip-blocked", { botToken: "example" })).guildId, guild.id);
+  assert.equal(f.upstreamRateLimits.length, 0);
+  assert.equal(f.upstreamIpBlocks.length, 1);
+  assert.equal(f.upstreamIpBlocks[0].upstreamStatus, 403);
+  assert.equal(f.upstreamIpBlocks[0].cloudflareHtmlErrorCode, 1006);
+  assert.equal(f.upstreamIpBlocks[0].rateLimitKind, "cloudflare-ip-block");
+});
 
 test("anonymous cooldown persists with fractional precision and stops requests from another replica", async () => {
   const storage = fakeStorage();

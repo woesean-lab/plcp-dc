@@ -11,6 +11,7 @@ import { createCommunityAccountProxies } from "./community-account-proxies.mjs";
 import { createBotAuthorizations, registerBotAuthorizations, BOT_AUTHORIZATION_STORAGE_SQL } from "./community-bot-authorizations.mjs";
 import { captureCommunityInviteRestriction, COMMUNITY_INVITE_RESTRICTION_DETAILS_PATTERN, getCommunityInviteRestrictionFailures, isDiscordGuildInviteLimited } from "../shared/community-invite-restriction.mjs";
 import { createDiscordInviteRateLimitError, createDiscordInviteReadGate, discordInviteCooldownUntil, DISCORD_INVITE_COOLDOWN_STORAGE_SQL } from "./discord-invite-read-gate.mjs";
+import { readDiscordInviteErrorBody } from "./discord-invite-error-body.mjs";
 import { normalizeCommunitySpeedProfile, getCommunitySpeedDelay, getCommunitySpeedPresetDelay } from "../shared/community-speed.mjs";
 import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceRunner, invokeReplacement, withOrderReplacementLock } from "./order-auto-replace.mjs";
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
@@ -533,7 +534,8 @@ const inviteCooldownPool = new Pool({ ...databaseOptions, max: 1 });
 const communityServerQueue = createCommunityServerQueue({ pool, leaseSeconds: communityWorkerLeaseSeconds });
 const discordInviteReadGate = createDiscordInviteReadGate({
   pool: inviteCooldownPool,
-  onUpstreamRateLimit: details => console.warn("Discord invite upstream 429", JSON.stringify(details))
+  onUpstreamRateLimit: details => console.warn("Discord invite upstream 429", JSON.stringify(details)),
+  onUpstreamIpBlock: details => console.warn("Discord invite upstream IP block", JSON.stringify(details))
 });
 
 pool.on("error", (error) => {
@@ -700,11 +702,14 @@ async function getCommunityOAuthConfig(order = null) {
 }
 
 async function requestDiscord(pathname, init = {}) {
-  return discordInviteReadGate.read(pathname, init, async (resolvedPath) => {
+  return discordInviteReadGate.read(pathname, init, async (resolvedPath, isInviteRead) => {
     const response = await fetch(`${discordApiBase}/${String(resolvedPath).replace(/^\/+/, "")}`, {
       ...init,
       signal: init.signal ?? AbortSignal.timeout(15_000)
     });
+    if (isInviteRead && (response.status === 429 || response.status === 403)) {
+      return { response, ...await readDiscordInviteErrorBody(response) };
+    }
     let nonJsonResponse = false;
     const payload = response.status === 204 ? null : await response.json().catch(() => {
       nonJsonResponse = true;

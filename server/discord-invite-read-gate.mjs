@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 const maxCachedReads = 512;
 const successfulReadTtlMs = 1_000;
 const unknownInviteTtlMs = 60_000;
+const cloudflareIpBlockCodes = new Set([1006, 1007, 1008, 1106]);
 
 export const DISCORD_INVITE_COOLDOWN_STORAGE_SQL = `
   CREATE TABLE IF NOT EXISTS discord_invite_auth_cooldowns (
@@ -31,6 +32,10 @@ function normalizeDiscordScope(value) {
   return ["user", "global", "shared"].includes(value) ? value : null;
 }
 
+function normalizeCloudflareErrorCode(value) {
+  return Number.isInteger(value) && value >= 1000 && value <= 1999 ? value : undefined;
+}
+
 function safeRateLimitSignals(details) {
   const signals = {};
   for (const key of ["discordGlobalHeader", "discordGlobalBody", "nonJsonResponse"]) {
@@ -41,20 +46,26 @@ function safeRateLimitSignals(details) {
   if (typeof details?.cloudflareRay === "string" && /^[a-f0-9]{16,32}(?:-[a-z]{3})?$/i.test(details.cloudflareRay)) {
     signals.cloudflareRay = details.cloudflareRay;
   }
-  if (Number.isInteger(details?.cloudflareErrorCode) && details.cloudflareErrorCode >= 1000 && details.cloudflareErrorCode <= 1999) {
-    signals.cloudflareErrorCode = details.cloudflareErrorCode;
+  const code = normalizeCloudflareErrorCode(details?.cloudflareErrorCode);
+  if (code !== undefined) signals.cloudflareErrorCode = code;
+  if (details?.responseType === "html" && details.nonJsonResponse === true
+    && (details.cloudflareHtmlErrorCode === 1015 || cloudflareIpBlockCodes.has(details.cloudflareHtmlErrorCode))) {
+    signals.cloudflareHtmlErrorCode = details.cloudflareHtmlErrorCode;
   }
   if (details?.cloudflareErrorOrigin === true) signals.cloudflareErrorOrigin = true;
+  if (details?.cloudflareErrorCodeConflict === true) signals.cloudflareErrorCodeConflict = true;
   return signals;
 }
 
-function upstreamRateLimitSignals({ response, payload, nonJsonResponse }) {
+function upstreamRateLimitSignals({ response, payload, nonJsonResponse, cloudflareHtmlErrorCode }) {
   const globalHeader = String(readHeader(response, "x-ratelimit-global") ?? "").trim().toLowerCase();
   const contentType = String(readHeader(response, "content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
   const responseType = !contentType ? undefined : contentType === "application/json" || contentType.endsWith("+json")
     ? "json" : ["text/html", "application/xhtml+xml"].includes(contentType) ? "html" : "other";
   const cloudflareType = String(readHeader(response, "cf-error-type") ?? "").trim();
   const cloudflareResponse = payload?.cloudflare_error === true;
+  const cloudflareHeaderCode = /^1\d{3}$/.test(cloudflareType) ? Number(cloudflareType) : undefined;
+  const cloudflareBodyCode = cloudflareResponse ? normalizeCloudflareErrorCode(payload.error_code) : undefined;
 
   return safeRateLimitSignals({
     discordGlobalHeader: globalHeader === "true" ? true : globalHeader === "false" ? false : undefined,
@@ -63,16 +74,49 @@ function upstreamRateLimitSignals({ response, payload, nonJsonResponse }) {
     responseType,
     nonJsonResponse,
     cloudflareRay: readHeader(response, "cf-ray"),
-    cloudflareErrorCode: /^1\d{3}$/.test(cloudflareType) ? Number(cloudflareType)
-      : cloudflareResponse ? payload.error_code : undefined,
-    cloudflareErrorOrigin: Boolean(String(readHeader(response, "cf-error-origin") ?? "").trim()) || cloudflareResponse
+    cloudflareErrorCode: cloudflareHeaderCode ?? cloudflareBodyCode,
+    cloudflareHtmlErrorCode,
+    cloudflareErrorOrigin: Boolean(String(readHeader(response, "cf-error-origin") ?? "").trim()) || cloudflareResponse,
+    cloudflareErrorCodeConflict: cloudflareHeaderCode !== undefined && cloudflareBodyCode !== undefined
+      && cloudflareHeaderCode !== cloudflareBodyCode
   });
+}
+
+function rateLimitKind(details) {
+  const { scope, discordGlobalHeader, discordGlobalBody, cloudflareErrorCode, cloudflareHtmlErrorCode } = details;
+  const global = [scope === "global" ? true : undefined, discordGlobalHeader, discordGlobalBody];
+  const signalsGlobal = global.includes(true);
+  const signalsRoute = scope === "user" || scope === "shared";
+  const cloudflareCode = cloudflareErrorCode ?? cloudflareHtmlErrorCode;
+  const signalsCloudflare = cloudflareCode !== undefined || details.cloudflareErrorOrigin === true;
+
+  if (details.cloudflareErrorCodeConflict || (signalsGlobal && (signalsRoute || global.includes(false)))
+    || (signalsCloudflare && (signalsGlobal || signalsRoute))
+    || (cloudflareErrorCode !== undefined && cloudflareHtmlErrorCode !== undefined && cloudflareErrorCode !== cloudflareHtmlErrorCode)) {
+    return "conflicting";
+  }
+
+  if (cloudflareIpBlockCodes.has(cloudflareCode)) return "cloudflare-ip-block";
+  if (cloudflareCode === 1015) return "cloudflare-rate-limit";
+  if (signalsCloudflare) return "cloudflare-error";
+  if (signalsGlobal) return details.authentication === "anonymous" ? "discord-global-ip" : "discord-global-authenticated";
+  if (scope === "user") return "discord-user";
+  if (scope === "shared") return "discord-shared";
+  return "unknown";
+}
+
+function reportUpstream(observer, details) {
+  try {
+    observer?.({ ...details });
+  } catch {
+    // An observation must not change the response or its cooldown.
+  }
 }
 
 function savedCooldownDetails(row) {
   const details = row.details;
   const receivedAt = typeof details?.receivedAt === "string" ? Date.parse(details.receivedAt) : NaN;
-  return {
+  const cooldown = {
     authentication: "authenticated",
     upstreamStatus: details?.upstreamStatus === 429 ? 429 : null,
     scope: normalizeDiscordScope(details?.scope),
@@ -84,6 +128,8 @@ function savedCooldownDetails(row) {
     resetEpochSeconds: parseSeconds(details?.resetEpochSeconds),
     ...safeRateLimitSignals(details)
   };
+  if (cooldown.upstreamStatus === 429) cooldown.rateLimitKind = rateLimitKind(cooldown);
+  return cooldown;
 }
 
 export function discordInviteCooldownUntil(response, payload, now = Date.now()) {
@@ -121,7 +167,7 @@ export function createDiscordInviteRateLimitError(until, now = Date.now()) {
     { statusCode: 429, retryAfterSeconds, expose: true });
 }
 
-export function createDiscordInviteReadGate({ now = Date.now, pool = null, onUpstreamRateLimit } = {}) {
+export function createDiscordInviteReadGate({ now = Date.now, pool = null, onUpstreamRateLimit, onUpstreamIpBlock } = {}) {
   const cache = new Map();
   const pending = new Map();
   const scopes = new Map();
@@ -188,8 +234,20 @@ export function createDiscordInviteReadGate({ now = Date.now, pool = null, onUps
           throw error;
         }
 
-        const value = await perform(canonicalPath);
+        const value = await perform(canonicalPath, true);
         const receivedAt = now();
+        if (value.response.status === 403 && onUpstreamIpBlock) {
+          const details = {
+            authentication: authorization ? "authenticated" : "anonymous",
+            upstreamStatus: 403,
+            scope: normalizeDiscordScope(readHeader(value.response, "x-ratelimit-scope")),
+            receivedAt: new Date(receivedAt).toISOString(),
+            ...upstreamRateLimitSignals(value)
+          };
+          if (rateLimitKind(details) === "cloudflare-ip-block") {
+            reportUpstream(onUpstreamIpBlock, { ...details, rateLimitKind: "cloudflare-ip-block" });
+          }
+        }
         scope.limitedUntil = discordInviteCooldownUntil(value.response, value.payload, receivedAt);
         scope.cooldown = null;
         if (scope.limitedUntil > receivedAt) {
@@ -206,6 +264,7 @@ export function createDiscordInviteReadGate({ now = Date.now, pool = null, onUps
             resetEpochSeconds: parseSeconds(readHeader(value.response, "x-ratelimit-reset")),
             ...(upstreamRateLimited ? upstreamRateLimitSignals(value) : {})
           };
+          if (upstreamRateLimited) scope.cooldown.rateLimitKind = rateLimitKind(scope.cooldown);
           if (pool && authorization && upstreamRateLimited) {
             await pool.query(
               `INSERT INTO discord_invite_auth_cooldowns (scope_key, limited_until, details)
@@ -215,13 +274,7 @@ export function createDiscordInviteReadGate({ now = Date.now, pool = null, onUps
               [scopeKey, new Date(scope.limitedUntil), JSON.stringify(scope.cooldown)]
             ).catch(error => console.error("Could not persist Discord invite cooldown:", error instanceof Error ? error.message : error));
           }
-          if (upstreamRateLimited) {
-            try {
-              onUpstreamRateLimit?.({ ...scope.cooldown });
-            } catch {
-              // An observation must not change the response or its cooldown.
-            }
-          }
+          if (upstreamRateLimited) reportUpstream(onUpstreamRateLimit, scope.cooldown);
         }
         const unknownInvite = value.response.status === 404 && value.payload?.code === 10006;
         if (value.response.ok || unknownInvite) {

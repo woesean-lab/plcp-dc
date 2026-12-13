@@ -75,7 +75,8 @@ test("a cached wait identifies its upstream response without recording credentia
       retryAfterHeaderSeconds: 76515,
       retryAfterBodySeconds: 76514.5,
       resetAfterSeconds: 15,
-      resetEpochSeconds: null
+      resetEpochSeconds: null,
+      rateLimitKind: "discord-shared"
     }
   });
 
@@ -126,7 +127,8 @@ test("only real upstream 429s report allowlisted diagnostics once", async () => 
     responseType: "json",
     cloudflareRay: "89ab01cd23ef4567-IST",
     cloudflareErrorCode: 1015,
-    cloudflareErrorOrigin: true
+    cloudflareErrorOrigin: true,
+    rateLimitKind: "conflicting"
   });
   assert.doesNotMatch(JSON.stringify(seen), /private|authorization|scope_key/i);
 });
@@ -146,9 +148,97 @@ test("a Ray ID alone does not show error origin, while a structured Cloudflare e
   assert.equal(events[0].nonJsonResponse, true);
   assert.equal(Object.hasOwn(events[0], "cloudflareErrorOrigin"), false);
   assert.equal(Object.hasOwn(events[0], "cloudflareErrorCode"), false);
+  assert.equal(events[0].rateLimitKind, "unknown");
   assert.equal(Object.hasOwn(events[1], "cloudflareRay"), false);
   assert.equal(events[1].cloudflareErrorCode, 1015);
   assert.equal(events[1].cloudflareErrorOrigin, true);
+  assert.equal(events[1].rateLimitKind, "cloudflare-rate-limit");
+});
+
+test("Discord scope and global signals classify the response without guessing a counting key", async () => {
+  const bot = { headers: { Authorization: "Bot example" } };
+  const cases = [
+    [bot, { global: false }, { "X-RateLimit-Scope": "user" }, "discord-user"],
+    [bot, { global: false }, { "X-RateLimit-Scope": "shared" }, "discord-shared"],
+    [bot, { global: true }, { "X-RateLimit-Scope": "global", "X-RateLimit-Global": "true" }, "discord-global-authenticated"],
+    [bot, { global: true }, {}, "discord-global-authenticated"],
+    [{}, {}, { "X-RateLimit-Global": "true" }, "discord-global-ip"],
+    [{}, { global: false }, {}, "unknown"],
+    [bot, { global: false }, { "X-RateLimit-Scope": "global" }, "conflicting"],
+    [bot, { global: true }, { "X-RateLimit-Global": "false" }, "conflicting"],
+    [bot, {}, { "X-RateLimit-Scope": "user", "CF-Error-Origin": "edge" }, "conflicting"],
+    [bot, { cloudflare_error: true, error_code: 1015 }, { "CF-Error-Type": "1006" }, "conflicting"],
+    [bot, {}, { "CF-Error-Origin": "edge" }, "cloudflare-error"]
+  ];
+  for (const [options, payload, headers, expected] of cases) {
+    let rateLimit;
+    const gate = createDiscordInviteReadGate({ now: () => 1_000, onUpstreamRateLimit: details => { rateLimit = details; } });
+    await gate.read("invites/example", options, async () => reply(429, payload, headers));
+    assert.equal(rateLimit.rateLimitKind, expected, JSON.stringify({ headers, payload }));
+  }
+});
+
+test("only recognized Cloudflare HTML markers distinguish an explicit IP block from a rate rule", async () => {
+  const cases = [
+    [1006, {}, "cloudflare-ip-block"],
+    [1007, {}, "cloudflare-ip-block"],
+    [1008, {}, "cloudflare-ip-block"],
+    [1106, {}, "cloudflare-ip-block"],
+    [1015, { "CF-Error-Type": "1015" }, "cloudflare-rate-limit"],
+    [1015, { "CF-Error-Type": "1006" }, "conflicting"],
+    [1234, {}, "unknown"],
+    ["1015", {}, "unknown"]
+  ];
+  for (const [cloudflareHtmlErrorCode, headers, expected] of cases) {
+    let rateLimit;
+    const gate = createDiscordInviteReadGate({ now: () => 1_000, onUpstreamRateLimit: details => { rateLimit = details; } });
+    await gate.read("invites/example", {}, async () => ({
+      ...reply(429, {}, { "Content-Type": "text/html", ...headers }), nonJsonResponse: true, cloudflareHtmlErrorCode
+    }));
+    assert.equal(rateLimit.rateLimitKind, expected);
+    if (expected === "unknown") assert.equal(Object.hasOwn(rateLimit, "cloudflareHtmlErrorCode"), false);
+    else assert.equal(rateLimit.cloudflareHtmlErrorCode, cloudflareHtmlErrorCode);
+  }
+});
+
+test("invite 403s report only explicit Cloudflare IP blocks without starting a cooldown", async () => {
+  const reports = [];
+  const rateLimits = [];
+  const pool = { async query(sql) {
+    assert.match(sql, /^SELECT /);
+    return { rows: [] };
+  } };
+  const gate = createDiscordInviteReadGate({
+    now: () => 1_000,
+    pool,
+    onUpstreamIpBlock: details => reports.push(details),
+    onUpstreamRateLimit: details => rateLimits.push(details)
+  });
+  const auth = { headers: { Authorization: "Bot private-token" } };
+  const htmlHeaders = { "Content-Type": "text/html", "CF-Ray": "123456789abcdef0-IST" };
+  const read = value => gate.read("invites/private-code", auth, async () => value);
+  await read({ ...reply(403, {}, htmlHeaders), nonJsonResponse: true });
+  await read({ ...reply(403, {}, htmlHeaders), nonJsonResponse: true, cloudflareHtmlErrorCode: 1015 });
+  await read({ ...reply(403, {}, { ...htmlHeaders, "CF-Error-Type": "1015" }), nonJsonResponse: true, cloudflareHtmlErrorCode: 1006 });
+  assert.equal(reports.length, 0);
+
+  const banned = { ...reply(403, {}, htmlHeaders), nonJsonResponse: true, cloudflareHtmlErrorCode: 1106 };
+  assert.strictEqual(await read(banned), banned);
+  assert.deepEqual(reports, [{
+    authentication: "authenticated",
+    upstreamStatus: 403,
+    scope: null,
+    receivedAt: new Date(1_000).toISOString(),
+    nonJsonResponse: true,
+    responseType: "html",
+    cloudflareRay: "123456789abcdef0-IST",
+    cloudflareHtmlErrorCode: 1106,
+    rateLimitKind: "cloudflare-ip-block"
+  }]);
+  assert.equal(rateLimits.length, 0);
+  assert.doesNotMatch(JSON.stringify(reports), /private|authorization|scope_key/i);
+  assert.equal(await gate.readAuthenticatedCooldown("private-token"), null);
+  assert.equal((await read(reply())).response.status, 200);
 });
 
 test("authenticated invite cooldowns persist across gates without affecting other credentials", { skip: !existsSync(pgRuntime) }, async t => {
@@ -180,7 +270,8 @@ test("authenticated invite cooldowns persist across gates without affecting othe
       retryAfterHeaderSeconds: 70_590,
       retryAfterBodySeconds: null,
       resetAfterSeconds: null,
-      resetEpochSeconds: null
+      resetEpochSeconds: null,
+      rateLimitKind: "unknown"
     }
   };
   await assert.rejects(replica.read("invites/different-code", authorization, blocked), expected);
@@ -202,14 +293,13 @@ test("authenticated invite cooldowns persist across gates without affecting othe
 
   await pool.query("UPDATE discord_invite_auth_cooldowns SET details = details || $1::jsonb WHERE scope_key = $2", [
     JSON.stringify({
-      upstreamStatus: "untrusted-value", scope: "upstream-private-data", retryAt: "2099-01-01",
+      scope: "upstream-private-data", retryAt: "2099-01-01", rateLimitKind: "cloudflare-ip-block",
       discordGlobalBody: false, cloudflareRay: "unsafe-upstream-private-data", cloudflareErrorOrigin: "edge-private-data",
       authorization: "private-token", invite: "private-code"
     }), stored.rows[0].scope_key
   ]);
   assert.deepEqual(await replica.readAuthenticatedCooldown("private-token"), {
     ...expected.inviteCooldown,
-    upstreamStatus: null,
     discordGlobalBody: false
   });
 
@@ -271,10 +361,13 @@ test("the response cache evicts older entries when it reaches its limit", async 
 
 test("other routes and non-GET invite requests retain their path and bypass the gate", async () => {
   const gate = createDiscordInviteReadGate();
-  const perform = async path => path;
-  assert.equal(await gate.read("/guilds/example", {}, perform), "/guilds/example");
-  assert.equal(await gate.read("/invites/example?with_counts=false", { method: "POST" }, perform), "/invites/example?with_counts=false");
-  assert.equal(await gate.read("invites/example", { method: "delete" }, perform), "invites/example");
+  const perform = async (...args) => args;
+  assert.deepEqual(await gate.read("/guilds/example", {}, perform), ["/guilds/example"]);
+  assert.deepEqual(await gate.read("/invites/example?with_counts=false", { method: "POST" }, perform), ["/invites/example?with_counts=false"]);
+  assert.deepEqual(await gate.read("invites/example", { method: "delete" }, perform), ["invites/example"]);
+  let inviteArgs;
+  await gate.read("invites/example", {}, async (...args) => { inviteArgs = args; return reply(); });
+  assert.deepEqual(inviteArgs, ["invites/example?with_counts=true", true]);
 });
 
 test("retry intervals retain fractional precision and take priority over reset headers", () => {
