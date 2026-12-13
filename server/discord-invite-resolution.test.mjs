@@ -18,7 +18,8 @@ const resolverSource = [
   "discordInviteResolutionCache", "discordInviteResolutionPending", "discordInviteResolutionCacheTtlMs",
   "discordInviteResolutionStaleTtlMs", "discordInviteNotFoundTtlMs", "discordInviteReadGate", "discordInviteRateLimitedUntil",
   "DISCORD_INVITE_FLAG_APPLICATION_BYPASS", "isDiscordGuildId", "extractDiscordInviteCode", "normalizeDiscordGuildName", "hashToken",
-  "resolveDiscordInviteWithBot", "createDiscordInviteNotFoundError", "persistDiscordInviteResolution", "resolveDiscordInvite", "resolveCreateInviteOrderTarget",
+  "resolveDiscordInviteWithBot", "createDiscordInviteNotFoundError", "persistDiscordInviteResolution",
+  "isVerifiedDiscordInviteResolution", "resolveDiscordInvite", "resolveCreateInviteOrderTarget",
   "resolveDiscordInviteFromWebPage", "readDiscordOrderGuild", "checkDiscordOrderAgeRestriction", "hasCommunityApplyToJoin", "requestDiscord"
 ].map(declaration).join("\n") + "\n"
   + appCall("post", args => args[0]?.text === "/api/discord/resolve") + "\n"
@@ -33,6 +34,11 @@ function fakeStorage() {
   const state = { now: startedAt, limitedUntil: 0, cooldownWrites: 0, cache };
   const result = row => row ? { rowCount: 1, rows: [row] } : { rowCount: 0, rows: [] };
   const query = async (sql, args) => {
+    if (sql.includes("pg_advisory_lock") && state.beforeInviteLock) {
+      const beforeLock = state.beforeInviteLock;
+      state.beforeInviteLock = null;
+      await beforeLock();
+    }
     if (sql.includes("pg_advisory_") || sql.includes("FROM tracked_orders")) return result();
     if (sql.includes("FROM discord_invite_resolution_cache")) return result(cache.get(args[0]));
     if (sql.includes("INSERT INTO discord_invite_resolution_cache")) {
@@ -285,6 +291,21 @@ test("Create Invite can reuse a recently verified guild while unknown or stale i
   storage.state.now = +cached.expires_at;
   assert.equal((await f.preview("verified", true, "create_invite")).statusCode, 429);
   assert.equal(f.calls.length, 3);
+});
+
+test("Create Invite reuses a verification saved by another replica while waiting for the lock", async () => {
+  const storage = fakeStorage();
+  const first = fixture(storage, { botToken: "example", responses: [reply(200, { guild })] });
+  const second = fixture(storage, { botToken: "example", responses: [reply(200, { ...guild, guild }), reply(200, guild)] });
+  storage.state.beforeInviteLock = async () => {
+    assert.equal((await first.preview("shared-invite")).body.guildId, guild.id);
+  };
+
+  const result = await second.preview("shared-invite", true, "create_invite");
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.body.guildId, guild.id);
+  assert.deepEqual(first.calls.map(call => call.url), [`${apiBase}/invites/shared-invite?with_counts=true`]);
+  assert.deepEqual(second.calls.map(call => call.url), [`${apiBase}/guilds/${guild.id}`]);
 });
 
 test("conversion checks use one matching guild read for age and join applications during invite cooldown", async () => {

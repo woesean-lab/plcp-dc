@@ -306,7 +306,11 @@ async function persistDiscordInviteResolution(queryable, inviteCode, resolved, {
   return mergedResolution;
 }
 
-async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, botToken = "", requireCurrent = false } = {}) {
+function isVerifiedDiscordInviteResolution(resolution) {
+  return resolution?.apiVerified === true && isDiscordGuildId(resolution.guildId);
+}
+
+async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, botToken = "", requireCurrent = false, reuseVerifiedCache = false } = {}) {
   const inviteCode = extractDiscordInviteCode(inviteValue);
   if (!inviteCode) {
     const error = new Error("Enter a Discord server ID or invite link.");
@@ -315,10 +319,10 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, bot
   }
 
   let cached = discordInviteResolutionCache.get(inviteCode);
-  if (cached?.expiresAt > Date.now() && cached.value?.notFound) throw createDiscordInviteNotFoundError();
+  if (!reuseVerifiedCache && cached?.expiresAt > Date.now() && cached.value?.notFound) throw createDiscordInviteNotFoundError();
   if (!requireCurrent && cached?.expiresAt > Date.now() && (!allowWebFallback || cached.value?.guildName)) return cached.value;
   const hasUsableStaleResult = () => !requireCurrent && cached?.staleUntil > Date.now();
-  const pendingKey = `${inviteCode}:${allowWebFallback}:${requireCurrent}:${botToken ? hashToken(botToken) : "public"}`;
+  const pendingKey = `${inviteCode}:${allowWebFallback}:${requireCurrent}:${reuseVerifiedCache}:${botToken ? hashToken(botToken) : "public"}`;
   const existingRequest = discordInviteResolutionPending.get(pendingKey);
   if (existingRequest) return existingRequest;
 
@@ -346,8 +350,11 @@ async function resolveDiscordInvite(inviteValue, { allowWebFallback = false, bot
         };
         cached = persisted;
         discordInviteResolutionCache.set(inviteCode, persisted);
-        if (persisted.expiresAt > Date.now() && persisted.value?.notFound) throw createDiscordInviteNotFoundError();
-        if (!requireCurrent && persisted.expiresAt > Date.now() && (!allowWebFallback || persisted.value?.guildName)) return persisted.value;
+        if (persisted.expiresAt > Date.now()) {
+          if (persisted.value?.notFound) throw createDiscordInviteNotFoundError();
+          if (reuseVerifiedCache && isVerifiedDiscordInviteResolution(persisted.value)) return persisted.value;
+          if (!requireCurrent && (!allowWebFallback || persisted.value?.guildName)) return persisted.value;
+        }
       }
 
       const trackedInvite = requireCurrent ? null : await lockClient.query(
@@ -510,10 +517,10 @@ async function resolveCreateInviteOrderTarget(target, botToken) {
     const cached = rows[0];
     if (new Date(cached?.expires_at).getTime() > Date.now()) {
       if (cached.payload?.notFound) throw createDiscordInviteNotFoundError();
-      if (cached.payload?.apiVerified === true && isDiscordGuildId(cached.payload.guildId)) return cached.payload;
+      if (isVerifiedDiscordInviteResolution(cached.payload)) return cached.payload;
     }
   }
-  return resolveDiscordInvite(target, { botToken, requireCurrent: true });
+  return resolveDiscordInvite(target, { botToken, requireCurrent: true, reuseVerifiedCache: true });
 }
 
 const databaseOptions = {
