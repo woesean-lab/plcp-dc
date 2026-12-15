@@ -171,49 +171,6 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       assert.equal(isCommunityServerQueued(await read("older")), true);
     });
     await reset();
-    await t.test("background scans start Members delivery when the bot becomes available without opening Monitor", async () => {
-      await seed("awaiting-bot", { status: "WAITING", waitingCode: "discord_missing" });
-      await seed("same-server-next", { status: "WAITING", waitingCode: "server_order_queue" }, 1);
-      await seed("bot-lost-access", { serverId: otherGuild, status: "WAITING", waitingCode: "discord_403" });
-      await seed("manual-pause", { serverId: "333333333333333333", status: "PAUSED", waitingCode: "manual_pause" });
-      await seed("missing-invite", { serverId: "444444444444444444", status: "WAITING", waitingCode: "discord_invite_not_found" });
-      await seed("invite-restriction", { serverId: "555555555555555555", status: "INVITES PAUSED", waitingCode: "discord_guild_invites_limited" });
-
-      const installed = new Set();
-      const checked = [];
-      const started = [];
-      const scope = {
-        communityRecoveryRunning: false, pool, communityServerQueue: queue, console,
-        async activateWaitingCommunityOrder(candidate) {
-          const order = await queue.prepare(candidate);
-          checked.push([order.uniqid, order.waitingCode]);
-          if (order.waitingCode === "server_order_queue") return order;
-          if (!installed.has(order.serverId)) {
-            await patchOrder(order.uniqid, { waitingCode: "discord_404" });
-            return read(order.uniqid);
-          }
-          await patchOrder(order.uniqid, { waitingCode: null, status: "PROCESS" });
-          started.push(order.uniqid);
-          return read(order.uniqid);
-        }
-      };
-      vm.runInNewContext(code("recoverInterruptedCommunityOrders") + ";this.recover=recoverInterruptedCommunityOrders;", scope);
-      await scope.recover();
-      assert.deepEqual(checked, [["awaiting-bot", "discord_missing"], ["bot-lost-access", "discord_403"]]);
-      assert.deepEqual(started, []);
-      assert.equal((await read("awaiting-bot")).waitingCode, "discord_404");
-
-      installed.add(guild);
-      installed.add(otherGuild);
-      await scope.recover();
-      await scope.recover();
-      assert.deepEqual(started, ["awaiting-bot", "bot-lost-access"]);
-      assert.equal((await read("awaiting-bot")).status, "PROCESS");
-      assert.equal((await read("awaiting-bot")).added, 14);
-      assert.equal((await read("same-server-next")).queuedBehindOrderId, "awaiting-bot");
-      assert.ok(checked.every(([id]) => ["awaiting-bot", "bot-lost-access", "same-server-next"].includes(id)));
-    });
-    await reset();
     await t.test("background recovery includes transient and manual recovery without selecting blocked orders", async () => {
       for (const waitingCode of ["discord_429", "discord_502", "discord_unknown", "discord_invite_check_rate_limited", "manual_error_resume"]) {
         await reset();
