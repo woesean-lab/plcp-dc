@@ -51,8 +51,8 @@ import { isCommunityDeliverySettled } from "../shared/community-delivery-state.m
 import { authorizeCommunityStockAccount, getReusableAuthorizationGatewayUser, onlinerAuthorizationRouteKey, pruneStockAuthProxyPool, validateStockAuthProxy } from "./community-stock-authorization.mjs";
 import { getActiveStockHumanizerJob, getLatestStockHumanizerJob, pruneHumanizerJobs, stopHumanizerJob } from "./humanizer-job-control.mjs";
 import { createCommunityOrderCategoryTransferHandler } from "./community-order-category-transfer.mjs";
-import { createCommunityServerQueue, COMMUNITY_SERVER_QUEUE_SQL } from "./community-server-queue.mjs";
-import { canRecoverCreateInviteFromStoredGuild, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
+import { communityBotAccessWaitingCodes, createCommunityServerQueue, COMMUNITY_SERVER_QUEUE_SQL } from "./community-server-queue.mjs";
+import { canRecoverBotOrderFromStoredGuild, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
 import { describeDiscordAgeRestriction, DISCORD_AGE_RESTRICTION_MESSAGE } from "../shared/discord-age-restriction.mjs";
 import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
@@ -10675,7 +10675,11 @@ const readDeliveryTransferSettings = registerDeliveryTransferSettings(app, {
 });
 const resolveManagedCommunityBot = createManagedBotResolver({ getSharedConfig: getCommunityOAuthConfig, loadPoolConfig: communityBotPool.load });
 const botsOnliner = createBotsOnliner({ pool, encrypt: encryptCredential, decrypt: decryptCredential,
-  resolveBot: resolveManagedCommunityBot, onError: () => console.error("Bots Onliner background operation failed.") });
+  resolveBot: resolveManagedCommunityBot,
+  loadDeliveryOrders: communityServerQueue.waitingForBot,
+  resolveDeliveryBot: getCommunityOAuthConfig,
+  onDeliveryGuildAvailable: (order, botId, guild) => activateWaitingCommunityOrder(order, { botGuild: { botId, guild } }),
+  onError: () => console.error("Bots Onliner background operation failed.") });
 registerBotsOnliner(app, requireSession, botsOnliner);
 registerBotAuthorizations(app, requireSession, botAuthorizations);
 registerBotSync(app, requireSession, botSync);
@@ -12738,7 +12742,7 @@ function pauseCommunityActivationForInvalidInvite(order, details = communityInva
 }
 
 function isCommunityRecoveryDeferred(order) {
-  if (order.waitingCode === COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE && canRecoverCreateInviteFromStoredGuild(order)) return false;
+  if (order.waitingCode === COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE && canRecoverBotOrderFromStoredGuild(order)) return false;
   return Number.isFinite(order.recoveryRetryAt) && order.recoveryRetryAt > Date.now();
 }
 
@@ -12752,8 +12756,15 @@ function deferCommunityInviteRecovery(order, error) {
   });
 }
 
-async function activateWaitingCommunityOrder(order) {
+async function activateWaitingCommunityOrder(order, { botGuild, statusRead = false } = {}) {
   if (!order || order.provider !== "community") return order;
+  const isWaitingForBot = current => current.status === "WAITING" && communityBotAccessWaitingCodes.includes(current.waitingCode)
+    && isDiscordGuildId(String(current.botApplicationId ?? ""))
+    && getCommunityOrderJoinMethod(current) !== "directly";
+  const matchesBotGuild = current => isWaitingForBot(current)
+    && current.botApplicationId === botGuild.botId && current.serverId === botGuild.guild.id;
+  if (botGuild && !matchesBotGuild(order)) return order;
+  if (statusRead && isWaitingForBot(order)) return order;
   if (order.waitingCode === "discord_invite_not_found") {
     return ["WAITING", "RECOVERING"].includes(String(order.status).toUpperCase())
       ? pauseCommunityActivationForInvalidInvite(order) : order;
@@ -12793,18 +12804,25 @@ async function activateWaitingCommunityOrder(order) {
     }
   }
   const activationStatus = String(order.status ?? "").toUpperCase();
-  if (!["WAITING", "RECOVERING"].includes(activationStatus)) return order;
+  if (!["WAITING", "RECOVERING"].includes(activationStatus)
+    || !isDiscordGuildId(String(order.serverId ?? "").trim())) return order;
 
   order = await communityServerQueue.prepare(order);
+  if (botGuild && !matchesBotGuild(order)) return order;
+  if (statusRead && isWaitingForBot(order)) return order;
   if (order.waitingCode === "discord_invite_not_found" || order.waitingCode === "server_order_queue"
     || !["WAITING", "RECOVERING"].includes(String(order.status).toUpperCase()) || isCommunityRecoveryDeferred(order)) return order;
 
   const isRecovering = String(order.status).toUpperCase() === "RECOVERING";
 
   const latestConfig = await getCommunityOAuthConfig(order);
+  if (botGuild && latestConfig.clientId !== botGuild.botId) return order;
   const targetGuildId = String(order.serverId ?? "").trim();
   const joinMethod = getCommunityOrderJoinMethod(order);
-  if (joinMethod !== "directly" && latestConfig.configured && isDiscordGuildId(targetGuildId)) {
+  if (!isDiscordGuildId(targetGuildId)) return order;
+  const checksBotAccess = joinMethod !== "directly";
+  if (checksBotAccess) {
+    if (!latestConfig.configured) return order;
     const currentBotInvite = createCommunityBotInvite(latestConfig, targetGuildId, joinMethod);
     if (order.botInvite !== currentBotInvite || order.botApplicationId !== latestConfig.clientId) {
       const refreshed = await updateWaitingCommunityActivation(order, {
@@ -12815,48 +12833,26 @@ async function activateWaitingCommunityOrder(order) {
           : "Checking the currently configured Members bot in the target server."
       });
       if (refreshed.status !== order.status || refreshed.serverInvite !== order.serverInvite || refreshed.waitingCode !== order.waitingCode
+        || refreshed.serverId !== order.serverId || refreshed.botApplicationId !== latestConfig.clientId
         || isCommunityRecoveryDeferred(refreshed)) return refreshed;
       order = refreshed;
     }
   }
 
   const lastCheckAt = activateWaitingCommunityOrder.lastChecks?.get(order.uniqid) ?? 0;
-  if (Date.now() - lastCheckAt < 5_000) return order;
-  if (!activateWaitingCommunityOrder.lastChecks) activateWaitingCommunityOrder.lastChecks = new Map();
-  activateWaitingCommunityOrder.lastChecks.set(order.uniqid, Date.now());
-
+  if (!botGuild && Date.now() - lastCheckAt < 5_000) return order;
   let resolved = null;
   let storedGuildAccess = null;
   const targetConfig = normalizeCommunityOAuthConfig({ ...latestConfig, guildId: targetGuildId });
   const poolGrantUserIds = targetConfig.poolBotId && joinMethod === "create_invite" ? await communityBotPool.grantUserIds(targetConfig.poolBotId) : [];
-  const hasStoredGuildId = isDiscordGuildId(targetGuildId);
-  const shouldUseStoredGuildRecovery = joinMethod !== "directly" && targetConfig.configured && hasStoredGuildId;
-  // Create Invite verifies the destination at creation and delivers through the saved guild ID.
-  const useStoredGuildForCreateInvite = joinMethod === "create_invite" && hasStoredGuildId;
-  if (shouldUseStoredGuildRecovery && !useStoredGuildForCreateInvite && order.serverInvite && order.activationVerifiedInvite !== order.serverInvite
-    && !isDiscordGuildId(String(order.serverInvite).trim()) && extractDiscordInviteCode(order.serverInvite)) {
-    let currentInvite;
-    try {
-      currentInvite = await resolveDiscordInviteWithBot(order.serverInvite, targetConfig.botToken);
-    } catch (error) {
-      if (error?.code === "discord_invite_not_found") return pauseCommunityActivationForInvalidInvite(order);
-      if (error?.statusCode === 429) return deferCommunityInviteRecovery(order, error);
-      throw error;
-    }
-    if (currentInvite?.guildId && currentInvite.guildId !== targetGuildId) {
-      return pauseCommunityActivationForInvalidInvite(order, "The Discord invite opens a different server. Enter a new invite for this order's server.");
-    }
-    if (currentInvite?.guildId === targetGuildId) {
-      const verified = await updateWaitingCommunityActivation(order, { activationVerifiedInvite: order.serverInvite });
-      if (verified.status !== order.status || verified.serverInvite !== order.serverInvite || verified.waitingCode !== order.waitingCode
-        || isCommunityRecoveryDeferred(verified)) return verified;
-      order = verified;
-    }
-  }
-  if (shouldUseStoredGuildRecovery) {
+  if (!activateWaitingCommunityOrder.lastChecks) activateWaitingCommunityOrder.lastChecks = new Map();
+  activateWaitingCommunityOrder.lastChecks.set(order.uniqid, Date.now());
+  // Bot-based orders already resolved their destination when they were created.
+  if (checksBotAccess) {
     const attempts = isRecovering ? 3 : 1;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const access = await checkCommunityBotDirectGuildAccess(targetConfig, targetGuildId).catch(() => null);
+      const access = botGuild ? { accessible: true, payload: botGuild.guild }
+        : await checkCommunityBotDirectGuildAccess(targetConfig, targetGuildId).catch(() => null);
       storedGuildAccess = access;
       if (access?.accessible) {
         resolved = {
@@ -12881,7 +12877,7 @@ async function activateWaitingCommunityOrder(order) {
       if (attempt < attempts - 1) await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
-  if (!resolved && shouldUseStoredGuildRecovery) {
+  if (!resolved && checksBotAccess) {
     const status = Number(storedGuildAccess?.status) || 0;
     const botUnavailable = [401, 403, 404].includes(status);
     const retryAt = status === 429 || status === 408 || status >= 500 || !status
@@ -12906,8 +12902,7 @@ async function activateWaitingCommunityOrder(order) {
   }
   try {
     let verifiedServerInfo = null;
-    if (joinMethod === "directly" && isDiscordGuildId(targetGuildId) && order.serverInvite
-      && !isDiscordGuildId(String(order.serverInvite).trim())) {
+    if (!checksBotAccess && order.serverInvite && !isDiscordGuildId(String(order.serverInvite).trim())) {
       verifiedServerInfo = order.activationVerifiedInvite === order.serverInvite
         ? { guildId: targetGuildId, guildName: order.serverName, approximateMemberCount: order.serverMemberCount }
         : await resolveDiscordInviteWithBot(order.serverInvite, targetConfig.botToken)
@@ -12916,7 +12911,7 @@ async function activateWaitingCommunityOrder(order) {
         return pauseCommunityActivationForInvalidInvite(order, "The Discord invite opens a different server. Enter a new invite for this order's server.");
       }
     }
-    resolved ??= await resolveConfiguredCommunityInvite(useStoredGuildForCreateInvite ? targetGuildId : order.serverInvite, {
+    resolved ??= await resolveConfiguredCommunityInvite(order.serverInvite, {
       joinMethod, configOverride: order.customBot ? latestConfig : null, resolvedServerInfo: verifiedServerInfo
     });
   } catch (error) {
@@ -12984,7 +12979,7 @@ async function activateWaitingCommunityOrder(order) {
     const locked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [order.uniqid]);
     const current = locked.rows[0]?.payload;
     if (!current || current.provider !== "community" || current.serverInvite !== order.serverInvite || current.serverId !== order.serverId
-      || (useStoredGuildForCreateInvite && current.botApplicationId !== order.botApplicationId)
+      || (checksBotAccess && current.botApplicationId !== order.botApplicationId)
       || current.waitingCode === "discord_invite_not_found" || isCommunityRecoveryDeferred(current)
       || !["WAITING", "RECOVERING"].includes(String(current.status).toUpperCase())) {
       await client.query("COMMIT");
@@ -13172,7 +13167,7 @@ async function recoverInterruptedCommunityOrders() {
         console.error(`Could not resume Members order ${order.uniqid}:`, error instanceof Error ? error.message : error);
       }
     }
-    // No Monitor or admin polling is needed to advance a server's queue.
+    // Continue interrupted deliveries and existing server queues.
     for (const order of await communityServerQueue.waiting()) {
       try { await activateWaitingCommunityOrder(order); }
       catch (error) { console.error("Members server queue recovery failed:", error instanceof Error ? error.message : error); }
@@ -13307,6 +13302,7 @@ function sanitizePublicCommunityOrder(order) {
   order = hideCommunityLeaveInformation(order);
   // Customer history has counts only; raw assignments belong to the admin view.
   const { reactionRequests: _reactionRequests, inviteRestriction: _inviteRestriction, activationVerifiedInvite: _activationVerifiedInvite,
+    backgroundBotAccessAttempts: _backgroundBotAccessAttempts, backgroundBotAccessNextAt: _backgroundBotAccessNextAt,
     queuedBehindOrderId, ...publicOrder } = order;
   const showQueueMonitor = order.provider === "community" && String(order.status).toUpperCase() === "WAITING"
     && order.waitingCode === "server_order_queue" && typeof queuedBehindOrderId === "string"
@@ -13435,7 +13431,7 @@ app.get("/api/community/orders/:uniqid/status", requireSession, async (req, res,
       return res.status(404).json({ message: "Members order could not be found." });
     }
     payload = await recoverCommunityGuildRestrictionOrder(payload);
-    payload = await activateWaitingCommunityOrder(payload);
+    payload = await activateWaitingCommunityOrder(payload, { statusRead: true });
     payload = await reconcileCommunityPendingJoinResults(payload);
     payload = await hydrateCommunityOrderAvatars(payload);
     payload = await hydrateCommunityOrderCategories(payload);
@@ -15106,7 +15102,7 @@ async function pollPublicCommunityOrderStreams() {
       let livePayload = row.payload;
       if (["WAITING", "RECOVERING"].includes(String(livePayload?.status ?? "").toUpperCase()) && !communityRestrictionChecks.has(row.uniqid)) {
         try {
-          livePayload = await activateWaitingCommunityOrder(livePayload);
+          livePayload = await activateWaitingCommunityOrder(livePayload, { statusRead: true });
         } catch (error) {
           console.error(`Community monitor bot check failed for ${row.uniqid}:`, error instanceof Error ? error.message : error);
         }
@@ -15199,7 +15195,7 @@ app.get("/api/public/orders/:uniqid/status", async (req, res, next) => {
     let trackedPayload = tracked.rows[0]?.payload;
     if (trackedPayload && typeof trackedPayload === "object" && !Array.isArray(trackedPayload) && trackedPayload.provider === "community") {
       trackedPayload = await recoverCommunityGuildRestrictionOrder(trackedPayload);
-      trackedPayload = await activateWaitingCommunityOrder(trackedPayload);
+      trackedPayload = await activateWaitingCommunityOrder(trackedPayload, { statusRead: true });
       trackedPayload = await reconcileCommunityPendingJoinResults(trackedPayload);
       trackedPayload = await hydrateCommunityOrderAvatars(trackedPayload);
       trackedPayload = await hydrateCommunityOrderCategories(trackedPayload);

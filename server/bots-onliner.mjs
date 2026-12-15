@@ -3,6 +3,7 @@ import { createBotGateway } from "./bot-onliner-gateway.mjs";
 
 const KEY = "bots_onliner_proxies";
 const LOCK = 1746203914; // Separate from the Members Onliner advisory lock.
+const deliveryIdleMs = 60_000;
 export const BOTS_ONLINER_SQL = `CREATE TABLE IF NOT EXISTS bots_onliner_accounts (
   client_id TEXT PRIMARY KEY, revision TEXT NOT NULL, encrypted_value TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -34,7 +35,8 @@ export function parseBotProxies(input) {
   }))];
 }
 
-export function createBotsOnliner({ pool, encrypt, decrypt, resolveBot, gateway = createBotGateway, now = Date.now, onError = () => {} }) {
+export function createBotsOnliner({ pool, encrypt, decrypt, resolveBot, gateway = createBotGateway, now = Date.now, onError = () => {},
+  loadDeliveryOrders, resolveDeliveryBot, onDeliveryGuildAvailable }) {
   const entries = new Map();
   let lockClient = null, timer = null, ticking = null, closed = false, version = 0;
   const decode = row => ({ ...JSON.parse(decrypt(row.encrypted_value)), revision: row.revision });
@@ -112,6 +114,22 @@ export function createBotsOnliner({ pool, encrypt, decrypt, resolveBot, gateway 
     SELECT client_id,revision,$3::jsonb,NOW() FROM bots_onliner_accounts WHERE client_id=$1 AND revision=$2
     ON CONFLICT (client_id) DO UPDATE SET revision=EXCLUDED.revision,payload=EXCLUDED.payload,updated_at=NOW()`,
   [account.clientId, account.revision, JSON.stringify(state)]);
+  function dispatchDeliveryGuild(entry, guild) {
+    if (closed || !lockClient || entries.get(entry.account.clientId) !== entry || entry.transport.getGuild(guild.id) !== guild) return;
+    for (const order of entry.waiting.get(guild.id) ?? []) {
+      if (entry.notified.get(order.uniqid) === guild) continue;
+      entry.notified.set(order.uniqid, guild);
+      void Promise.resolve().then(() => {
+        if (!closed && lockClient && entries.get(entry.account.clientId) === entry && entry.transport.getGuild(guild.id) === guild) {
+          return onDeliveryGuildAvailable(order, entry.account.clientId, guild);
+        }
+        if (entry.notified.get(order.uniqid) === guild) entry.notified.delete(order.uniqid);
+      }).catch(error => {
+        if (entry.notified.get(order.uniqid) === guild) entry.notified.delete(order.uniqid);
+        onError(error);
+      });
+    }
+  }
   function stopConnections() { for (const entry of entries.values()) entry.transport.stop(); entries.clear(); }
   async function runTick() {
     if (closed) return;
@@ -132,18 +150,73 @@ export function createBotsOnliner({ pool, encrypt, decrypt, resolveBot, gateway 
       catch (error) { stopConnections(); if (lockClient === owner) { lockClient = null; owner.release(true); } throw error; }
       const epoch = version;
       const accounts = (await pool.query("SELECT * FROM bots_onliner_accounts ORDER BY client_id")).rows.map(decode);
+      const registered = new Set(accounts.map(account => account.clientId));
+      const ordersByBot = new Map();
+      const deliveryOrders = await loadDeliveryOrders?.() ?? [];
+      for (const order of deliveryOrders) {
+        const clientId = order.botApplicationId;
+        if (!ordersByBot.has(clientId)) ordersByBot.set(clientId, []);
+        ordersByBot.get(clientId).push(order);
+      }
+      const automaticBots = [...ordersByBot].filter(([clientId]) => !registered.has(clientId));
+      const botProxies = automaticBots.length ? await proxies() : [];
+      for (const [clientId, orders] of automaticBots) {
+        const order = orders[0];
+        const entry = entries.get(clientId);
+        const previous = entry?.account;
+        let bot;
+        try {
+          bot = previous?.orderId === order.uniqid && entry.transport.snapshot().connectionState !== "error"
+            ? previous : await resolveDeliveryBot(order);
+        } catch (error) {
+          onError(error);
+          continue;
+        }
+        if (bot?.clientId !== clientId || !bot.botToken) continue;
+        const proxyUrl = botProxies.includes(previous?.proxyUrl) ? previous.proxyUrl : choose(botProxies, accounts);
+        accounts.push({ clientId, botToken: bot.botToken, proxyUrl, orderId: order.uniqid, idleUntil: now() + deliveryIdleMs });
+      }
+      for (const [clientId, entry] of entries) {
+        // Reuse the session if another order arrives shortly after delivery starts.
+        if (!registered.has(clientId) && !ordersByBot.has(clientId) && entry.account.idleUntil > now()) {
+          accounts.push(entry.account);
+        }
+      }
       if (closed || owner !== lockClient || epoch !== version) return;
       const ids = new Set(accounts.map(account => account.clientId));
       for (const [id, entry] of entries) if (!ids.has(id)) { entry.transport.stop(); entries.delete(id); }
       for (const account of accounts) {
         if (closed || owner !== lockClient || epoch !== version) return;
-        let entry = entries.get(account.clientId);
-        if (entry?.revision !== account.revision) {
-          entry?.transport.stop();
-          const transport = gateway(account, { publish: state => { void persist(account, state).catch(() => {}); } });
-          entry = { revision: account.revision, transport }; entries.set(account.clientId, entry); transport.start();
+        const waiting = new Map();
+        const pendingIds = new Set();
+        for (const order of ordersByBot.get(account.clientId) ?? []) {
+          if (!waiting.has(order.serverId)) waiting.set(order.serverId, []);
+          waiting.get(order.serverId).push(order);
+          pendingIds.add(order.uniqid);
         }
-        await persist(account, entry.transport.snapshot());
+        let entry = entries.get(account.clientId);
+        if (!entry || entry.account.revision !== account.revision
+          || entry.account.botToken !== account.botToken || entry.account.proxyUrl !== account.proxyUrl) {
+          entry?.transport.stop();
+          const registeredAccount = registered.has(account.clientId);
+          const next = { account, waiting, notified: new Map(), transport: null };
+          next.transport = gateway(account, {
+            publish: registeredAccount ? state => { void persist(account, state).catch(() => {}); } : undefined,
+            presenceStatus: registeredAccount ? "online" : "invisible",
+            onGuildAvailable: onDeliveryGuildAvailable ? guild => dispatchDeliveryGuild(next, guild) : undefined
+          });
+          entries.set(account.clientId, next);
+          entry = next;
+          entry.transport.start();
+        }
+        entry.account = account;
+        entry.waiting = waiting;
+        for (const id of entry.notified.keys()) if (!pendingIds.has(id)) entry.notified.delete(id);
+        for (const guildId of waiting.keys()) {
+          const guild = entry.transport.getGuild?.(guildId);
+          if (guild) dispatchDeliveryGuild(entry, guild);
+        }
+        if (registered.has(account.clientId)) await persist(account, entry.transport.snapshot());
       }
     } catch (error) { onError(error); }
   }

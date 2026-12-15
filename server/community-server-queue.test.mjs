@@ -171,6 +171,25 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       assert.equal(isCommunityServerQueued(await read("older")), true);
     });
     await reset();
+    await t.test("bot-wait orders are enrolled for Gateway events and omitted from periodic recovery", async () => {
+      const botApplicationId = "888888888888888888";
+      const waiting = { status: "WAITING", waitingCode: "discord_missing", botApplicationId };
+      await seed("create-invite", { ...waiting, joinMethod: "create_invite" });
+      await seed("experimental", { ...waiting, serverId: otherGuild, joinMethod: "experimental_join", waitingCode: "discord_404" });
+      await seed("direct", { ...waiting, joinMethod: "directly" });
+      await seed("invalid-server", { ...waiting, serverId: "invalid" });
+      await seed("invalid-bot", { ...waiting, botApplicationId: "invalid" });
+      await seed("paused", { ...waiting, status: "PAUSED" });
+      await seed("cooldown", { ...waiting, recoveryRetryAt: Date.now() + 60_000 });
+      assert.deepEqual((await queue.waitingForBot()).map(order => order.uniqid), ["create-invite", "experimental"]);
+      const attempted = [];
+      const scope = { communityRecoveryRunning: false, pool, communityServerQueue: queue, console,
+        activateWaitingCommunityOrder: async order => attempted.push(order.uniqid) };
+      vm.runInNewContext(code("recoverInterruptedCommunityOrders") + ";this.recover=recoverInterruptedCommunityOrders;", scope);
+      await scope.recover();
+      assert.deepEqual(attempted, []);
+    });
+    await reset();
     await t.test("background recovery includes transient and manual recovery without selecting blocked orders", async () => {
       for (const waitingCode of ["discord_429", "discord_502", "discord_unknown", "discord_invite_check_rate_limited", "manual_error_resume"]) {
         await reset();
@@ -196,7 +215,7 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["recovering", "other-recovery"]);
     });
     await reset();
-    await t.test("Create Invite recovery can verify its saved guild during an invite-only backoff", async () => {
+    await t.test("bot order recovery can verify its saved guild during an invite-only backoff", async () => {
       const inviteBackoff = { status: "RECOVERING", waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, recoveryRetryAt: Date.now() + 60_000, added: 0 };
       await seed("create-invite", { ...inviteBackoff, joinMethod: "create_invite" });
       await seed("follower", { status: "WAITING", waitingCode: "server_order_queue" }, 1);
@@ -206,14 +225,15 @@ test("same-server queue PostgreSQL integration", { skip: !fs.existsSync(runtime)
       await seed("invalid-guild", { ...inviteBackoff, joinMethod: "create_invite", serverId: "invalid" });
       await seed("legacy", { ...inviteBackoff, serverId: "555555555555555555" });
 
-      assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["create-invite"]);
+      assert.deepEqual((await queue.waiting()).map(order => order.uniqid), ["create-invite", "experimental"]);
       assert.equal((await queue.prepare(await read("follower"))).queuedBehindOrderId, "create-invite");
       assert.equal((await read("create-invite")).added, 0);
     });
     await reset();
-    await t.test("requeue only clears obsolete invite backoff for Create Invite recovery", async () => {
+    await t.test("requeue only clears obsolete invite backoff for bot access recovery", async () => {
       const cases = [
         { joinMethod: "create_invite", waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, clearBackoff: true },
+        { joinMethod: "experimental_join", waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, clearBackoff: true },
         { joinMethod: "create_invite", waitingCode: "discord_429", clearBackoff: false },
         { joinMethod: "directly", waitingCode: COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, clearBackoff: false }
       ];

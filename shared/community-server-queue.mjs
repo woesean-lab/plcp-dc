@@ -6,7 +6,8 @@ export function isCommunityServerQueued(order) {
     && String(order.status ?? "").toUpperCase() === "WAITING";
 }
 
-export function canRecoverCreateInviteFromStoredGuild(order) {
+export function canRecoverBotOrderFromStoredGuild(order) {
   return order?.provider === "community" && order.status === "RECOVERING"
-    && order.joinMethod === "create_invite" && /^\d{17,20}$/.test(String(order.serverId ?? "").trim());
+    && ["create_invite", "experimental_join"].includes(order.joinMethod)
+    && /^\d{17,20}$/.test(String(order.serverId ?? "").trim());
 }

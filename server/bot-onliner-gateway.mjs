@@ -3,10 +3,12 @@ import { HttpsProxyAgent } from "https-proxy-agent";
 import { SocksProxyAgent } from "socks-proxy-agent";
 
 // A bot-only transport. It has no dependency on the Members Onliner runtime.
-export function createBotGateway(account, { publish, Socket = WebSocket, agent = value => value.startsWith("socks")
+export function createBotGateway(account, { publish, onGuildAvailable, presenceStatus = "online", Socket = WebSocket, agent = value => value.startsWith("socks")
   ? new SocksProxyAgent(value) : new HttpsProxyAgent(value), timers = globalThis, random = Math.random } = {}) {
   let socket, heartbeat, deadline, retry, stopped = false, acknowledged = true;
   let sequence = null, sessionId = null, resumeUrl = null, attempts = 0;
+  let identityVerified = false;
+  const guilds = new Map();
   let state = { connectionState: "connecting", lastError: null };
   const update = (connectionState, lastError = null) => {
     state = { connectionState, lastError };
@@ -21,7 +23,7 @@ export function createBotGateway(account, { publish, Socket = WebSocket, agent =
     update(attempts ? "reconnecting" : "connecting");
     let url = "wss://gateway.discord.gg/?v=10&encoding=json";
     if (sessionId && Number.isInteger(sequence) && resumeUrl) url = resumeUrl;
-    const active = new Socket(url, { agent: agent(account.proxyUrl), handshakeTimeout: 20000 });
+    const active = new Socket(url, { ...(account.proxyUrl ? { agent: agent(account.proxyUrl) } : {}), handshakeTimeout: 20000 });
     let retryDelay = 0;
     socket = active;
     acknowledged = true;
@@ -52,11 +54,14 @@ export function createBotGateway(account, { publish, Socket = WebSocket, agent =
         };
         scheduleBeat(Math.floor(random() * interval));
         if (sessionId && Number.isInteger(sequence) && resumeUrl) send(6, { token: account.botToken, session_id: sessionId, seq: sequence });
-        else send(2, {
-          token: account.botToken, intents: 0,
-          properties: { os: process.platform, browser: "Pulcip Bots", device: "Pulcip Bots" },
-          presence: { since: null, activities: [], status: "online", afk: false }
-        });
+        else {
+          identityVerified = false;
+          send(2, {
+            token: account.botToken, intents: onGuildAvailable ? 1 : 0, // GUILDS
+            properties: { os: process.platform, browser: "Pulcip Bots", device: "Pulcip Bots" },
+            presence: { since: null, activities: [], status: presenceStatus, afk: false }
+          });
+        }
       } else if (frame.op === 11) acknowledged = true;
       else if (frame.op === 1) { acknowledged = false; send(1, sequence); }
       else if (frame.op === 7) active.close(4000, "Bot Gateway reconnect");
@@ -70,6 +75,8 @@ export function createBotGateway(account, { publish, Socket = WebSocket, agent =
           active.close(1000, "Bot identity mismatch");
           return;
         }
+        guilds.clear();
+        identityVerified = true;
         sessionId = frame.d?.session_id || null;
         try {
           const parsed = new URL(frame.d?.resume_gateway_url);
@@ -80,6 +87,22 @@ export function createBotGateway(account, { publish, Socket = WebSocket, agent =
         update("connected");
       } else if (frame.op === 0 && frame.t === "RESUMED") {
         attempts = 0; timers.clearTimeout(deadline); deadline = null; update("connected");
+      } else if (frame.op === 0 && identityVerified && onGuildAvailable) {
+        const guildId = String(frame.d?.id ?? "");
+        if (!/^\d{17,20}$/.test(guildId)) return;
+        if (frame.t === "GUILD_DELETE" || (frame.t === "GUILD_CREATE" && frame.d?.unavailable === true)) {
+          guilds.delete(guildId);
+        } else if (frame.t === "GUILD_CREATE" || frame.t === "GUILD_UPDATE") {
+          const existing = guilds.get(guildId);
+          const guild = existing ?? { id: guildId };
+          for (const key of ["name", "features", "incidents_data", "member_count", "approximate_member_count"]) {
+            if (Object.hasOwn(frame.d, key)) guild[key] = frame.d[key];
+          }
+          if (!existing && frame.t === "GUILD_CREATE") {
+            guilds.set(guildId, guild);
+            onGuildAvailable(guild);
+          }
+        }
       }
     });
     active.on("error", () => {
@@ -114,6 +137,7 @@ export function createBotGateway(account, { publish, Socket = WebSocket, agent =
   return {
     start() { try { open(); } catch { stopped = true; update("error", "The bot proxy connection could not be started."); } },
     snapshot: () => ({ ...state }),
+    getGuild: guildId => state.connectionState === "connected" ? guilds.get(guildId) : undefined,
     stop() {
       stopped = true; clearConnectionTimers(); timers.clearTimeout(retry);
       const active = socket; socket = null;

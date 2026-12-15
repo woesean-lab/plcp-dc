@@ -10,7 +10,7 @@ const proxy1 = "socks5://user:pass@one.example:1080", proxy2 = "http://two.examp
 const pgRuntime = new URL("../output/category-transfer-test/node_modules/@electric-sql/pglite/dist/index.js", import.meta.url);
 const databaseTest = { skip: !fs.existsSync(pgRuntime) };
 const encrypt = value => Buffer.from(value).toString("base64"), decrypt = value => Buffer.from(value, "base64").toString();
-async function fixture() {
+async function fixture(overrides = {}) {
   const { PGlite } = await import(pgRuntime.href);
   const db = new PGlite();
   await db.exec(`CREATE TABLE app_settings (setting_key TEXT PRIMARY KEY,encrypted_value TEXT NOT NULL,updated_at TIMESTAMPTZ DEFAULT NOW()); ${BOTS_ONLINER_SQL}`);
@@ -42,13 +42,16 @@ async function fixture() {
     return client;
   } };
   const gateway = (account, options) => {
+    const guilds = new Map();
     const transport = { account, state: { connectionState: "connecting", lastError: null }, stopped: false,
       start() {}, stop() { this.stopped = true; }, snapshot() { return this.state; },
+      getGuild: guildId => guilds.get(guildId),
+      guildAvailable(guild) { guilds.set(guild.id, guild); options.onGuildAvailable?.(guild); },
       publish(connectionState, lastError = null) { this.state = { connectionState, lastError }; options.publish(this.state); }
     };
     transports.push(transport); return transport;
   };
-  const deps = { pool, encrypt, decrypt, resolveBot: async clientId => ({ clientId, botToken: `bot-token-${clientId}` }), gateway, now: () => clock, onError: error => errors.push(error) };
+  const deps = { pool, encrypt, decrypt, resolveBot: async clientId => ({ clientId, botToken: `bot-token-${clientId}` }), gateway, now: () => clock, onError: error => errors.push(error), ...overrides };
   const service = createBotsOnliner(deps);
   return { db, service, deps, transports, errors, calls, members, setClock: value => { clock = value; },
     cleanup: async () => { await service.stop(); await db.close(); } };
@@ -113,7 +116,49 @@ test("two web instances share a bot-only advisory lock and hand over independent
   } finally { await second.stop(); await f.cleanup(); }
 });
 
-function gatewayFixture() {
+test("waiting deliveries automatically subscribe their assigned bot and reuse an existing Bots Onliner connection", databaseTest, async () => {
+  const guildId = "333333333333333333";
+  const waiting = { uniqid: "pending", botApplicationId: id, serverId: guildId };
+  let orders = [waiting];
+  const received = [];
+  const f = await fixture({
+    loadDeliveryOrders: async () => orders,
+    resolveDeliveryBot: async order => ({ clientId: order.botApplicationId, botToken: `bot-token-${order.botApplicationId}` }),
+    onDeliveryGuildAvailable: (order, clientId, guild) => received.push([order.uniqid, clientId, guild.id])
+  });
+  try {
+    await f.service.tick();
+    assert.equal(f.transports.length, 1);
+    assert.equal(f.transports[0].account.clientId, id);
+    assert.deepEqual(await f.service.status(), { bots: [] });
+    f.transports[0].guildAvailable({ id: other });
+    await Promise.resolve();
+    assert.deepEqual(received, []);
+    const guild = { id: guildId };
+    f.transports[0].guildAvailable(guild);
+    f.transports[0].guildAvailable(guild);
+    await Promise.resolve();
+    assert.deepEqual(received, [["pending", id, guildId]]);
+
+    await f.service.saveProxies(proxy1);
+    await f.service.tick();
+    await f.service.connect(id);
+    await f.service.tick();
+    assert.equal(f.transports.filter(transport => !transport.stopped).length, 1);
+    const registered = f.transports.at(-1);
+    assert.equal(registered.account.proxyUrl, proxy1);
+    orders = [];
+    await f.service.tick();
+    registered.guildAvailable({ id: guildId });
+    orders = [{ ...waiting, uniqid: "later" }];
+    await f.service.tick();
+    assert.equal(f.transports.at(-1), registered);
+    assert.deepEqual(received, [["pending", id, guildId], ["later", id, guildId]]);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.cleanup(); }
+});
+
+function gatewayFixture(onGuildAvailable) {
   const sockets = [], pending = new Set(), changes = [];
   class Socket extends EventEmitter {
     static OPEN = 1;
@@ -125,7 +170,7 @@ function gatewayFixture() {
   const timers = { setTimeout(callback, delay) { const task = { callback, delay, unref() {} }; pending.add(task); return task; }, clearTimeout(task) { pending.delete(task); } };
   const transport = createBotGateway({ clientId: id, botToken: "bot-only-token", proxyUrl: proxy1 }, {
     Socket, timers, agent: proxy => { assert.equal(proxy, proxy1); return "bot-proxy-agent"; }, random: () => 0,
-    publish: state => changes.push(state)
+    publish: state => changes.push(state), onGuildAvailable
   });
   const emit = (socket, frame) => socket.emit("message", JSON.stringify(frame));
   return { sockets, pending, changes, transport, emit };
@@ -145,6 +190,36 @@ test("bot transport sends only bot IDENTIFY, handles heartbeats and resumes its 
   socket.close(1006); [...f.pending].find(task => task.delay === 1000).callback();
   f.emit(f.sockets[1], { op: 10, d: { heartbeat_interval: 45000 } });
   assert.deepEqual(f.sockets[1].sent[0], { op: 6, d: { token: "bot-only-token", session_id: "bot-session", seq: 42 } });
+  f.transport.stop();
+});
+
+test("bot transport receives available guilds only after verifying the Gateway bot identity", () => {
+  const seen = [], guildId = "333333333333333333";
+  const f = gatewayFixture(guild => seen.push(guild));
+  f.transport.start();
+  const socket = f.sockets[0];
+  f.emit(socket, { op: 10, d: { heartbeat_interval: 45000 } });
+  assert.equal(socket.sent[0].d.intents, 1);
+  f.emit(socket, { op: 0, t: "GUILD_CREATE", d: { id: guildId } });
+  assert.deepEqual(seen, []);
+  f.emit(socket, { op: 0, t: "READY", s: 1, d: { user: { id, bot: true },
+    session_id: "bot-session", resume_gateway_url: "wss://gateway.discord.gg/" } });
+  f.emit(socket, { op: 0, t: "GUILD_CREATE", s: 2, d: { id: guildId, unavailable: true } });
+  assert.deepEqual(seen, []);
+  f.emit(socket, { op: 0, t: "GUILD_CREATE", s: 3, d: { id: guildId, name: "Example", features: [], members: [{}] } });
+  f.emit(socket, { op: 0, t: "GUILD_CREATE", s: 4, d: { id: guildId, name: "Example" } });
+  assert.deepEqual(seen, [{ id: guildId, name: "Example", features: [] }]);
+  assert.equal(f.transport.getGuild(guildId), seen[0]);
+  f.emit(socket, { op: 0, t: "GUILD_DELETE", s: 5, d: { id: guildId } });
+  assert.equal(f.transport.getGuild(guildId), undefined);
+  socket.close(1006);
+  [...f.pending].find(task => task.delay === 1000).callback();
+  f.emit(f.sockets[1], { op: 10, d: { heartbeat_interval: 45000 } });
+  assert.equal(f.sockets[1].sent[0].op, 6);
+  f.emit(f.sockets[1], { op: 0, t: "GUILD_CREATE", s: 6, d: { id: guildId } });
+  f.emit(f.sockets[1], { op: 0, t: "RESUMED", s: 7 });
+  assert.equal(seen.length, 2);
+  assert.equal(f.transport.getGuild(guildId), seen[1]);
   f.transport.stop();
 });
 

@@ -367,6 +367,13 @@ Kayitli proxy korunur; havuzdan cikarilirsa yalnizca ilgili bot baska bir bot
 proxy'sine gecirilir. Botlar bagliyken havuz tamamen temizlenemez. Disconnect
 botun kendi profilini kaldirir; uye stoklari ve siparis atamalari korunur.
 
+Bot eklenmesini bekleyen Members siparisleri atanmis botun Gateway oturumunu
+dinler. Bot hedef sunucuya eristiginde gelen `GUILD_CREATE` olayi teslimati
+sunucu sirasina alir. Monitor'un acik olmasi gerekmez. Sistem botun eklenip
+eklenmedigini kontrol etmek icin Discord'a periyodik REST sorgusu gondermez.
+Var olan Bots Onliner oturumu yeniden kullanilir. Gecici teslimat oturumlari
+varsa Bot proxies havuzunu kullanir. Havuz bossa dogrudan Gateway'e baglanir.
+
 Kontroller: `node --test server/bots-onliner.test.mjs tools/bot-onliner-controls.test.mjs`.
 
 Gerekli ortam degiskenleri `.env.example` dosyasinda listelenmistir.

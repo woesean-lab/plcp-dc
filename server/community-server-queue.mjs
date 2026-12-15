@@ -1,6 +1,7 @@
-import { canRecoverCreateInviteFromStoredGuild, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, COMMUNITY_SERVER_QUEUE_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
+import { canRecoverBotOrderFromStoredGuild, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, COMMUNITY_SERVER_QUEUE_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
 
 const pending = ["PROCESS", "RECOVERING", "WAITING", "PAUSED", "INVITES PAUSED"];
+export const communityBotAccessWaitingCodes = ["discord_missing", "discord_403", "discord_404"];
 const recoverableWaitingCodes = ["server_queue_ready", "server_restart_resume", "manual_error_resume", "discord_unknown", "discord_408", "discord_429", COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE];
 const missingInviteCode = "discord_invite_not_found";
 const missingInviteStatuses = ["PAUSED", "WAITING", "RECOVERING"];
@@ -19,6 +20,9 @@ export const COMMUNITY_SERVER_QUEUE_SQL = `
     ON tracked_orders ((payload->>'serverId'), created_at, uniqid)
     WHERE payload->>'provider' = 'community'
       AND UPPER(payload->>'status') IN ('PROCESS', 'RECOVERING', 'WAITING', 'PAUSED', 'INVITES PAUSED');
+  CREATE INDEX IF NOT EXISTS community_waiting_bot_orders_idx
+    ON tracked_orders ((payload->>'botApplicationId'), created_at, uniqid)
+    WHERE payload->>'provider' = 'community' AND payload->>'status' = 'WAITING';
 `;
 
 export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
@@ -53,7 +57,7 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
       }
       let next = order;
       if (head && (head !== orderId || (queueIfBusy && lease?.live)) && ["PROCESS", "RECOVERING", "WAITING"].includes(String(order.status).toUpperCase())) {
-        const clearInviteBackoff = order.waitingCode === COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE && canRecoverCreateInviteFromStoredGuild(order);
+        const clearInviteBackoff = order.waitingCode === COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE && canRecoverBotOrderFromStoredGuild(order);
         next = {
           ...order,
           status: "WAITING",
@@ -91,6 +95,16 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
   }
   return {
     prepare: async (order, client = null, transactionOpen = false) => !order || order.provider !== "community" ? order : (await enter(order.uniqid, null, client, false, transactionOpen)).order ?? order,
+    async waitingForBot() {
+      const result = await pool.query(`SELECT payload FROM tracked_orders WHERE payload->>'provider' = 'community'
+        AND payload->>'status' = 'WAITING' AND payload->>'waitingCode' = ANY($1::text[])
+        AND payload->>'botApplicationId' ~ '^[0-9]{17,20}$' AND payload->>'serverId' ~ '^[0-9]{17,20}$'
+        AND LOWER(BTRIM(COALESCE(payload->>'joinMethod', ''))) <> 'directly'
+        AND CASE WHEN jsonb_typeof(payload->'recoveryRetryAt') = 'number'
+          THEN (payload->>'recoveryRetryAt')::numeric <= EXTRACT(EPOCH FROM NOW()) * 1000 ELSE TRUE END
+        ORDER BY payload->>'botApplicationId', created_at, uniqid`, [communityBotAccessWaitingCodes]);
+      return result.rows.map(row => row.payload);
+    },
     acquire: (orderId, ownerToken, queueIfBusy = false) => enter(orderId, ownerToken, null, queueIfBusy),
     async renew(serverId, orderId, ownerToken) {
       const result = await pool.query(`UPDATE community_server_delivery_leases
@@ -132,7 +146,7 @@ export function createCommunityServerQueue({ pool, leaseSeconds = 60 }) {
       ) queued
       WHERE (queued.payload->>'status' = 'RECOVERING'
         AND queued.payload->>'waitingCode' = $3
-        AND queued.payload->>'joinMethod' = 'create_invite'
+        AND queued.payload->>'joinMethod' IN ('create_invite', 'experimental_join')
         AND BTRIM(queued.payload->>'serverId') ~ '^[0-9]{17,20}$')
       OR CASE WHEN jsonb_typeof(queued.payload->'recoveryRetryAt') = 'number'
         THEN (queued.payload->>'recoveryRetryAt')::numeric <= EXTRACT(EPOCH FROM NOW()) * 1000
