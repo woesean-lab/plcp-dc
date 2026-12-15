@@ -1,7 +1,7 @@
 import { Skeleton } from "./ui/skeleton";
 import "./OrderStatusIndicator.css";
 
-export function OrderStatusIndicator({ status = "New", loading = false }: { status?: string; loading?: boolean }) {
+export function OrderStatusIndicator({ status = "New", label, loading = false }: { status?: string; label?: string; loading?: boolean }) {
   const normalized = status.trim().toLowerCase();
   const tone = normalized.includes("completed") ? "success"
     : ["error", "invalid", "terminated", "canceled", "cancelled", "failed", "invites paused"].some((value) => normalized.includes(value)) ? "danger"
@@ -9,11 +9,11 @@ export function OrderStatusIndicator({ status = "New", loading = false }: { stat
     : normalized.includes("partial") ? "partial"
     : ["new", "pending", "unknown", "unavailable"].includes(normalized) || normalized.includes("waiting") ? "waiting"
     : "active";
-  const label = normalized.replace(/[_-]+/g, " ");
+  const statusLabel = normalized.replace(/[_-]+/g, " ");
   return <span className="lookup-status order-status-indicator" data-tone={tone} aria-busy={loading}>
     <small>Status</small>
     <strong className="order-status-value">
-      {loading ? <Skeleton className="h-3 w-16" /> : <span>{label ? label.charAt(0).toUpperCase() + label.slice(1) : "Unknown"}</span>}
+      {loading ? <Skeleton className="h-3 w-16" /> : <span>{label ?? (statusLabel ? statusLabel.charAt(0).toUpperCase() + statusLabel.slice(1) : "Unknown")}</span>}
     </strong>
   </span>;
 }

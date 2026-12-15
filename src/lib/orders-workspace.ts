@@ -16,7 +16,7 @@ export function orderStatus(status?: string) {
   const value = String(status ?? "NEW").trim().toUpperCase();
   if (value === "COMPLETED") return { label: "Completed", tone: "success" };
   if (["PROCESS", "RECOVERING"].includes(value)) return { label: value === "RECOVERING" ? "Recovering" : "In progress", tone: "live" };
-  if (value.includes("INVITE") && value.includes("PAUSED")) return { label: "Invites paused", tone: "danger" };
+  if (value.includes("INVITE") && value.includes("PAUSED")) return { label: "Server access paused", tone: "danger" };
   if (["ERROR", "INVALID", "TERMINATED", "FAILED"].includes(value)) return { label: value.charAt(0) + value.slice(1).toLowerCase(), tone: "danger" };
   if (["CANCELLED", "CANCELED"].includes(value)) return { label: "Cancelled", tone: "muted" };
   if (value === "PARTIAL") return { label: "Partial delivery", tone: "warning" };

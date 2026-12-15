@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowDownWideNarrow, ArrowUpRight, Check, ChevronRight, Clock3, Copy, ExternalLink, Gem, Layers3, LoaderCircle, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, Sparkles, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpRight, Check, ChevronRight, Clock3, Copy, ExternalLink, Gem, Layers3, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import { Button } from "./ui/button";
 import { FilterDropdown } from "./ui/filter-dropdown";
 import { Skeleton } from "./ui/skeleton";
@@ -9,11 +9,12 @@ import { ListPagination, paginate } from "./ListPagination";
 import { AutoLeaveActionButton, type AutoLeaveActionState } from "./AutoLeaveActionButton";
 import { getOrderPeriod } from "../lib/order-period";
 import { canStartOrderLeave, EMPTY_ORDERS_FILTERS, filterWorkspaceOrders, hasFailedLeave, orderDelivery, orderDeliveryTiming, orderIsBoost, orderStatus, type OrdersFilters } from "../lib/orders-workspace";
-import { communityInviteRestrictionSummary } from "../../shared/community-invite-restriction.mjs";
+import { getCommunityInviteRestrictionCopy } from "../../shared/community-invite-restriction.mjs";
 import { extractBotInvite } from "../lib/bot-invite";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { COMMUNITY_INVALID_INVITE_MESSAGE, COMMUNITY_INVALID_INVITE_TITLE, isCommunityInviteMissing } from "./CommunityInvalidInviteNotice";
 import { CommunityServerQueueNotice } from "./CommunityServerQueueNotice";
+import { CommunityInviteRestrictionAlert } from "./CommunityInviteRestrictionAlert";
 import { getOrderReactionOverviews } from "../lib/integration";
 import { OrderReactionSettingsDialog } from "./OrderReactionSettingsDialog";
 import type { OrderReactionOverview, OrderStatusResponse, TrackedOrder } from "../types";
@@ -150,11 +151,15 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
       <div className="od-alert-actions"><Button asChild variant="destructive" size="xs"><Link to={orderUrl}>Open order <ArrowUpRight aria-hidden="true" /></Link></Button></div>
     </div></td></tr> : null}
     {serverQueued ? <tr className="od-notice-row"><td colSpan={6}><CommunityServerQueueNotice variant="orders" /></td></tr> : null}
-    {botInvite || invitesPaused ? <tr className="od-notice-row"><td colSpan={6}><div className="od-order-alert" data-tone={invitesPaused ? "danger" : "waiting"}>
+    {botInvite ? <tr className="od-notice-row"><td colSpan={6}><div className="od-order-alert" data-tone="waiting">
       <TriangleAlert aria-hidden="true" />
-      <div className="od-alert-copy"><strong>{botInvite ? "Bot invite required" : "Invites paused"}</strong><span>{botInvite ? "Add the bot to start delivery." : communityInviteRestrictionSummary(order.inviteRestriction)}</span></div>
-      <div className="od-alert-actions">{botInvite ? <><Button type="button" variant="secondary" size="xs" onClick={() => actions.onCopyInvite(botInvite)}><Copy />Copy invite</Button><Button asChild size="xs"><a href={botInvite} target="_blank" rel="noreferrer">Add bot <ArrowUpRight /></a></Button></> : <Button type="button" variant="destructive" size="xs" disabled={actions.resumingId !== null} onClick={() => actions.onResume(order)}><RotateCcw className={actions.resumingId === order.uniqid ? "animate-spin" : ""} />{actions.resumingId === order.uniqid ? "Continuing…" : "Continue"}</Button>}</div>
+      <div className="od-alert-copy"><strong>Bot invite required</strong><span>Add the bot to start delivery.</span></div>
+      <div className="od-alert-actions"><Button type="button" variant="secondary" size="xs" onClick={() => actions.onCopyInvite(botInvite)}><Copy />Copy invite</Button><Button asChild size="xs"><a href={botInvite} target="_blank" rel="noreferrer">Add bot <ArrowUpRight /></a></Button></div>
     </div></td></tr> : null}
+    {invitesPaused ? <tr className="od-notice-row"><td colSpan={6}>
+      <CommunityInviteRestrictionAlert variant="orders" copy={getCommunityInviteRestrictionCopy(order.inviteRestriction)}
+        checking={actions.resumingId === order.uniqid} disabled={actions.resumingId !== null} onCheck={() => actions.onResume(order)} />
+    </td></tr> : null}
   </tbody>;
 }
 

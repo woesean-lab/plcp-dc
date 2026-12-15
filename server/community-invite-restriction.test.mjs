@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { captureCommunityInviteRestriction, communityInviteRestrictionSummary, isDiscordGuildInviteLimited } from "../shared/community-invite-restriction.mjs";
+import { captureCommunityInviteRestriction, getCommunityInviteRestrictionCopy, isDiscordGuildInviteLimited } from "../shared/community-invite-restriction.mjs";
 
 const now = Date.parse("2026-11-25T12:00:00Z");
 const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
@@ -17,18 +17,34 @@ test("restriction snapshots distinguish a live join rejection from guild setting
   assert.deepEqual(snapshot, { source: "join_response", detectedAt: "2026-11-25T12:00:00.000Z", discordCode: 400002, httpStatus: 400, added: 464, configuredDelay: 20, speedProfile: "custom" });
   assert.equal(JSON.stringify(snapshot).includes("secret"), false);
   assert.equal(JSON.stringify(snapshot).includes("private raw"), false);
-  assert.equal(communityInviteRestrictionSummary(snapshot), "Discord rejected new member access · Discord 400002 · HTTP 400");
+  const restriction = getCommunityInviteRestrictionCopy(snapshot);
+  assert.equal(restriction.title, "New member access restricted");
+  assert.equal(restriction.details, "Discord rejected a member join · Discord 400002 · HTTP 400");
+  assert.equal(restriction.action, "Recheck member access");
   const settings = captureCommunityInviteRestriction({ guild: { features: ["INVITES_DISABLED"], incidents_data: { invites_disabled_until: "2026-11-25T13:00:00Z" } } }, now);
   assert.equal(settings.source, "guild_settings"); assert.equal(settings.invitesDisabled, true);
   assert.equal(settings.invitesDisabledUntil, "2026-11-25T13:00:00.000Z");
-  assert.equal(communityInviteRestrictionSummary(settings), "Server invites are disabled");
+  assert.equal(getCommunityInviteRestrictionCopy(settings).title, "Server invite links disabled");
 });
 
 test("expired pause timestamps are omitted and unknown historical reasons are not invented", () => {
   const settings = captureCommunityInviteRestriction({ guild: { features: [], incidents_data: { invites_disabled_until: "2026-11-25T11:00:00Z" } } }, now);
   assert.equal(settings.invitesDisabledUntil, undefined);
-  assert.equal(communityInviteRestrictionSummary(), "Server restriction detected. Open order details to review.");
-  assert.equal(communityInviteRestrictionSummary(captureCommunityInviteRestriction({ legacy: true }, now)), "Restriction recorded in earlier delivery results");
+  assert.equal(getCommunityInviteRestrictionCopy(settings).title, "Server access needs review");
+  assert.equal(getCommunityInviteRestrictionCopy().title, "Server access needs review");
+  assert.equal(getCommunityInviteRestrictionCopy(captureCommunityInviteRestriction({ legacy: true }, now)).details, "Recorded in earlier delivery results");
+});
+
+test("a timed invite pause and Discord 40069 get invite-pause copy even when the source is a join response", () => {
+  const settings = captureCommunityInviteRestriction({ guild: { incidents_data: { invites_disabled_until: "2026-11-25T13:00:00Z" } } }, now);
+  const rejection = captureCommunityInviteRestriction({ result: pausedInvitesResponse }, now);
+  for (const restriction of [settings, rejection]) {
+    const copy = getCommunityInviteRestrictionCopy(restriction);
+    assert.equal(copy.title, "Server invite links paused");
+    assert.equal(copy.action, "Recheck invite status");
+    assert.match(copy.guidance, /invite pause to end/);
+  }
+  assert.match(getCommunityInviteRestrictionCopy(rejection).details, /Discord 40069 · HTTP 403/);
 });
 
 async function runGuildRestrictionDelivery({ guild, delaySeconds, loseLeaseOnCheck = false } = {}) {

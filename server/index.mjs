@@ -13172,7 +13172,7 @@ async function recoverInterruptedCommunityOrders() {
         console.error(`Could not resume Members order ${order.uniqid}:`, error instanceof Error ? error.message : error);
       }
     }
-    // No Monitor or admin polling is needed to advance a server's queue.
+    // Recheck bot access and advance the server queue without Monitor or admin polling.
     for (const order of await communityServerQueue.waiting()) {
       try { await activateWaitingCommunityOrder(order); }
       catch (error) { console.error("Members server queue recovery failed:", error instanceof Error ? error.message : error); }

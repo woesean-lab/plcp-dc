@@ -1157,11 +1157,11 @@ export default function PublicOrderPage() {
       ) : null}
       {showExtensionModal && !supportExpired ? createPortal(
         <div className="confirm-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowExtensionModal(false); }}>
-          <div className="confirm-modal public-extension-modal" role="dialog" aria-modal="true" aria-labelledby="public-extension-title">
+          <div className="confirm-modal public-extension-modal" role="dialog" aria-modal="true" aria-labelledby="public-extension-title" aria-describedby="public-extension-description">
             <span className="confirm-modal-icon is-success" aria-hidden="true"><Timer className="h-5 w-5" /></span>
             <p className="app-kicker text-[var(--app-accent)]">Order extension</p>
             <h2 id="public-extension-title">Extend your order period</h2>
-            <p>Support extensions are handled through Eldorado.</p>
+            <p id="public-extension-description">Buy the same product again on Eldorado and send us only the Order ID shown below. Do not send an invite link.</p>
             <div className="public-extension-order-id">
               <span><small>Order ID</small><code>{uniqid}</code></span>
               <Button type="button" variant="secondary" size="sm" onClick={() => void copyOrderIdForExtension()}>

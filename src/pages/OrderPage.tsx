@@ -5,7 +5,8 @@ import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { canRetrySalta7BoostResult } from "../../shared/boost-token-retry.mjs";
-import { communityInviteRestrictionSummary } from "../../shared/community-invite-restriction.mjs";
+import { getCommunityInviteRestrictionCopy } from "../../shared/community-invite-restriction.mjs";
+import { CommunityInviteRestrictionAlert } from "../components/CommunityInviteRestrictionAlert";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedDescription } from "../../shared/community-speed.mjs";
 import { PaginatedList } from "../components/ListPagination";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -457,6 +458,7 @@ export default function OrderPage() {
   const waitingForBotDetails = getPlainDetails(result?.details)
     || "Discord has not detected the configured delivery bot in the target server yet.";
   const isInvitesPaused = !isInviteMissing && normalizedStatus.includes("INVITE") && normalizedStatus.includes("PAUSED");
+  const inviteRestrictionCopy = isInvitesPaused && isCommunityProvider ? getCommunityInviteRestrictionCopy(result?.inviteRestriction) : null;
   const serverId = getStringField(result, ["serverId", "server_id", "guildId", "guild_id", "id"]);
   const serverName = getStringField(result, ["serverName", "server_name", "guildName", "guild_name"]);
   const serverCreatedAt = getDiscordServerCreatedAt(serverId);
@@ -1312,7 +1314,7 @@ export default function OrderPage() {
               <div className="min-w-0">
                 <h2>{serverName || serverId || "Discord server"}</h2>
                 <div className="lookup-order-labels">
-                  <OrderStatusIndicator status={isInviteMissing ? "PAUSED" : result.status ?? "UNKNOWN"} />
+                  <OrderStatusIndicator status={isInviteMissing ? "PAUSED" : result.status ?? "UNKNOWN"} label={inviteRestrictionCopy ? "Server access paused" : undefined} />
                   {result.autoReplace ? <Badge variant={result.autoReplaceStopped ? "secondary" : "default"}><RefreshCw aria-hidden="true" />Auto-replace · {result.autoReplaceRounds ?? 0} rounds{result.autoReplaceStopped === "limit_reached" ? " · Limit reached" : result.autoReplaceStopped ? " · Stopped" : ""}</Badge> : null}
                   <span className="lookup-service-name">
                     <small>Service</small>
@@ -1424,17 +1426,19 @@ export default function OrderPage() {
 
           {isInviteMissing ? <CommunityInvalidInviteNotice key={result.uniqid} variant="admin" onSubmit={handleReplaceInvite} disabled={cancellingCommunityOrder} /> : null}
 
-          {isInvitesPaused && !isDcordProvider ? (
+          {inviteRestrictionCopy ? (
+            <CommunityInviteRestrictionAlert copy={inviteRestrictionCopy} variant="admin" checking={restartingOrder} onCheck={() => void handleRestartOrder()} />
+          ) : isInvitesPaused && !isDcordProvider ? (
             <section className="lookup-invites-warning" role="alert">
               <span className="lookup-invites-warning-icon" aria-hidden="true"><TriangleAlert className="h-4 w-4" /></span>
               <div>
-                <p className="app-kicker">{isCommunityProvider ? "Server access paused" : "Invites paused"}</p>
-                <strong>{isCommunityProvider ? "Check Discord server restriction" : "Discord invites need attention"}</strong>
-                <span>{isCommunityProvider ? communityInviteRestrictionSummary(result.inviteRestriction) : "Confirm that the server invite works, then restart the order."}</span>
+                <p className="app-kicker">Invites paused</p>
+                <strong>Discord invites need attention</strong>
+                <span>Confirm that the server invite works, then restart the order.</span>
               </div>
               <Button type="button" variant="destructive" size="sm" onClick={() => void handleRestartOrder()} disabled={restartingOrder}>
                 <RotateCcw className={`h-4 w-4 ${restartingOrder ? "animate-spin" : ""}`} aria-hidden="true" />
-                {restartingOrder ? "Checking..." : isCommunityProvider ? "Check server restriction" : "Restart order"}
+                {restartingOrder ? "Checking..." : "Restart order"}
               </Button>
             </section>
           ) : null}
@@ -1449,7 +1453,7 @@ export default function OrderPage() {
                 {isWaitingForBot ? (
                   <p>{waitingForBotDetails}</p>
                 ) : (
-                  <p>{result.error ?? getPlainDetails(result.details)}</p>
+                  <p>{inviteRestrictionCopy?.guidance ?? result.error ?? getPlainDetails(result.details)}</p>
                 )}
               </div>
               {isWaitingForBot ? (

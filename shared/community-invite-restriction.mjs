@@ -53,12 +53,39 @@ export function captureCommunityInviteRestriction({ result, guild, legacy = fals
   };
 }
 
-export function communityInviteRestrictionSummary(restriction) {
-  if (!restriction) return "Server restriction detected. Open order details to review.";
-  const parts = [restriction.source === "guild_settings"
-    ? restriction.invitesDisabled ? "Server invites are disabled" : "Server invite pause is active"
-    : restriction.source === "legacy_result" ? "Restriction recorded in earlier delivery results" : "Discord rejected new member access"];
-  if (Number.isSafeInteger(restriction.discordCode) && restriction.discordCode > 0) parts.push(`Discord ${restriction.discordCode}`);
-  if (Number.isInteger(restriction.httpStatus) && restriction.httpStatus >= 100 && restriction.httpStatus <= 599) parts.push(`HTTP ${restriction.httpStatus}`);
-  return parts.join(" · ");
+export function getCommunityInviteRestrictionCopy(restriction) {
+  const settings = restriction?.source === "guild_settings";
+  const code = restriction?.discordCode;
+  const httpStatus = restriction?.httpStatus;
+  const evidence = settings ? "Reported by Discord server settings"
+    : restriction?.source === "legacy_result" ? "Recorded in earlier delivery results"
+    : restriction?.source === "join_response" ? "Discord rejected a member join"
+    : "The cause needs review";
+  const parts = [evidence];
+  if (Number.isSafeInteger(code) && code > 0) parts.push(`Discord ${code}`);
+  if (Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599) parts.push(`HTTP ${httpStatus}`);
+  const details = parts.join(" · ");
+
+  if (settings && restriction.invitesDisabled === true) {
+    return {
+      title: "Server invite links disabled", details, action: "Recheck invite status",
+      guidance: "Enable invites in Discord server settings, then check again to resume delivery."
+    };
+  }
+  if ((settings && restriction.invitesDisabledUntil) || code === 40069) {
+    return {
+      title: "Server invite links paused", details, action: "Recheck invite status",
+      guidance: "Wait for the invite pause to end or lift it in Discord, then check again to resume delivery."
+    };
+  }
+  if (restriction?.source === "join_response" || code === 400002) {
+    return {
+      title: "New member access restricted", details, action: "Recheck member access",
+      guidance: "Review the server’s restrictions on new members, then recheck access to resume delivery."
+    };
+  }
+  return {
+    title: "Server access needs review", details, action: "Check server access",
+    guidance: "Check whether the server is accepting new members, then retry delivery."
+  };
 }

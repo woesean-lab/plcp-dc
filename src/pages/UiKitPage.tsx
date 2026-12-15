@@ -24,6 +24,8 @@ import { BoostServiceField, type BoostServiceChoice } from "../components/BoostS
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice } from "../components/CommunityInvalidInviteNotice";
+import { CommunityInviteRestrictionAlert } from "../components/CommunityInviteRestrictionAlert";
+import { getCommunityInviteRestrictionCopy, type CommunityInviteRestriction } from "../../shared/community-invite-restriction.mjs";
 import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
 import { BoostStockStatus } from "../components/BoostStockStatus";
 import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton } from "../components/BoostTokenCheckControls";
@@ -655,6 +657,28 @@ function OrderBotFieldExample() {
   </div>;
 }
 
+function ServerAccessWarningsExample({ onPreview }: { onPreview: () => void }) {
+  const [checking, setChecking] = useState(false);
+  const detectedAt = "2026-12-15T13:00:00Z";
+  const samples: (CommunityInviteRestriction | undefined)[] = [
+    { source: "guild_settings", detectedAt, invitesDisabledUntil: "2026-12-15T15:00:00Z" },
+    { source: "join_response", detectedAt, discordCode: 400002, httpStatus: 403 },
+    { source: "guild_settings", detectedAt, invitesDisabled: true },
+    undefined
+  ];
+
+  return <div className="ui-ref-stack">
+    <label className="ui-ref-row"><Switch checked={checking} onCheckedChange={setChecking} aria-label="Preview recheck in progress" /><span>Preview recheck in progress</span></label>
+    {samples.map((restriction) => {
+      const copy = getCommunityInviteRestrictionCopy(restriction);
+      return <div className="ui-ref-stack" key={copy.title}>
+        <CommunityInviteRestrictionAlert copy={copy} variant="admin" checking={checking} onCheck={onPreview} />
+        <div className="orderdesk ui-ref-order-preview"><CommunityInviteRestrictionAlert copy={copy} variant="orders" checking={checking} onCheck={onPreview} /></div>
+      </div>;
+    })}
+  </div>;
+}
+
 function OrderSectionsExample() {
   return <div className="grid min-w-0 gap-4"><OrderDetailsLayout standaloneSections overview={
     <header className="lookup-workspace-header"><div className="lookup-order-identity"><span className="lookup-provider-mark" aria-hidden="true"><Server className="h-4 w-4" /></span><h2>Order overview</h2></div></header>
@@ -871,8 +895,8 @@ export default function UiKitPage() {
               <div className="orderdesk"><CommunityServerQueueNotice variant="orders" /></div>
             </div>
           </Example>
-          <Example title="Order warning card" source="src/components/OrdersWorkspace.css · od-order-alert" code={'<div className="orderdesk">\n  <div className="od-order-alert" data-tone="danger">\n    <TriangleAlert aria-hidden="true" />\n    <div className="od-alert-copy"><strong>Invites paused</strong><span>Discord rejected new member access · Discord 400002 · HTTP 400</span></div>\n    <div className="od-alert-actions"><Button variant="destructive" size="xs">Continue</Button></div>\n  </div>\n</div>'}>
-            <div className="orderdesk ui-ref-order-preview"><div className="od-order-alert" data-tone="danger"><TriangleAlert aria-hidden="true" /><div className="od-alert-copy"><strong>Invites paused</strong><span>Discord rejected new member access · Discord 400002 · HTTP 400</span></div><div className="od-alert-actions"><Button type="button" variant="destructive" size="xs" onClick={previewClick}><RefreshCw className="h-3 w-3" />Continue</Button></div></div></div>
+          <Example title="Server access warnings" source="src/components/CommunityInviteRestrictionAlert.tsx" code={'const copy = getCommunityInviteRestrictionCopy(order.inviteRestriction);\n<CommunityInviteRestrictionAlert copy={copy} variant="admin" checking={checking} onCheck={recheck} />\n<CommunityInviteRestrictionAlert copy={copy} variant="orders" checking={checking} onCheck={recheck} />\n// The order detail uses copy.guidance below the warning.'}>
+            <ServerAccessWarningsExample onPreview={previewClick} />
           </Example>
           <Example title="Replace a missing Discord invite" source="src/components/CommunityInvalidInviteNotice.tsx" code={'<CommunityInvalidInviteNotice variant="admin" onSubmit={replaceInvite} />\n<CommunityInvalidInviteNotice variant="monitor" onSubmit={replaceInvite} />\n// Preview with wrong-server to see validation feedback.'}>
             <div className="ui-ref-stack"><CommunityInvalidInviteNotice variant="admin" onSubmit={previewInviteReplacement} /><CommunityInvalidInviteNotice variant="monitor" onSubmit={previewInviteReplacement} /></div>

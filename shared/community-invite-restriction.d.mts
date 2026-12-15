@@ -20,4 +20,5 @@ export function captureCommunityInviteRestriction(input?: {
   delay?: number;
   speedProfile?: string;
 }, now?: number): CommunityInviteRestriction;
-export function communityInviteRestrictionSummary(restriction?: CommunityInviteRestriction): string;
+export type CommunityInviteRestrictionCopy = { title: string; details: string; action: string; guidance: string };
+export function getCommunityInviteRestrictionCopy(restriction?: CommunityInviteRestriction): CommunityInviteRestrictionCopy;
