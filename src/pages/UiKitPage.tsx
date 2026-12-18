@@ -37,6 +37,7 @@ import { OrderReactionAccessCard } from "../components/OrderReactionAccessCard";
 import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/MemberDeliveryRow";
 import { MemberDeliveryPanel } from "../components/MemberDeliveryPanel";
 import { BoostTokenResultRow } from "../components/BoostTokenResultRow";
+import { DownloadBoostOrderTokensButton } from "../components/DownloadBoostOrderTokensButton";
 import { OrderDetailDisclosure } from "../components/OrderDetailDisclosure";
 import { OrderDetailsLayout } from "../components/OrderDetailsLayout";
 import { OrderBotField } from "../components/OrderBotField";
@@ -831,6 +832,22 @@ export default function UiKitPage() {
         {visible("badges") ? <Section id="badges">
           <Example title="Assigned order bot" source="src/components/OrderBotField.tsx · OrderPage.tsx · PublicOrderPage.tsx" code={'<OrderBotField order={order} />\n// Use the same labelled field and outline SVG fruit icon in admin and public Monitor.\n// Directly and orders without a bot assignment omit this field.'}><OrderBotFieldExample /></Example>
           <Example title="Boost token replacement" source="src/components/BoostTokenResultRow.tsx" code={'<BoostTokenResultRow replacementKey={replacedAt} state={state}>{row}</BoostTokenResultRow>\n// Only a newly assigned replacement animates; polling does not replay it.\n// Failed results stay visible when no replacement was allocated.\n// Salta7 Retry reuses the same account; Replace assigns another.'}><BoostReplacementExample /></Example>
+          <Example title="Boost order token download" source="src/components/DownloadBoostOrderTokensButton.tsx · OrderPage.tsx" code={'<DownloadBoostOrderTokensButton orderId={order.uniqid} tokens={allOrderTokens} />\n// Use all current token results across pages.'}>
+            <div className="ui-ref-stack">
+              <section className="lookup-token-panel">
+                <div className="lookup-section-heading flex-wrap">
+                  <div><p className="app-kicker">Token results</p><h3>Per-token boost log</h3></div>
+                  <span className="public-secure-mark max-w-full flex-wrap gap-2">
+                    <DownloadBoostOrderTokensButton orderId="sample-order" tokens={["sample-token-one", "sample-token-two"]} />
+                    <Button className="member-log-action-button" size="xs" variant="secondary" onClick={previewClick}>Re-join all</Button>
+                    <Button className="member-log-action-button" size="xs" variant="secondary" onClick={previewClick}><Sparkles className="h-3.5 w-3.5" />Humanize all</Button>
+                    <span><ShieldCheck className="inline h-3.5 w-3.5" /> 2/2 completed</span>
+                  </span>
+                </div>
+              </section>
+              <div className="ui-ref-row"><DownloadBoostOrderTokensButton orderId="sample-order" tokens={[]} /><span className="ui-ref-hint">Waiting for token results.</span></div>
+            </div>
+          </Example>
           <Example title="Shared status geometry" source="src/components/ui/badge.tsx · src/components/ui/badge.css" code={'import { Badge } from "@/components/ui/badge";\n\n<Badge variant="success"><CheckCircle2 className="h-3 w-3" />Active</Badge>\n<Badge variant="destructive">Inactive</Badge>\n<Badge variant="default">In progress</Badge>\n<Badge variant="secondary">Waiting</Badge>\n<Badge variant="outline">Available</Badge>'}>
             <div className="ui-ref-row"><Badge variant="success"><CheckCircle2 className="h-3 w-3" />Active</Badge><Badge variant="destructive">Inactive</Badge><Badge>In progress</Badge><Badge variant="secondary">Waiting</Badge><Badge variant="outline">Available</Badge></div>
           </Example>

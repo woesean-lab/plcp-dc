@@ -2,6 +2,9 @@ import path from "node:path";
 import express from "express";
 
 export function serveFrontend(app, distDir) {
+  app.use("/api/integrations/eldorado", (_req, res) => {
+    res.status(404).set("Cache-Control", "no-store").json({ code: "integration_route_not_found", message: "Eldorado integration API route not found." });
+  });
   // Missing release chunks are files, never SPA routes. Do not cache a miss.
   app.use("/assets", express.static(path.join(distDir, "assets"), {
     index: false, immutable: true, maxAge: "1y"

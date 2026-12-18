@@ -3,6 +3,7 @@ import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNo
 import { CommunityInvalidInviteNotice, isCommunityInviteMissing } from "../components/CommunityInvalidInviteNotice";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
+import { DownloadBoostOrderTokensButton } from "../components/DownloadBoostOrderTokensButton";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { canRetrySalta7BoostResult } from "../../shared/boost-token-retry.mjs";
 import { getCommunityInviteRestrictionCopy } from "../../shared/community-invite-restriction.mjs";
@@ -129,7 +130,7 @@ function getDcordTokenResults(source: OrderStatusResponse | null): DcordTokenRes
     .map((item, index) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return null;
       const row = item as Record<string, unknown>;
-      const token = typeof row.token === "string" && row.token.trim() ? row.token.trim() : `Token ${index + 1}`;
+      const token = typeof row.token === "string" ? row.token.trim() : "";
       const status = typeof row.status === "string" && row.status.trim() ? row.status.trim() : "unknown";
       const normalizedStatus = status.toLowerCase();
       const successful = row.boosted === true || normalizedStatus.includes("boosted");
@@ -1586,6 +1587,7 @@ export default function OrderPage() {
                   <h3>Per-token boost log</h3>
                 </div>
                 <span className="public-secure-mark max-w-full flex-wrap gap-2">
+                  <DownloadBoostOrderTokensButton orderId={result.uniqid ?? uniqid} tokens={dcordTokenResults.map(item => item.token)} />
                   {["COMPLETED", "PARTIAL", "ERROR"].includes(normalizedStatus) && dcordTokenResults.length ? (
                     <Button className="member-log-action-button" type="button" variant="secondary" size="xs" onClick={() => void handleRejoinDcordOrder()} disabled={startingDcordRejoin || dcordRejoinRunning}>
                       <LogIn className={`h-3.5 w-3.5 ${dcordRejoinRunning ? "animate-pulse" : ""}`} aria-hidden="true" />
@@ -1640,7 +1642,7 @@ export default function OrderPage() {
                       <span className="public-token-result-index">{String(index + 1).padStart(2, "0")}</span>
                       <span className="public-token-result-main">
                         <span className="public-token-result-title">
-                          <strong>{item.token.replace(/^recovered\|\s*/i, "")}</strong>
+                          <strong>{item.token ? item.token.replace(/^recovered\|\s*/i, "") : `Token ${item.index + 1}`}</strong>
                           {humanizerState ? (
                             <StatusField label="Humanizer" state={humanizerState} value={humanizerState === "success" ? "Humanized" : humanizerState === "partial" ? "Partial" : humanizerState === "running" ? "Humanizing" : humanizerState === "failed" ? "Failed" : "Waiting"} details={humanizerResult?.error || humanizerResult?.changed.join(", ")} icon={<Sparkles className={humanizerState === "running" ? "animate-pulse" : ""} aria-hidden="true" />} />
                           ) : null}

@@ -59,7 +59,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
   app.get(`${prefix}/orders/:externalId`, authenticate, async (req, res, next) => {
     try {
       const records = await pool.query("SELECT * FROM eldorado_integration_orders WHERE external_id = $1", [String(req.params.externalId)]);
-      if (!records.rows.length) return res.status(404).json({ message: "Integration order not found." });
+      if (!records.rows.length) return res.status(404).json({ code: "integration_order_not_found", message: "Integration order not found." });
       res.json(await serialize(records.rows[0], req.eldoradoIntegrationSettings.public_base));
     } catch (error) { next(error); }
   });
