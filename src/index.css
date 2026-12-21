@@ -45,6 +45,9 @@
     --app-accent-ink: #0d0a1d;
     --app-success: #69ddb2;
     --app-success-soft: rgba(105, 221, 178, 0.11);
+    --app-warning: #f5cf76;
+    --app-warning-soft: rgba(245, 158, 11, 0.13);
+    --app-warning-border: rgba(245, 158, 11, 0.42);
     --app-danger: #ff7588;
     --app-danger-soft: #2a1017;
     --app-danger-hover-soft: #3a151f;
@@ -7045,6 +7048,55 @@
   margin: 3px 0 0;
   color: #d5aeb6;
   font-size: 10px;
+}
+
+:is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  border-color: var(--app-warning-border);
+  background: var(--app-warning-soft);
+}
+
+:is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"] :is(.lookup-invites-warning-icon, .monitor-warning-icon) {
+  border-color: var(--app-warning-border);
+  background: var(--app-warning-soft);
+  color: var(--app-warning);
+}
+
+:is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"] .app-kicker {
+  color: var(--app-warning);
+}
+
+.monitor-restart-warning[data-tone="warning"] > div {
+  margin-right: 0;
+}
+
+.monitor-restart-warning[data-tone="warning"] p:not(.app-kicker) {
+  color: var(--app-text-secondary);
+}
+
+:is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"] > .monitor-progress-summary {
+  margin: 0;
+  color: var(--app-text-secondary);
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.lookup-invites-warning[data-tone="warning"] > .monitor-progress-summary strong {
+  display: inline;
+  margin: 0;
+  font-size: inherit;
+}
+
+@media (max-width: 639px) {
+  :is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"] {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+
+  :is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"] > .monitor-progress-summary {
+    grid-column: 2;
+  }
 }
 
 .monitor-workspace.is-boost {

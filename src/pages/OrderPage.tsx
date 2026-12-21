@@ -1,7 +1,7 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice, isCommunityInviteMissing } from "../components/CommunityInvalidInviteNotice";
-import { CommunityJoinFailureDetails } from "../components/CommunityJoinFailureDetails";
+import { CommunityJoinFailureAlert, CommunityJoinFailureDetails } from "../components/CommunityJoinFailureDetails";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { DownloadBoostOrderTokensButton } from "../components/DownloadBoostOrderTokensButton";
@@ -1446,6 +1446,8 @@ export default function OrderPage() {
             </section>
           ) : null}
 
+          {isRepeatedJoinFailurePause ? <CommunityJoinFailureAlert variant="admin" diagnostics={result.joinFailureDiagnostics} /> : null}
+
           {!isInviteMissing ? <div className="lookup-context-row">
             {isServerQueued ? <CommunityServerQueueNotice variant="admin" /> : <section className={`lookup-order-note ${isWaitingForBot ? "is-action" : ""} ${isErrorStatus ? "is-error" : ""}`}>
               <span className="lookup-note-icon" aria-hidden="true">
@@ -1455,11 +1457,13 @@ export default function OrderPage() {
                 <p className={labelClass}>{isWaitingForBot ? "Action required" : isErrorStatus ? "Delivery error" : "Order details"}</p>
                 {isWaitingForBot ? (
                   <p>{waitingForBotDetails}</p>
+                ) : isRepeatedJoinFailurePause ? (
+                  <p>{addedAmount ?? 0}/{totalAmount ?? 0} members delivered.</p>
                 ) : (
                   <p>{inviteRestrictionCopy?.guidance ?? result.error ?? getPlainDetails(result.details)}</p>
                 )}
-                {isCommunityProvider && (normalizedStatus === "PROCESS" || isDeliveryPaused || isInvitesPaused) ? (
-                  <CommunityJoinFailureDetails diagnostics={result.joinFailureDiagnostics} repeatedPause={isRepeatedJoinFailurePause} />
+                {!isRepeatedJoinFailurePause && isCommunityProvider && (normalizedStatus === "PROCESS" || isDeliveryPaused || isInvitesPaused) ? (
+                  <CommunityJoinFailureDetails diagnostics={result.joinFailureDiagnostics} />
                 ) : null}
               </div>
               {isWaitingForBot ? (
