@@ -1,4 +1,6 @@
 // Diagnostics never refresh credentials or attempt another join.
+const oauthJoinCheckPassed = "OAuth check passed: user, application and guilds.join match. The join rejection remains unexplained by OAuth checks.";
+
 export function oauthJoinDiagnosis(result, userId, applicationId) {
   if (!result?.response?.ok) {
     return result?.response?.status === 401
@@ -13,7 +15,7 @@ export function oauthJoinDiagnosis(result, userId, applicationId) {
   if (!Array.isArray(result.payload?.scopes) || !result.payload.scopes.includes("guilds.join")) problems.push("guilds.join scope missing");
   return problems.length
     ? `OAuth check: ${problems.join("; ")}.`
-    : "OAuth check passed: user, application and guilds.join match. The join rejection remains unexplained by OAuth checks.";
+    : oauthJoinCheckPassed;
 }
 
 export async function diagnoseGuildJoinFailure(result, { request, userId, applicationId, accessToken, botToken }) {
@@ -26,7 +28,14 @@ export async function diagnoseGuildJoinFailure(result, { request, userId, applic
   } catch {
     diagnosis = "OAuth check inconclusive: Discord could not be reached.";
   }
-  return { ...result, joinDiagnosis: diagnosis, diagnosticSecrets: [accessToken, botToken] };
+  const diagnosed = { ...result, joinDiagnosis: diagnosis, diagnosticSecrets: [accessToken, botToken] };
+  const evidence = discordFailureEvidence(diagnosed);
+  const genericRejection = !evidence.discordMessage || /^(?:400:\s*)?bad request\.?$/i.test(evidence.discordMessage);
+  return {
+    ...diagnosed,
+    unexplainedJoinFailure: evidence.httpStatus === 400 && diagnosis === oauthJoinCheckPassed && genericRejection
+      && !evidence.discordCode && !evidence.errorFields.length && !evidence.verificationRequired
+  };
 }
 
 export function discordFailureEvidence(result) {

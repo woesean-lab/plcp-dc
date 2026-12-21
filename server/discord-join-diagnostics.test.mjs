@@ -31,6 +31,35 @@ test("failed join makes only a read-only identity request; original failure is r
   assert.match(discordFailureDetails("Join", result), /OAuth check passed/);
 });
 
+test("only a generic HTTP 400 with a successful OAuth check qualifies as an unexplained join failure", async () => {
+  const diagnose = (joinResult, request = async () => identity()) => diagnoseGuildJoinFailure(joinResult, {
+    request, userId: "user", applicationId: "app", accessToken: "secret-access", botToken: "secret-bot"
+  });
+  const generic = await diagnose({ ...failure, response: { status: 400, headers: new Headers({ "cf-ray": "a6da3c5f5dc86ff3-CDG" }) } });
+  assert.equal(generic.unexplainedJoinFailure, true);
+  assert.match(discordFailureDetails("Join", generic), /Request reference: a6da3c5f5dc86ff3-CDG/);
+
+  for (const payload of [{ message: "Bad Request." }, {}]) {
+    assert.equal((await diagnose({ ...failure, payload })).unexplainedJoinFailure, true);
+  }
+  for (const payload of [
+    { code: 400002, message: "400: Bad Request" },
+    { message: "Unknown User" },
+    { message: "400: Bad Request", errors: { access_token: { _errors: [{ code: "INVALID_TOKEN" }] } } },
+    { message: "400: Bad Request", captcha_key: ["Verification required"] },
+    { message: "400: Bad Request", captcha_sitekey: "challenge" }
+  ]) {
+    assert.equal((await diagnose({ ...failure, payload })).unexplainedJoinFailure, false);
+  }
+  for (const response of [
+    identity({ user: { id: "different-user" } }), identity({ application: { id: "different-app" } }),
+    identity({ scopes: ["identify"] }), { response: { status: 401 } }, { response: { status: 429 } }
+  ]) {
+    assert.equal((await diagnose(failure, async () => response)).unexplainedJoinFailure, false);
+  }
+  assert.equal((await diagnose(failure, async () => { throw new Error("unreachable"); })).unexplainedJoinFailure, false);
+});
+
 test("success and rate limiting do not trigger diagnostics or extra joining", async () => {
   for (const status of [201, 204, 429, 500]) {
     const result = { response: { status } };

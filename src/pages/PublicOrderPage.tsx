@@ -430,6 +430,7 @@ export default function PublicOrderPage() {
   const isWaitingForBot = isWaiting && ["discord_401", "discord_403", "discord_404", "discord_missing"].includes(String(status?.waitingCode ?? ""));
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
   const isDeliveryPaused = isCommunityOrder && normalizedStatus === "PAUSED";
+  const isRepeatedJoinFailurePause = isDeliveryPaused && status?.waitingCode === "repeated_join_failures";
   const isDcordDeliveryPaused = isBoostOrder && normalizedStatus === "PAUSED";
   const isGuildAccessRestricted = isCommunityOrder && status?.waitingCode === "discord_guild_invites_limited";
   const isInvitesPaused = normalizedStatus.includes("INVITE") && normalizedStatus.includes("PAUSED");
@@ -985,7 +986,7 @@ export default function PublicOrderPage() {
                     <p className="app-kicker">Live delivery</p>
                     <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isInviteReplacementRequired || isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
                     {isServerQueued ? <CommunityServerQueueNotice activeOrderId={status?.queuedBehindOrderId} /> : !isInviteReplacementRequired ? <p className="monitor-progress-summary">
-                      {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isErrorStatus ? "Delivery failed." : "Delivery status updates automatically."}
+                      {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isErrorStatus ? "Delivery failed." : isRepeatedJoinFailurePause ? "Repeated join failures." : "Delivery status updates automatically."}
                     </p> : null}
                     {transferMonitorPath ? <Button asChild variant="link" size="sm"><Link to={transferMonitorPath} target="_blank" rel="noopener noreferrer">Open new monitor<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /></Link></Button> : null}
                   </div>

@@ -7858,7 +7858,8 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
       const latestDelay = Number.parseInt(currentPayload.delay, 10);
       const latestSpeedProfile = normalizeCommunitySpeedProfile(currentPayload.speedProfile ?? order.speedProfile);
       const invalidInvitePause = payload.waitingCode === "discord_invite_not_found";
-      const invitePause = invalidInvitePause || payload.waitingCode === "discord_guild_invites_limited";
+      const clearDeliveryDelay = invalidInvitePause || payload.waitingCode === "discord_guild_invites_limited"
+        || payload.waitingCode === "repeated_join_failures";
       const deliveryPaused = !invalidInvitePause && currentStatus === "PAUSED";
       const deliveryQueued = !invalidInvitePause && currentStatus === "WAITING" && currentPayload.waitingCode === "server_order_queue";
       const nextPayload = {
@@ -7880,8 +7881,8 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
         ...(deliveryQueued ? { waitingCode: "server_order_queue" } : {}),
         delay: Number.isFinite(latestDelay) && latestDelay >= 0 ? latestDelay : order.delay,
         speedProfile: latestSpeedProfile,
-        activeDelay: terminalStatusRequested || invitePause ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
-        nextMemberAt: terminalStatusRequested || invitePause ? null : currentPayload.nextMemberAt ?? payload.nextMemberAt ?? null,
+        activeDelay: terminalStatusRequested || clearDeliveryDelay ? null : currentPayload.activeDelay ?? payload.activeDelay ?? null,
+        nextMemberAt: terminalStatusRequested || clearDeliveryDelay ? null : currentPayload.nextMemberAt ?? payload.nextMemberAt ?? null,
         communityResults: mergedResults,
         ...(Array.isArray(payload.categoryAllocations) ? {
           categoryAllocations: payload.categoryAllocations.map((allocation) => ({
@@ -7968,6 +7969,50 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
     });
   }
 
+  async function checkRepeatedCommunityJoinFailures(startIndex) {
+    const streak = order.joinFailureStreak;
+    if (!streak || streak.count < 3) return true;
+    if (!await canContinue()) return false;
+    if (streak.count >= 5) {
+      await pauseForCommunityBotIssue(startIndex, {
+        status: "PAUSED",
+        waitingCode: "repeated_join_failures",
+        details: "Repeated join failures. Delivery paused after five consecutive unexplained member join rejections.",
+        memberDetails: "Delivery paused after repeated join failures."
+      });
+      return false;
+    }
+    if (streak.inviteChecked || streak.retryAt > Date.now()) return true;
+
+    const invite = String(order.serverInvite ?? "").trim();
+    let invalidInviteDetails = null;
+    let retryAt = null;
+    if (invite && !isDiscordGuildId(invite) && extractDiscordInviteCode(invite)) {
+      try {
+        const resolved = await resolveDiscordInviteWithBot(invite, config.botToken);
+        if (resolved?.guildId && resolved.guildId !== String(order.serverId ?? config.guildId)) {
+          invalidInviteDetails = "The Discord invite opens a different server. Enter a new invite for this order's server.";
+        }
+      } catch (error) {
+        if (error?.code === "discord_invite_not_found") invalidInviteDetails = communityInvalidInviteDetails;
+        else if (error?.statusCode === 429) retryAt = Date.now() + Math.max(1, Number(error.retryAfterSeconds) || 60) * 1_000;
+      }
+    }
+    if (!await canContinue()) return false;
+    if (invalidInviteDetails) {
+      await pauseForCommunityBotIssue(startIndex, {
+        status: "PAUSED",
+        waitingCode: "discord_invite_not_found",
+        details: invalidInviteDetails,
+        memberDetails: "Waiting for a new Discord invite."
+      });
+      return false;
+    }
+
+    order.joinFailureStreak = { ...streak, inviteChecked: retryAt === null, retryAt };
+    return saveCommunityProgress({ ...order, added, status: "PROCESS", details: `${added}/${order.amount} members delivered.`, communityResults: results });
+  }
+
   async function waitForNextCommunityMember(patternIndex, queuedStartIndex, existingNextMemberAt = null) {
     const existingDeadline = Date.parse(String(existingNextMemberAt ?? ""));
     const existingActiveDelay = Number(order.activeDelay);
@@ -8034,6 +8079,7 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
     return true;
   }
 
+  if (!await checkRepeatedCommunityJoinFailures(0)) return;
   if (members.length && order.nextMemberAt) {
     const resumedPatternIndex = Math.max(0, added - 1);
     if (!await waitForNextCommunityMember(resumedPatternIndex, 0, order.nextMemberAt)) return;
@@ -8066,6 +8112,7 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
     let details = "Member could not be added.";
     let botPauseIssue = null;
     let memberAuthorizationInvalid = false;
+    let unexplainedJoinFailure = false;
     try {
       if (!await canContinue()) return;
       if (joinMethod === "directly") {
@@ -8115,6 +8162,7 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
           details = "User was already in the server.";
         } else {
           memberAuthorizationInvalid = isDiscordMemberAuthorizationInactive(joined);
+          unexplainedJoinFailure = joined.unexplainedJoinFailure === true;
           if (inviteLimited) {
             botPauseIssue = inviteRestrictionPause({ result: joined });
           } else {
@@ -8214,7 +8262,18 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
        WHERE discord_user_id = $1 AND guild_id = $2`,
       [member.discord_user_id, config.guildId, memberShouldBeInactive, memberShouldBeInactive ? `Delivery failed: ${details}` : null]
     );
+    if (unexplainedJoinFailure && memberFailed) {
+      const streak = order.joinFailureStreak;
+      order.joinFailureStreak = {
+        count: (streak?.count ?? 0) + 1,
+        inviteChecked: streak?.inviteChecked === true,
+        retryAt: streak?.retryAt ?? null
+      };
+    } else if (order.joinFailureStreak) {
+      order.joinFailureStreak = null;
+    }
     if (!await saveCommunityProgress({ ...order, added, status: "PROCESS", details: `${added}/${order.amount} members delivered.`, communityResults: results })) return;
+    if (!await checkRepeatedCommunityJoinFailures(index + 1)) return;
 
     if (index < members.length - 1 && !await waitForNextCommunityMember(index, index + 1)) return;
   }
@@ -13303,6 +13362,7 @@ function sanitizePublicCommunityOrder(order) {
   // Customer history has counts only; raw assignments belong to the admin view.
   const { reactionRequests: _reactionRequests, inviteRestriction: _inviteRestriction, activationVerifiedInvite: _activationVerifiedInvite,
     backgroundBotAccessAttempts: _backgroundBotAccessAttempts, backgroundBotAccessNextAt: _backgroundBotAccessNextAt,
+    joinFailureStreak: _joinFailureStreak,
     queuedBehindOrderId, ...publicOrder } = order;
   const showQueueMonitor = order.provider === "community" && String(order.status).toUpperCase() === "WAITING"
     && order.waitingCode === "server_order_queue" && typeof queuedBehindOrderId === "string"
@@ -13678,6 +13738,7 @@ async function resumeCommunityOrder(req, res, next) {
       waitingCode: resumesErroredDelivery
         ? "manual_error_resume"
         : order.pausedFromStatus === "WAITING" ? order.pausedWaitingCode : "manual_resume",
+      ...(order.waitingCode === "repeated_join_failures" ? { joinFailureStreak: null } : {}),
       communityResults,
       resumedAt: new Date().toISOString()
     };
@@ -13764,6 +13825,7 @@ async function replaceCommunityOrderInvite(req, res, next) {
       serverInvite,
       activationVerifiedInvite: serverInvite,
       serverInviteCreatedByBot: false,
+      joinFailureStreak: null,
       recoveryRetryAt: null,
       activeDelay: null,
       nextMemberAt: null,
