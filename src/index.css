@@ -1649,6 +1649,7 @@
     max-height: min(360px, calc(100vh - 9rem));
     overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
     border: 1px solid var(--app-border-strong);
     border-radius: 14px;
     background: rgba(18, 18, 30, .98);

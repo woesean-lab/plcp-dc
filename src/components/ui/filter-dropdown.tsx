@@ -58,15 +58,19 @@ export function FilterDropdown({
   useEffect(() => {
     if (!isOpen || !portal) return;
     const close = () => setOpen(false);
+    const closeOnScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      close();
+    };
     const closeOutside = (event: PointerEvent) => {
       if (!triggerRef.current?.contains(event.target as Node) && !menuRef.current?.contains(event.target as Node)) close();
     };
     window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", closeOnScroll, true);
     document.addEventListener("pointerdown", closeOutside);
     return () => {
       window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", closeOnScroll, true);
       document.removeEventListener("pointerdown", closeOutside);
     };
   }, [isOpen, portal]);
@@ -75,7 +79,7 @@ export function FilterDropdown({
     <div ref={menuRef} className={`filter-dropdown-menu${portal ? " filter-dropdown-portal" : ""}`} role="listbox" aria-label={label} tabIndex={-1} style={portal ? menuPosition : undefined}
       onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setOpen(false); triggerRef.current?.focus(); } }}
       onBlur={(event) => {
-        if (portal && !menuRef.current?.contains(event.relatedTarget as Node | null) && !triggerRef.current?.contains(event.relatedTarget as Node | null)) setOpen(false);
+        if (portal && event.relatedTarget && !menuRef.current?.contains(event.relatedTarget) && !triggerRef.current?.contains(event.relatedTarget)) setOpen(false);
       }}>
       {options.map((option) => (
         <button key={option.value} type="button" className={`filter-dropdown-option ${option.value === value ? "is-selected" : ""}`} role="option" aria-selected={option.value === value}
@@ -101,6 +105,7 @@ export function FilterDropdown({
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
         onBlur={(event) => {
+          if (portal && !event.relatedTarget) return;
           if (!event.currentTarget.parentElement?.contains(event.relatedTarget as Node | null) && !menuRef.current?.contains(event.relatedTarget as Node | null)) setOpen(false);
         }}
         onKeyDown={(event) => {
