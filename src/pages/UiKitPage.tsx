@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, Bot, CheckCircle2, CircleHelp, Copy, ExternalLink, FileJson, Gem, Layers3, LoaderCircle, Pause, Play, Plus, Power, RadioTower, RefreshCw, Search, Server, ShieldCheck, Sparkles, Star, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Bot, CheckCircle2, CircleHelp, Copy, ExternalLink, FileJson, Gem, Hash, Layers3, LoaderCircle, Pause, Play, Plus, Power, RadioTower, RefreshCw, Search, Server, ShieldCheck, Sparkles, Star, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { Button, type ButtonProps } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
@@ -24,6 +24,7 @@ import { BoostServiceField, type BoostServiceChoice } from "../components/BoostS
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice } from "../components/CommunityInvalidInviteNotice";
+import { CommunityJoinFailureDetails } from "../components/CommunityJoinFailureDetails";
 import { CommunityInviteRestrictionAlert } from "../components/CommunityInviteRestrictionAlert";
 import { getCommunityInviteRestrictionCopy, type CommunityInviteRestriction } from "../../shared/community-invite-restriction.mjs";
 import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
@@ -912,11 +913,18 @@ export default function UiKitPage() {
               <div className="orderdesk"><CommunityServerQueueNotice variant="orders" /></div>
             </div>
           </Example>
+          <Example title="Repeated join failures" source="src/components/CommunityJoinFailureDetails.tsx" code={'<CommunityJoinFailureDetails diagnostics={{ consecutiveFailures: 5, inviteCheck: "valid", checkedAt: "2026-12-22T01:00:00Z" }} repeatedPause />\n// The shared details use the existing Monitor summary and admin Order details styles.'}>
+            <div className="ui-ref-stack">
+              <section className="monitor-live-progress"><div className="monitor-live-progress-heading"><div><p className="app-kicker">Live delivery</p><h2>Delivery paused</h2><p className="monitor-progress-summary">Repeated join failures.</p><CommunityJoinFailureDetails diagnostics={{ consecutiveFailures: 5, inviteCheck: "valid", checkedAt: "2026-12-22T01:00:00Z" }} repeatedPause /></div><div className="monitor-live-progress-value"><strong>88%</strong><span>Order progress</span></div></div><div className="monitor-live-progress-track"><span style={{ width: "88%" }} /></div></section>
+              <div className="lookup-context-row"><section className="lookup-order-note"><span className="lookup-note-icon" aria-hidden="true"><Hash className="h-4 w-4" /></span><div className="min-w-0"><p className="app-kicker">Order details</p><p>Repeated join failures.</p><CommunityJoinFailureDetails diagnostics={{ consecutiveFailures: 5, inviteCheck: "rate_limited", checkedAt: "2026-12-22T01:00:00Z" }} repeatedPause /></div></section><div className="lookup-delay-control"><div className="lookup-delay-heading"><p className="app-kicker">Join delay</p><strong>700s between members</strong></div></div></div>
+              <div className="lookup-order-note"><span className="lookup-note-icon" aria-hidden="true"><Hash className="h-4 w-4" /></span><div className="min-w-0"><p className="app-kicker">Order details</p><p>Repeated join failures.</p><CommunityJoinFailureDetails diagnostics={{ consecutiveFailures: 5, inviteCheck: "unknown", checkedAt: null }} repeatedPause /></div></div>
+            </div>
+          </Example>
           <Example title="Server access warnings" source="src/components/CommunityInviteRestrictionAlert.tsx" code={'const copy = getCommunityInviteRestrictionCopy(order.inviteRestriction);\n<CommunityInviteRestrictionAlert copy={copy} variant="admin" checking={checking} onCheck={recheck} />\n<CommunityInviteRestrictionAlert copy={copy} variant="orders" checking={checking} onCheck={recheck} />\n// The order detail uses copy.guidance below the warning.'}>
             <ServerAccessWarningsExample onPreview={previewClick} />
           </Example>
           <Example title="Replace a missing Discord invite" source="src/components/CommunityInvalidInviteNotice.tsx" code={'<CommunityInvalidInviteNotice variant="admin" onSubmit={replaceInvite} />\n<CommunityInvalidInviteNotice variant="monitor" onSubmit={replaceInvite} />\n// Preview with wrong-server to see validation feedback.'}>
-            <div className="ui-ref-stack"><CommunityInvalidInviteNotice variant="admin" onSubmit={previewInviteReplacement} /><CommunityInvalidInviteNotice variant="monitor" onSubmit={previewInviteReplacement} /></div>
+            <div className="ui-ref-stack"><CommunityInvalidInviteNotice variant="admin" onSubmit={previewInviteReplacement} joinFailureDiagnostics={{ consecutiveFailures: 3, inviteCheck: "invalid", checkedAt: "2026-12-22T01:00:00Z" }} /><CommunityInvalidInviteNotice variant="monitor" onSubmit={previewInviteReplacement} /></div>
           </Example>
           <Example title="Expired support notice" source="src/index.css · monitor-expired-support-note" code={'<div className="monitor-expired-support-note">\n  <Timer className="h-4 w-4" aria-hidden="true" />\n  <strong>Support period expired</strong>\n  <p>Member checks are no longer available for this order.</p>\n</div>'}><div className="monitor-expired-support-note"><Timer className="h-4 w-4" aria-hidden="true" /><strong>Support period expired</strong><p>Member checks are no longer available for this order.</p></div></Example>
           <Example title="Member avatar activity" source="src/components/MemberActivityAvatar.tsx · src/lib/use-member-log-order.ts" code={'<MemberActivityAvatar className="humanizer-avatar" src={avatarUrl}\n  state={state} fallback={<Users />} />\n// Processing spinner; subtle green confirmation on success.\n// Orders details and Monitor preserve a newly joined row for 200ms before reordering.'}><MemberAvatarExample /></Example>

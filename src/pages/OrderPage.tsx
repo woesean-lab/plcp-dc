@@ -1,6 +1,7 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice, isCommunityInviteMissing } from "../components/CommunityInvalidInviteNotice";
+import { CommunityJoinFailureDetails } from "../components/CommunityJoinFailureDetails";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { DownloadBoostOrderTokensButton } from "../components/DownloadBoostOrderTokensButton";
@@ -453,6 +454,7 @@ export default function OrderPage() {
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
   const isWaitingForDcord = isDcordProvider && normalizedStatus === "WAITING";
   const isDeliveryPaused = isCommunityProvider && normalizedStatus === "PAUSED";
+  const isRepeatedJoinFailurePause = isDeliveryPaused && result?.waitingCode === "repeated_join_failures";
   const isDcordDeliveryCancelled = result?.deliveryCancelled === true;
   const isDcordDeliveryPaused = isDcordProvider && normalizedStatus === "PAUSED";
   const canCancelCommunityOrder = isCommunityProvider && ["WAITING", "PROCESS", "PAUSED", "ERROR", "PARTIAL"].includes(normalizedStatus);
@@ -1425,7 +1427,7 @@ export default function OrderPage() {
             ))}
           </div>
 
-          {isInviteMissing ? <CommunityInvalidInviteNotice key={result.uniqid} variant="admin" onSubmit={handleReplaceInvite} disabled={cancellingCommunityOrder} /> : null}
+          {isInviteMissing ? <CommunityInvalidInviteNotice key={result.uniqid} variant="admin" onSubmit={handleReplaceInvite} disabled={cancellingCommunityOrder} joinFailureDiagnostics={result.joinFailureDiagnostics} /> : null}
 
           {inviteRestrictionCopy ? (
             <CommunityInviteRestrictionAlert copy={inviteRestrictionCopy} variant="admin" checking={restartingOrder} onCheck={() => void handleRestartOrder()} />
@@ -1456,6 +1458,9 @@ export default function OrderPage() {
                 ) : (
                   <p>{inviteRestrictionCopy?.guidance ?? result.error ?? getPlainDetails(result.details)}</p>
                 )}
+                {isCommunityProvider && (normalizedStatus === "PROCESS" || isDeliveryPaused || isInvitesPaused) ? (
+                  <CommunityJoinFailureDetails diagnostics={result.joinFailureDiagnostics} repeatedPause={isRepeatedJoinFailurePause} />
+                ) : null}
               </div>
               {isWaitingForBot ? (
                 <div className="lookup-note-actions">

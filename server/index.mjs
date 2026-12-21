@@ -7987,18 +7987,33 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
     const invite = String(order.serverInvite ?? "").trim();
     let invalidInviteDetails = null;
     let retryAt = null;
-    if (invite && !isDiscordGuildId(invite) && extractDiscordInviteCode(invite)) {
+    let inviteCheck = "unknown";
+    let checkedAt = null;
+    if (invite && String(config.botToken ?? "").trim() && !isDiscordGuildId(invite) && extractDiscordInviteCode(invite)) {
       try {
         const resolved = await resolveDiscordInviteWithBot(invite, config.botToken);
-        if (resolved?.guildId && resolved.guildId !== String(order.serverId ?? config.guildId)) {
-          invalidInviteDetails = "The Discord invite opens a different server. Enter a new invite for this order's server.";
+        if (resolved?.guildId) {
+          if (resolved.guildId === String(order.serverId ?? config.guildId)) {
+            inviteCheck = "valid";
+          } else {
+            inviteCheck = "invalid";
+            invalidInviteDetails = "The Discord invite opens a different server. Enter a new invite for this order's server.";
+          }
         }
       } catch (error) {
-        if (error?.code === "discord_invite_not_found") invalidInviteDetails = communityInvalidInviteDetails;
-        else if (error?.statusCode === 429) retryAt = Date.now() + Math.max(1, Number(error.retryAfterSeconds) || 60) * 1_000;
+        if (error?.code === "discord_invite_not_found") {
+          inviteCheck = "invalid";
+          invalidInviteDetails = communityInvalidInviteDetails;
+        } else if (error?.statusCode === 429) {
+          inviteCheck = "rate_limited";
+          retryAt = Date.now() + Math.max(1, Number(error.retryAfterSeconds) || 60) * 1_000;
+        }
+      } finally {
+        checkedAt = new Date().toISOString();
       }
     }
     if (!await canContinue()) return false;
+    order.joinFailureStreak = { ...streak, inviteChecked: retryAt === null, retryAt, inviteCheck, checkedAt };
     if (invalidInviteDetails) {
       await pauseForCommunityBotIssue(startIndex, {
         status: "PAUSED",
@@ -8009,7 +8024,6 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
       return false;
     }
 
-    order.joinFailureStreak = { ...streak, inviteChecked: retryAt === null, retryAt };
     return saveCommunityProgress({ ...order, added, status: "PROCESS", details: `${added}/${order.amount} members delivered.`, communityResults: results });
   }
 
@@ -8265,6 +8279,7 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
     if (unexplainedJoinFailure && memberFailed) {
       const streak = order.joinFailureStreak;
       order.joinFailureStreak = {
+        ...streak,
         count: (streak?.count ?? 0) + 1,
         inviteChecked: streak?.inviteChecked === true,
         retryAt: streak?.retryAt ?? null
@@ -13354,10 +13369,23 @@ async function reconcileCommunityPendingJoinResults(order) {
   return reconciled;
 }
 
+function getCommunityJoinFailureDiagnostics(order) {
+  const streak = order?.joinFailureStreak;
+  if (!Number.isInteger(streak?.count) || streak.count < 1) return null;
+  const recorded = ["valid", "invalid", "rate_limited", "unknown"].includes(streak.inviteCheck);
+  const inviteCheck = recorded ? streak.inviteCheck
+    : Number(streak.retryAt) > 0 ? "rate_limited"
+    : streak.count >= 3 ? "unknown" : null;
+  const checkedAt = typeof streak.checkedAt === "string" && Number.isFinite(Date.parse(streak.checkedAt))
+    ? streak.checkedAt : null;
+  return { consecutiveFailures: streak.count, inviteCheck, checkedAt };
+}
+
 function sanitizePublicCommunityOrder(order) {
   if (!order || typeof order !== "object" || Array.isArray(order)) return order;
   const canLeaveAll = canPublicLeaveAll(order);
   const customerReactions = getCustomerReactionSummary(order);
+  const joinFailureDiagnostics = order.joinFailureStreak ? getCommunityJoinFailureDiagnostics(order) : null;
   order = hideCommunityLeaveInformation(order);
   // Customer history has counts only; raw assignments belong to the admin view.
   const { reactionRequests: _reactionRequests, inviteRestriction: _inviteRestriction, activationVerifiedInvite: _activationVerifiedInvite,
@@ -13367,7 +13395,7 @@ function sanitizePublicCommunityOrder(order) {
   const showQueueMonitor = order.provider === "community" && String(order.status).toUpperCase() === "WAITING"
     && order.waitingCode === "server_order_queue" && typeof queuedBehindOrderId === "string"
     && queuedBehindOrderId.length > 0 && queuedBehindOrderId.length <= 160 && queuedBehindOrderId !== order.uniqid;
-  order = { ...publicOrder, customerReactions, queuedBehindOrderId: showQueueMonitor ? queuedBehindOrderId : null };
+  order = { ...publicOrder, customerReactions, joinFailureDiagnostics, queuedBehindOrderId: showQueueMonitor ? queuedBehindOrderId : null };
   if (!Array.isArray(order.communityResults)) return { ...order, canPublicLeaveAll: canLeaveAll };
   const generatedBotInvite = getCommunityOrderJoinMethod(order) !== "directly" && !order.botInvite && isDiscordGuildId(String(order.botApplicationId ?? "")) && isDiscordGuildId(String(order.serverId ?? ""))
     ? createCommunityBotInvite({ clientId: String(order.botApplicationId) }, String(order.serverId), getCommunityOrderJoinMethod(order))
@@ -13497,7 +13525,9 @@ app.get("/api/community/orders/:uniqid/status", requireSession, async (req, res,
     payload = await hydrateCommunityOrderCategories(payload);
     payload = await hydrateCommunityTransferOrigin(payload, async sourceId =>
       (await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [sourceId])).rows[0]?.payload);
-    res.set("Cache-Control", "no-store").json({ ...payload, autoReplace: (await readAutoReplaceSettings()).members > 0, customerReactions: getCustomerReactionSummary(payload) });
+    res.set("Cache-Control", "no-store").json({ ...payload, autoReplace: (await readAutoReplaceSettings()).members > 0,
+      customerReactions: getCustomerReactionSummary(payload),
+      joinFailureDiagnostics: payload.joinFailureStreak ? getCommunityJoinFailureDiagnostics(payload) : null });
   } catch (error) {
     next(error);
   }
@@ -13753,7 +13783,8 @@ async function resumeCommunityOrder(req, res, next) {
 
     activateWaitingCommunityOrder.lastChecks?.delete(uniqid);
     const activeOrder = await activateWaitingCommunityOrder(resumedOrder);
-    res.set("Cache-Control", "no-store").json(isPublicRequest ? sanitizePublicCommunityOrder(activeOrder) : activeOrder);
+    res.set("Cache-Control", "no-store").json(isPublicRequest ? sanitizePublicCommunityOrder(activeOrder)
+      : { ...activeOrder, joinFailureDiagnostics: activeOrder.joinFailureStreak ? getCommunityJoinFailureDiagnostics(activeOrder) : null });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     next(error);
@@ -13846,7 +13877,8 @@ async function replaceCommunityOrderInvite(req, res, next) {
       console.error("Members delivery will retry after the invite update:", error instanceof Error ? error.message : error);
       return waitingOrder;
     });
-    res.set("Cache-Control", "no-store").json(req.path.startsWith("/api/public/") ? sanitizePublicCommunityOrder(order) : order);
+    res.set("Cache-Control", "no-store").json(req.path.startsWith("/api/public/") ? sanitizePublicCommunityOrder(order)
+      : { ...order, joinFailureDiagnostics: order.joinFailureStreak ? getCommunityJoinFailureDiagnostics(order) : null });
   } catch (error) {
     if (client) await client.query("ROLLBACK").catch(() => {});
     next(error);

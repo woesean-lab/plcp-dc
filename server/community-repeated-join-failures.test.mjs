@@ -67,6 +67,7 @@ async function runDelivery(outcomes, { invite = "valid", inviteRetryAfter = 3600
       if (inviteOutcome === "invalid") return discordResult(404, { code: 10006, message: "Unknown Invite" });
       if (inviteOutcome === "rate-limited") return discordResult(429, { retry_after: inviteRetryAfter });
       if (inviteOutcome === "wrong-guild") return discordResult(200, { guild: { id: "111111111111111111", name: "Another server" } });
+      if (inviteOutcome === "unknown") return discordResult(502, { message: "Bad Gateway" });
       return discordResult(200, { guild: { id: guildId, name: "Test server" } });
     }
     assert.fail(`Unexpected Discord request: ${path}`);
@@ -105,6 +106,12 @@ async function runDelivery(outcomes, { invite = "valid", inviteRetryAfter = 3600
 
 const failures = count => Array(count).fill("generic");
 const states = order => order.communityResults.map(result => result.state);
+const diagnostics = (consecutiveFailures, inviteCheck, checkedAt = null) => ({
+  consecutiveFailures, inviteCheck, checkedAt: checkedAt === null ? null : new Date(checkedAt).toISOString()
+});
+const diagnosticScope = {};
+vm.runInNewContext(`${code("getCommunityJoinFailureDiagnostics")}; this.project = getCommunityJoinFailureDiagnostics;`, diagnosticScope);
+const getDiagnostics = order => structuredClone(diagnosticScope.project(order));
 
 test("the third consecutive unexplained join error checks the saved invite and a valid invite permits delivery until the fifth", async () => {
   const { order, attempts, inviteChecks, stockUpdates, updates, elapsed } = await runDelivery([...failures(5), "joined"]);
@@ -121,6 +128,9 @@ test("the third consecutive unexplained join error checks the saved invite and a
   assert.equal(order.nextMemberAt, null);
   assert.ok(updates.some(saved => saved.joinFailureStreak?.count === 2));
   assert.ok(updates.some(saved => saved.joinFailureStreak?.count === 3 && saved.joinFailureStreak.inviteChecked));
+  assert.deepEqual(getDiagnostics(order), diagnostics(5, "valid", start + 2 * 700_000));
+  assert.ok(updates.some(saved => getDiagnostics(saved)?.consecutiveFailures === 3
+    && getDiagnostics(saved).inviteCheck === "valid"));
 });
 
 test("a confirmed missing invite stops the third failure without sending more joins", async () => {
@@ -131,15 +141,18 @@ test("a confirmed missing invite stops the third failure without sending more jo
   assert.equal(order.waitingCode, "discord_invite_not_found");
   assert.deepEqual(states(order), ["failed", "failed", "failed", "queued"]);
   assert.equal(stockUpdates.length, 3);
+  assert.deepEqual(getDiagnostics(order), diagnostics(3, "invalid", start + 2 * 700_000));
 });
 
 test("a successful delivery resets the streak and the next three qualifying failures trigger a fresh invite check", async () => {
-  const { order, attempts, inviteChecks } = await runDelivery([...failures(3), "joined", ...failures(5), "joined"], { delay: 0 });
+  const { order, attempts, inviteChecks, updates } = await runDelivery([...failures(3), "joined", ...failures(5), "joined"], { delay: 0 });
   assert.deepEqual(inviteChecks.map(check => check.after), [3, 7]);
   assert.equal(attempts.length, 9);
   assert.equal(order.status, "PAUSED");
   assert.equal(order.added, 1);
   assert.deepEqual(states(order), [...Array(3).fill("failed"), "joined", ...Array(5).fill("failed"), "queued"]);
+  assert.ok(updates.some(saved => saved.communityResults[3].state === "joined" && !getDiagnostics(saved)));
+  assert.deepEqual(getDiagnostics(order), diagnostics(5, "valid", start));
 });
 
 test("OAuth mismatch and a member-specific Discord error interrupt a sequence of qualifying errors", async () => {
@@ -161,6 +174,7 @@ test("a saved streak survives worker restart and retains its confirmed invite ch
   assert.equal(resumed.order.status, "PAUSED");
   assert.equal(resumed.attempts.length, 3);
   assert.deepEqual(states(resumed.order), [...Array(5).fill("failed"), "queued"]);
+  assert.deepEqual(getDiagnostics(resumed.order), diagnostics(5, "valid", start));
 
   const checked = await runDelivery(failures(2), {
     delay: 0, priorResults: results,
@@ -170,6 +184,7 @@ test("a saved streak survives worker restart and retains its confirmed invite ch
   assert.deepEqual(checked.inviteChecks, []);
   assert.equal(checked.order.status, "PAUSED");
   assert.equal(checked.order.waitingCode, "repeated_join_failures");
+  assert.deepEqual(getDiagnostics(checked.order), diagnostics(5, "unknown"));
 });
 
 test("worker recovery acts on persisted thresholds before attempting another member", async () => {
@@ -197,15 +212,19 @@ test("a rate-limited invite check is not mistaken for a missing invite and does 
   assert.equal(inviteChecks.length, 1);
   assert.equal(order.status, "PAUSED");
   assert.equal(order.waitingCode, "repeated_join_failures");
+  assert.deepEqual(getDiagnostics(order), diagnostics(5, "rate_limited", start));
 });
 
 test("a rate-limited invite check can be retried at the next failure after its wait expires", async () => {
-  const { order, attempts, inviteChecks } = await runDelivery([...failures(5), "joined"], {
+  const { order, attempts, inviteChecks, updates } = await runDelivery([...failures(5), "joined"], {
     invite: ["rate-limited", "valid"], inviteRetryAfter: 1, delay: 2
   });
   assert.deepEqual(inviteChecks.map(check => check.after), [3, 4]);
   assert.equal(attempts.length, 5);
   assert.equal(order.waitingCode, "repeated_join_failures");
+  assert.ok(updates.some(saved => getDiagnostics(saved)?.inviteCheck === "rate_limited"
+    && getDiagnostics(saved).checkedAt === new Date(start + 4_000).toISOString()));
+  assert.deepEqual(getDiagnostics(order), diagnostics(5, "valid", start + 6_000));
 });
 
 test("a saved invite resolving to another guild stops delivery at the third unexplained join failure", async () => {
@@ -214,6 +233,7 @@ test("a saved invite resolving to another guild stops delivery at the third unex
   assert.equal(inviteChecks.length, 1);
   assert.equal(order.status, "PAUSED");
   assert.equal(order.waitingCode, "discord_invite_not_found");
+  assert.deepEqual(getDiagnostics(order), diagnostics(3, "invalid", start));
 });
 
 test("orders with only a saved server ID pause at five failures without an invite request", async () => {
@@ -224,6 +244,67 @@ test("orders with only a saved server ID pause at five failures without an invit
   assert.deepEqual(inviteChecks, []);
   assert.equal(order.status, "PAUSED");
   assert.equal(order.waitingCode, "repeated_join_failures");
+  assert.deepEqual(getDiagnostics(order), diagnostics(5, "unknown"));
+});
+
+test("an inconclusive invite response records Unknown at the third failure without inventing validity or stopping before five", async () => {
+  const { order, attempts, inviteChecks } = await runDelivery([...failures(5), "joined"], { invite: "unknown", delay: 2 });
+  assert.equal(attempts.length, 5);
+  assert.deepEqual(inviteChecks.map(check => check.after), [3]);
+  assert.equal(order.waitingCode, "repeated_join_failures");
+  assert.deepEqual(getDiagnostics(order), diagnostics(5, "unknown", start + 4_000));
+});
+
+test("the diagnostics projection preserves only known historical evidence and avoids inventing results or timestamps", () => {
+  assert.equal(getDiagnostics({}), null);
+  assert.deepEqual(getDiagnostics({ joinFailureStreak: { count: 2, inviteChecked: false, retryAt: null } }), diagnostics(2, null));
+  assert.deepEqual(getDiagnostics({ joinFailureStreak: { count: 5, inviteChecked: true, retryAt: null } }), diagnostics(5, "unknown"));
+  assert.deepEqual(getDiagnostics({ joinFailureStreak: { count: 5, inviteChecked: false, retryAt: start + 1_000 } }), diagnostics(5, "rate_limited"));
+});
+
+test("public order responses retain the display diagnostics and omit the internal streak", () => {
+  const scope = {
+    canPublicLeaveAll: () => false,
+    getCustomerReactionSummary: () => ({}),
+    hideCommunityLeaveInformation: value => value
+  };
+  vm.runInNewContext(`${code("getCommunityJoinFailureDiagnostics")}\n${code("sanitizePublicCommunityOrder")}; this.sanitize = sanitizePublicCommunityOrder;`, scope);
+  const order = {
+    uniqid: "order", provider: "community", status: "PAUSED", waitingCode: "repeated_join_failures",
+    joinFailureStreak: { count: 5, inviteChecked: true, retryAt: null, inviteCheck: "valid", checkedAt: new Date(start).toISOString() }
+  };
+  const response = scope.sanitize(order);
+  assert.deepEqual(structuredClone(response.joinFailureDiagnostics), diagnostics(5, "valid", start));
+  assert.equal(response.joinFailureStreak, undefined);
+  assert.equal(order.joinFailureStreak.count, 5);
+});
+
+test("the admin order status route returns current and historical diagnostic projections", async () => {
+  const order = { uniqid: "order", provider: "community", status: "PAUSED", waitingCode: "repeated_join_failures" };
+  const identity = async value => value;
+  let handler;
+  const scope = {
+    app: { get: (_path, _auth, callback) => { handler = callback; } }, requireSession() {},
+    pool: { query: async () => ({ rows: [{ payload: order }] }) },
+    recoverCommunityGuildRestrictionOrder: identity, activateWaitingCommunityOrder: identity,
+    reconcileCommunityPendingJoinResults: identity, hydrateCommunityOrderAvatars: identity,
+    hydrateCommunityOrderCategories: identity, hydrateCommunityTransferOrigin: identity,
+    readAutoReplaceSettings: async () => ({ members: 3 }), getCustomerReactionSummary: () => ({})
+  };
+  const route = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+    && node.expression.expression.getText(ast) === "app.get" && node.expression.arguments[0]?.text === "/api/community/orders/:uniqid/status");
+  vm.runInNewContext(`${code("getCommunityJoinFailureDiagnostics")}\n${route.getText(ast)}`, scope);
+
+  for (const [streak, expected] of [
+    [{ count: 5, inviteChecked: true, retryAt: null, inviteCheck: "valid", checkedAt: new Date(start).toISOString() }, diagnostics(5, "valid", start)],
+    [{ count: 5, inviteChecked: true, retryAt: null }, diagnostics(5, "unknown")],
+    [null, null]
+  ]) {
+    order.joinFailureStreak = streak;
+    const res = { set() { return this; }, json(body) { this.body = body; } };
+    await handler({ params: { uniqid: order.uniqid } }, res, error => { throw error; });
+    assert.deepEqual(structuredClone(res.body.joinFailureDiagnostics), expected);
+  }
 });
 
 test("explicit Discord invite restrictions still stop before the repeated-error threshold", async () => {

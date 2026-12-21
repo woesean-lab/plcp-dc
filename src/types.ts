@@ -208,8 +208,15 @@ export interface OrderTransferRecord {
   requestedVia?: "admin" | "monitor";
 }
 
+export interface CommunityJoinFailureDiagnostics {
+  consecutiveFailures: number;
+  inviteCheck: "valid" | "invalid" | "rate_limited" | "unknown" | null;
+  checkedAt: string | null;
+}
+
 export interface OrderStatusResponse {
   waitingCode?: string | null;
+  joinFailureDiagnostics?: CommunityJoinFailureDiagnostics | null;
   queuedBehindOrderId?: string | null;
   deliveryCancelled?: boolean;
   humanizer?: import("./lib/public-humanizer").PublicHumanizerState;

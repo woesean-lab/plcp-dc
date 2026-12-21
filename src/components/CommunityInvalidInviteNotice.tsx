@@ -1,8 +1,10 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Link2, LoaderCircle, TriangleAlert } from "lucide-react";
 import { BotSettingsDialog } from "./BotSettingsDialog";
+import { CommunityJoinFailureDetails } from "./CommunityJoinFailureDetails";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import type { CommunityJoinFailureDiagnostics } from "../types";
 
 export const COMMUNITY_INVALID_INVITE_TITLE = "Discord invite could not be found";
 export const COMMUNITY_INVALID_INVITE_MESSAGE = "Delivery is paused. Enter a new invite for this Discord server to continue.";
@@ -12,10 +14,11 @@ export function isCommunityInviteMissing(order?: { status?: string | null; waiti
     && ["PAUSED", "WAITING", "RECOVERING"].includes(String(order.status ?? "").toUpperCase());
 }
 
-export function CommunityInvalidInviteNotice({ variant = "monitor", onSubmit, disabled = false }: {
+export function CommunityInvalidInviteNotice({ variant = "monitor", onSubmit, disabled = false, joinFailureDiagnostics }: {
   variant?: "monitor" | "admin";
   onSubmit: (invite: string) => Promise<void>;
   disabled?: boolean;
+  joinFailureDiagnostics?: CommunityJoinFailureDiagnostics | null;
 }) {
   const [open, setOpen] = useState(false);
   const [invite, setInvite] = useState("");
@@ -61,6 +64,7 @@ export function CommunityInvalidInviteNotice({ variant = "monitor", onSubmit, di
       <div>
         {admin ? <><strong>{COMMUNITY_INVALID_INVITE_TITLE}</strong><span>{COMMUNITY_INVALID_INVITE_MESSAGE}</span></>
           : <><h2>{COMMUNITY_INVALID_INVITE_TITLE}</h2><p>{COMMUNITY_INVALID_INVITE_MESSAGE}</p></>}
+        <CommunityJoinFailureDetails diagnostics={joinFailureDiagnostics} />
       </div>
       <Button type="button" variant="destructive" size={admin ? "sm" : "default"} disabled={disabled || saving} onClick={() => setOpen(true)}>
         <Link2 className="h-4 w-4" aria-hidden="true" />Enter new invite
