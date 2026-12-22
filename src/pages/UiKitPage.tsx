@@ -24,7 +24,7 @@ import { BoostServiceField, type BoostServiceChoice } from "../components/BoostS
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice } from "../components/CommunityInvalidInviteNotice";
-import { CommunityJoinFailureAlert, CommunityJoinFailureDetails } from "../components/CommunityJoinFailureDetails";
+import { CommunityJoinFailureAlert } from "../components/CommunityJoinFailureDetails";
 import { CommunityInviteRestrictionAlert } from "../components/CommunityInviteRestrictionAlert";
 import { getCommunityInviteRestrictionCopy, type CommunityInviteRestriction } from "../../shared/community-invite-restriction.mjs";
 import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
@@ -913,18 +913,18 @@ export default function UiKitPage() {
               <div className="orderdesk"><CommunityServerQueueNotice variant="orders" /></div>
             </div>
           </Example>
-          <Example title="Repeated join failures" source="src/components/CommunityJoinFailureDetails.tsx" code={'<CommunityJoinFailureAlert variant="monitor" diagnostics={{ consecutiveFailures: 5, inviteCheck: "valid", checkedAt: "2026-12-22T01:00:00Z" }} />\n// The admin variant uses the same orange warning tone and includes the diagnostics inside the alert.'}>
+          <Example title="Repeated join failures" source="src/components/CommunityJoinFailureDetails.tsx" code={'<CommunityJoinFailureAlert variant="monitor" diagnostics={{ consecutiveFailures: 5, inviteCheck: "valid", checkedAt: "2026-12-22T01:00:00Z" }} onResume={resumeDelivery} />\n// Running delivery shows the warning from the third failure and omits the Resume action.'}>
             <div className="ui-ref-stack">
               <div>
-                <CommunityJoinFailureAlert variant="monitor" diagnostics={{ consecutiveFailures: 5, inviteCheck: "valid", checkedAt: "2026-12-22T01:00:00Z" }} />
+                <CommunityJoinFailureAlert variant="monitor" diagnostics={{ consecutiveFailures: 5, inviteCheck: "valid", checkedAt: "2026-12-22T01:00:00Z" }} onResume={previewClick} />
                 <section className="monitor-live-progress"><div className="monitor-live-progress-heading"><div><p className="app-kicker">Live delivery</p><h2>Delivery paused</h2></div><div className="monitor-live-progress-value"><strong>88%</strong><span>Order progress</span></div></div><div className="monitor-live-progress-track"><span style={{ width: "88%" }} /></div></section>
               </div>
               <div>
-                <CommunityJoinFailureAlert variant="admin" diagnostics={{ consecutiveFailures: 5, inviteCheck: "rate_limited", checkedAt: "2026-12-22T01:00:00Z" }} />
+                <CommunityJoinFailureAlert variant="admin" diagnostics={{ consecutiveFailures: 5, inviteCheck: "rate_limited", checkedAt: "2026-12-22T01:00:00Z" }} onResume={previewClick} />
                 <div className="lookup-context-row"><section className="lookup-order-note"><span className="lookup-note-icon" aria-hidden="true"><Hash className="h-4 w-4" /></span><div className="min-w-0"><p className="app-kicker">Order details</p><p>441/500 members delivered.</p></div></section><div className="lookup-delay-control"><div className="lookup-delay-heading"><p className="app-kicker">Join delay</p><strong>700s between members</strong></div></div></div>
               </div>
-              <CommunityJoinFailureAlert variant="admin" diagnostics={{ consecutiveFailures: 5, inviteCheck: "unknown", checkedAt: null }} />
-              <div className="lookup-order-note"><span className="lookup-note-icon" aria-hidden="true"><Hash className="h-4 w-4" /></span><div className="min-w-0"><p className="app-kicker">Order details</p><CommunityJoinFailureDetails diagnostics={{ consecutiveFailures: 3, inviteCheck: "valid", checkedAt: "2026-12-22T01:00:00Z" }} /></div></div>
+              <CommunityJoinFailureAlert variant="admin" diagnostics={{ consecutiveFailures: 5, inviteCheck: "unknown", checkedAt: null }} onResume={previewClick} resuming />
+              <CommunityJoinFailureAlert variant="monitor" diagnostics={{ consecutiveFailures: 3, inviteCheck: "valid", checkedAt: "2026-12-22T01:00:00Z" }} />
             </div>
           </Example>
           <Example title="Server access warnings" source="src/components/CommunityInviteRestrictionAlert.tsx" code={'const copy = getCommunityInviteRestrictionCopy(order.inviteRestriction);\n<CommunityInviteRestrictionAlert copy={copy} variant="admin" checking={checking} onCheck={recheck} />\n<CommunityInviteRestrictionAlert copy={copy} variant="orders" checking={checking} onCheck={recheck} />\n// The order detail uses copy.guidance below the warning.'}>

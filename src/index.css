@@ -7058,6 +7058,10 @@
   background: var(--app-warning-soft);
 }
 
+:is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"][data-action="resume"] {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
 :is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"] :is(.lookup-invites-warning-icon, .monitor-warning-icon) {
   border-color: var(--app-warning-border);
   background: var(--app-warning-soft);
@@ -7087,6 +7091,22 @@
   display: inline;
   margin: 0;
   font-size: inherit;
+}
+
+@media (max-width: 900px) {
+  :is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"][data-action="resume"] {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+
+  :is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"][data-action="resume"] > .monitor-progress-summary {
+    grid-column: 2;
+  }
+
+  :is(.lookup-invites-warning, .monitor-restart-warning)[data-tone="warning"][data-action="resume"] > .ui-button {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
 }
 
 @media (max-width: 639px) {

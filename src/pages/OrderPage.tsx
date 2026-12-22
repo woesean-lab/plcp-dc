@@ -1,7 +1,7 @@
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice, isCommunityInviteMissing } from "../components/CommunityInvalidInviteNotice";
-import { CommunityJoinFailureAlert, CommunityJoinFailureDetails } from "../components/CommunityJoinFailureDetails";
+import { CommunityJoinFailureAlert, shouldShowCommunityJoinFailureAlert } from "../components/CommunityJoinFailureDetails";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { DownloadBoostOrderTokensButton } from "../components/DownloadBoostOrderTokensButton";
@@ -454,7 +454,8 @@ export default function OrderPage() {
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
   const isWaitingForDcord = isDcordProvider && normalizedStatus === "WAITING";
   const isDeliveryPaused = isCommunityProvider && normalizedStatus === "PAUSED";
-  const isRepeatedJoinFailurePause = isDeliveryPaused && result?.waitingCode === "repeated_join_failures";
+  const showJoinFailureAlert = isCommunityProvider && shouldShowCommunityJoinFailureAlert(result);
+  const resumeFromJoinFailureAlert = showJoinFailureAlert && isDeliveryPaused;
   const isDcordDeliveryCancelled = result?.deliveryCancelled === true;
   const isDcordDeliveryPaused = isDcordProvider && normalizedStatus === "PAUSED";
   const canCancelCommunityOrder = isCommunityProvider && ["WAITING", "PROCESS", "PAUSED", "ERROR", "PARTIAL"].includes(normalizedStatus);
@@ -1446,7 +1447,8 @@ export default function OrderPage() {
             </section>
           ) : null}
 
-          {isRepeatedJoinFailurePause ? <CommunityJoinFailureAlert variant="admin" diagnostics={result.joinFailureDiagnostics} /> : null}
+          {showJoinFailureAlert ? <CommunityJoinFailureAlert variant="admin" diagnostics={result.joinFailureDiagnostics}
+            onResume={resumeFromJoinFailureAlert ? () => void handleToggleDeliveryPause() : undefined} resuming={togglingDeliveryPause} /> : null}
 
           {!isInviteMissing ? <div className="lookup-context-row">
             {isServerQueued ? <CommunityServerQueueNotice variant="admin" /> : <section className={`lookup-order-note ${isWaitingForBot ? "is-action" : ""} ${isErrorStatus ? "is-error" : ""}`}>
@@ -1457,14 +1459,11 @@ export default function OrderPage() {
                 <p className={labelClass}>{isWaitingForBot ? "Action required" : isErrorStatus ? "Delivery error" : "Order details"}</p>
                 {isWaitingForBot ? (
                   <p>{waitingForBotDetails}</p>
-                ) : isRepeatedJoinFailurePause ? (
-                  <p>{addedAmount ?? 0}/{totalAmount ?? 0} members delivered.</p>
+                ) : resumeFromJoinFailureAlert ? (
+                  <p>{typeof addedAmount === "number" && typeof totalAmount === "number" ? `${addedAmount}/${totalAmount} members delivered.` : "Delivery paused."}</p>
                 ) : (
                   <p>{inviteRestrictionCopy?.guidance ?? result.error ?? getPlainDetails(result.details)}</p>
                 )}
-                {!isRepeatedJoinFailurePause && isCommunityProvider && (normalizedStatus === "PROCESS" || isDeliveryPaused || isInvitesPaused) ? (
-                  <CommunityJoinFailureDetails diagnostics={result.joinFailureDiagnostics} />
-                ) : null}
               </div>
               {isWaitingForBot ? (
                 <div className="lookup-note-actions">
@@ -1541,7 +1540,7 @@ export default function OrderPage() {
                   <Button type="button" variant="secondary" size="sm" onClick={() => void handleUpdateDelay(undefined, "custom")} disabled={updatingDelay}>
                     {updatingDelay ? "Updating..." : isCommunityProvider ? "Apply custom" : "Update"}
                   </Button>
-                  {isCommunityProvider ? (
+                  {isCommunityProvider && !resumeFromJoinFailureAlert ? (
                     <Button type="button" variant="secondary" size="sm" onClick={() => void handleToggleDeliveryPause()} disabled={togglingDeliveryPause}>
                       {isDeliveryPaused ? <Play className="h-4 w-4" aria-hidden="true" /> : <Pause className="h-4 w-4" aria-hidden="true" />}
                       {togglingDeliveryPause ? "Updating..." : isDeliveryPaused ? "Resume" : "Pause"}

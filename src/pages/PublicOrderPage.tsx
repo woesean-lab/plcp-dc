@@ -3,7 +3,7 @@ import type { PublicBoostToken } from "../lib/public-humanizer";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice, isCommunityInviteMissing } from "../components/CommunityInvalidInviteNotice";
-import { CommunityJoinFailureAlert, CommunityJoinFailureDetails } from "../components/CommunityJoinFailureDetails";
+import { CommunityJoinFailureAlert, shouldShowCommunityJoinFailureAlert } from "../components/CommunityJoinFailureDetails";
 import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
 import { getCommunitySpeedPattern, getCommunityDeliveryEstimateSeconds, getCommunitySpeedLabel, getCommunitySpeedPresetDelay } from "../../shared/community-speed.mjs";
@@ -431,7 +431,8 @@ export default function PublicOrderPage() {
   const isWaitingForBot = isWaiting && ["discord_401", "discord_403", "discord_404", "discord_missing"].includes(String(status?.waitingCode ?? ""));
   const isRecoveringDelivery = normalizedStatus === "RECOVERING";
   const isDeliveryPaused = isCommunityOrder && normalizedStatus === "PAUSED";
-  const isRepeatedJoinFailurePause = isDeliveryPaused && status?.waitingCode === "repeated_join_failures";
+  const showJoinFailureAlert = isCommunityOrder && shouldShowCommunityJoinFailureAlert(status);
+  const resumeFromJoinFailureAlert = showJoinFailureAlert && isDeliveryPaused;
   const isDcordDeliveryPaused = isBoostOrder && normalizedStatus === "PAUSED";
   const isGuildAccessRestricted = isCommunityOrder && status?.waitingCode === "discord_guild_invites_limited";
   const isInvitesPaused = normalizedStatus.includes("INVITE") && normalizedStatus.includes("PAUSED");
@@ -754,7 +755,7 @@ export default function PublicOrderPage() {
           <Timer className="h-4 w-4" aria-hidden="true" />
           {isInvitesPaused ? "Invites paused" : updatingDelay ? "Updating..." : delayUpdateCooldown > 0 ? `Wait ${delayUpdateCooldown}s` : isCommunityOrder ? "Apply custom" : "Update delay"}
         </Button>
-        {isCommunityOrder ? (
+        {isCommunityOrder && !resumeFromJoinFailureAlert ? (
           <Button
             type="button"
             variant="secondary"
@@ -968,7 +969,8 @@ export default function PublicOrderPage() {
                 <CommunityInvalidInviteNotice key={uniqid} variant="monitor" onSubmit={handleReplaceInvite} joinFailureDiagnostics={status?.joinFailureDiagnostics} />
               ) : null}
 
-              {isRepeatedJoinFailurePause ? <CommunityJoinFailureAlert variant="monitor" diagnostics={status?.joinFailureDiagnostics} /> : null}
+              {showJoinFailureAlert ? <CommunityJoinFailureAlert variant="monitor" diagnostics={status?.joinFailureDiagnostics}
+                onResume={resumeFromJoinFailureAlert ? () => void handleToggleDeliveryPause() : undefined} resuming={togglingDeliveryPause} /> : null}
 
               {isErrorStatus && !isInviteReplacementRequired ? (
                 <div className="monitor-error" role="alert">
@@ -988,12 +990,9 @@ export default function PublicOrderPage() {
                   <div>
                     <p className="app-kicker">Live delivery</p>
                     <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isInviteReplacementRequired || isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
-                    {isServerQueued ? <CommunityServerQueueNotice activeOrderId={status?.queuedBehindOrderId} /> : !isInviteReplacementRequired && !isRepeatedJoinFailurePause ? <p className="monitor-progress-summary">
+                    {isServerQueued ? <CommunityServerQueueNotice activeOrderId={status?.queuedBehindOrderId} /> : !isInviteReplacementRequired && (!resumeFromJoinFailureAlert || status?.remainingTransfer) ? <p className="monitor-progress-summary">
                       {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isErrorStatus ? "Delivery failed." : "Delivery status updates automatically."}
                     </p> : null}
-                    {!isInviteReplacementRequired && !isRepeatedJoinFailurePause && isCommunityOrder && (normalizedStatus === "PROCESS" || isDeliveryPaused || isInvitesPaused) ? (
-                      <CommunityJoinFailureDetails diagnostics={status?.joinFailureDiagnostics} />
-                    ) : null}
                     {transferMonitorPath ? <Button asChild variant="link" size="sm"><Link to={transferMonitorPath} target="_blank" rel="noopener noreferrer">Open new monitor<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /></Link></Button> : null}
                   </div>
                   <div className="monitor-live-progress-value">

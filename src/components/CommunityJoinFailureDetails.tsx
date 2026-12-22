@@ -1,5 +1,6 @@
-import { TriangleAlert } from "lucide-react";
-import type { CommunityJoinFailureDiagnostics } from "../types";
+import { Play, TriangleAlert } from "lucide-react";
+import type { CommunityJoinFailureDiagnostics, OrderStatusResponse } from "../types";
+import { Button } from "./ui/button";
 
 const inviteCheckLabels = {
   valid: "Valid",
@@ -8,15 +9,26 @@ const inviteCheckLabels = {
   unknown: "Unknown"
 };
 
-export function CommunityJoinFailureAlert({ variant, diagnostics }: {
+export function shouldShowCommunityJoinFailureAlert(order?: Pick<OrderStatusResponse, "status" | "waitingCode" | "joinFailureDiagnostics"> | null) {
+  if (!order || ["discord_invite_not_found", "discord_guild_invites_limited"].includes(order.waitingCode ?? "")) return false;
+  const status = String(order.status ?? "").toUpperCase();
+  return (status === "PROCESS" || status === "PAUSED") && (
+    (status === "PAUSED" && order.waitingCode === "repeated_join_failures") || (order.joinFailureDiagnostics?.consecutiveFailures ?? 0) >= 3
+  );
+}
+
+export function CommunityJoinFailureAlert({ variant, diagnostics, onResume, resuming = false }: {
   variant: "admin" | "monitor";
   diagnostics?: CommunityJoinFailureDiagnostics | null;
+  onResume?: () => void;
+  resuming?: boolean;
 }) {
   const admin = variant === "admin";
   const title = "Your server may be blocking new members";
-  const guidance = "Please check its invite and member access settings before resuming delivery.";
+  const guidance = onResume ? "Please check its invite and member access settings before resuming delivery."
+    : "Please check its invite and member access settings.";
 
-  return <section className={admin ? "lookup-invites-warning" : "monitor-restart-warning"} data-tone="warning" role="alert">
+  return <section className={admin ? "lookup-invites-warning" : "monitor-restart-warning"} data-tone="warning" data-action={onResume ? "resume" : undefined} role="alert">
     <span className={admin ? "lookup-invites-warning-icon" : "monitor-warning-icon"} aria-hidden="true">
       <TriangleAlert className={admin ? "h-4 w-4" : "h-5 w-5"} />
     </span>
@@ -25,6 +37,9 @@ export function CommunityJoinFailureAlert({ variant, diagnostics }: {
       {admin ? <><strong>{title}</strong><span>{guidance}</span></> : <><h2>{title}</h2><p>{guidance}</p></>}
     </div>
     <CommunityJoinFailureDetails diagnostics={diagnostics} repeatedPause />
+    {onResume ? <Button type="button" variant="secondary" size={admin ? "sm" : "default"} onClick={onResume} disabled={resuming}>
+      <Play className="h-4 w-4" aria-hidden="true" />{resuming ? "Resuming..." : "Resume delivery"}
+    </Button> : null}
   </section>;
 }
 
