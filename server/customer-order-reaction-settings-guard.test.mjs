@@ -10,15 +10,15 @@ const pgOptions = { skip: !fs.existsSync(pgRuntime) };
 const now = Date.parse("2026-11-20T12:00:00Z");
 const original = { uniqid: "order", provider: "community", status: "PROCESS", amount: 500, added: 0,
   createdAt: "2026-09-01", expiredAt: "2099-01-01", categoryReactionUseEnabled: true,
-  reactionDailyLimit: 50, reactionCapacity: 50, reactionRequests: [], communityResults: [] };
-async function database(run) {
+  reactionDailyLimit: 50, reactionCapacity: 50, reactionQuotaMode: "calendar", reactionRequests: [], communityResults: [] };
+async function database(run, initial = original) {
   const { PGlite } = await import(pgRuntime.href);
   const db = new PGlite();
   try {
     await db.exec("CREATE TABLE tracked_orders (uniqid text PRIMARY KEY, payload jsonb NOT NULL, updated_at timestamptz DEFAULT NOW())");
     await db.exec(COMMUNITY_ORDER_CATEGORY_GUARD_SQL);
     await db.exec(CUSTOMER_REACTION_SETTINGS_GUARD_SQL);
-    await db.query("INSERT INTO tracked_orders VALUES ($1, $2::jsonb)", [original.uniqid, JSON.stringify(original)]);
+    await db.query("INSERT INTO tracked_orders VALUES ($1, $2::jsonb)", [initial.uniqid, JSON.stringify(initial)]);
     const write = async (order) => (await db.query("UPDATE tracked_orders SET payload = $2::jsonb WHERE uniqid = $1 RETURNING payload", [order.uniqid, JSON.stringify(order)])).rows[0].payload;
     const read = async () => (await db.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [original.uniqid])).rows[0].payload;
     await run(db, write, read);
@@ -89,4 +89,20 @@ test("first-day increases and decreases persist across reopening and stale worke
     assert.equal(getCustomerReactionSummary(reopened, now + 1000).todayLimit, 20);
     assert.equal(reopened.reactionSettingsRevision, decreased.reactionSettingsRevision);
   });
+});
+
+test("stale delivery snapshots cannot remove the rolling quota anchor even at the same settings revision", pgOptions, async () => {
+  const initial = { ...original, reactionQuotaMode: "rolling", reactionSettingsRevision: 1,
+    reactionEnabledAt: new Date(now - 1000).toISOString(), reactionFirstDayLimit: 500 };
+  const anchorAt = new Date(now).toISOString();
+  await database(async (_db, write, read) => {
+    await write({ ...initial, reactionQuotaAnchorAt: anchorAt });
+    for (const stale of [{ ...initial, added: 10 }, { ...initial, reactionSettingsRevision: 0, reactionQuotaMode: undefined, added: 20 }]) {
+      await write(stale);
+      const saved = await read();
+      assert.equal(saved.added, stale.added);
+      assert.equal(saved.reactionQuotaMode, "rolling");
+      assert.equal(saved.reactionQuotaAnchorAt, anchorAt);
+    }
+  }, initial);
 });

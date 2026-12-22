@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { customerReactionDay, customerReactionMemberEligible, getCustomerReactionSummary, getCustomerReactionOverview, planCustomerReactionSettings, validateCustomerReactionLimit } from "./customer-order-reactions.mjs";
+import { customerReactionDay, customerReactionMemberEligible, getCustomerReactionSummary, getCustomerReactionOverview, initializeCustomerReactionQuota, planCustomerReactionSettings, validateCustomerReactionLimit } from "./customer-order-reactions.mjs";
 import { createCommunityReactionMessageHandler } from "./community-reaction-message.mjs";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -8,10 +8,133 @@ import { CUSTOMER_REACTION_SAVE_FIELDS_SQL } from "./customer-order-reactions.mj
 
 const now = Date.parse("2026-11-20T20:59:59Z");
 const base = { uniqid: "sample", provider: "community", status: "COMPLETED", serverId: "server", categoryId: "online", reactionDailyLimit: 50, reactionCapacity: 50,
+  reactionQuotaMode: "calendar",
   categoryAllocations: [{ categoryId: "online", allocationId: "active", reactionUseEnabled: true, isPeriodic: true, expiredAt: "2099-01-01" }],
   communityResults: [{ discordUserId: "one", categoryId: "online", allocationId: "active", state: "joined" }], reactionRequests: [] };
 const request = (states, date = "2026-11-20T20:00:00Z", source = "customer") => ({ id: "request", source, messageLink: "message", requestedCount: states.length, createdAt: date,
   assignments: states.map((reactionState) => ({ discordUserId: "private-member", reactionState, reactionEmoji: "👍" })) });
+const dayMs = 86_400_000;
+const rollingOrder = (amount = 100) => ({ ...base, amount, reactionQuotaMode: "rolling", reactionFirstDayLimit: amount,
+  reactionEnabledAt: "2026-11-20T10:00:00Z", createdAt: "2026-11-20T10:00:00Z" });
+
+test("a new unused allowance retains the initial member amount across days without a reset countdown", () => {
+  for (const order of [rollingOrder(), { ...rollingOrder(), reactionQuotaMode: undefined }]) {
+    for (const at of [now, now + 1000, now + 15 * dayMs]) {
+      const summary = getCustomerReactionSummary(order, at);
+      assert.equal(summary.firstDay, true);
+      assert.equal(summary.todayLimit, 100);
+      assert.equal(summary.remaining, 100);
+      assert.equal(summary.quotaDay, "initial");
+      assert.equal(summary.resetsAt, null);
+    }
+  }
+});
+
+test("partial initial usage survives calendar days and pending reservations cannot begin the reset countdown", () => {
+  const order = { ...rollingOrder(5), reactionRequests: [
+    { ...request(["completed", "completed", "failed", "cancelled"], "2026-11-20T20:00:00Z"), quotaDay: "initial" },
+    { ...request(["pending", "pending", "pending"], "2026-11-21T10:00:00Z"), id: "pending", quotaDay: "initial" }
+  ] };
+  const summary = getCustomerReactionSummary(order, now + 3 * dayMs);
+  assert.equal(summary.firstDay, true);
+  assert.equal(summary.used, 5);
+  assert.equal(summary.completed, 2);
+  assert.equal(summary.remaining, 0);
+  assert.equal(summary.resetsAt, null);
+  const reserved = initializeCustomerReactionQuota(order, now + 3 * dayMs);
+  assert.ok(!reserved.reactionQuotaAnchorAt);
+
+  order.reactionRequests[1].assignments[0].reactionState = "failed";
+  order.reactionRequests[1].assignments[1].reactionState = "cancelled";
+  const released = getCustomerReactionSummary(order, now + 4 * dayMs);
+  assert.equal(released.used, 3);
+  assert.equal(released.remaining, 2);
+  assert.equal(released.resetsAt, null);
+});
+
+test("initial exhaustion starts a full 24-hour countdown and anchors subsequent resets at the same time", () => {
+  const exhaustion = Date.parse("2026-11-23T09:18:43.456Z");
+  const order = { ...rollingOrder(3), reactionRequests: [{ ...request(["completed", "completed", "completed"]), quotaDay: "initial" }] };
+  const anchored = initializeCustomerReactionQuota(order, exhaustion, { exhaustionAt: exhaustion });
+  const anchorAt = new Date(exhaustion).toISOString();
+  const firstReset = new Date(exhaustion + dayMs).toISOString();
+  assert.equal(anchored.reactionQuotaAnchorAt, anchorAt);
+  for (const at of [exhaustion, exhaustion + dayMs - 1]) {
+    const summary = getCustomerReactionSummary(anchored, at);
+    assert.equal(summary.firstDay, true);
+    assert.equal(summary.used, 3);
+    assert.equal(summary.remaining, 0);
+    assert.equal(summary.quotaDay, "initial");
+    assert.equal(summary.resetsAt, firstReset);
+  }
+  const firstCycle = getCustomerReactionSummary(anchored, exhaustion + dayMs);
+  assert.equal(firstCycle.firstDay, false);
+  assert.equal(firstCycle.todayLimit, 50);
+  assert.equal(firstCycle.remaining, 50);
+  assert.equal(firstCycle.quotaDay, `rolling:${firstReset}`);
+  assert.equal(firstCycle.resetsAt, new Date(exhaustion + 2 * dayMs).toISOString());
+  const later = getCustomerReactionSummary(anchored, exhaustion + 4 * dayMs + 1000);
+  assert.equal(later.resetsAt, new Date(exhaustion + 5 * dayMs).toISOString());
+  assert.equal(later.requests.length, 1);
+  assert.equal(initializeCustomerReactionQuota(anchored, exhaustion + 2 * dayMs, { exhaustionAt: exhaustion + 2 * dayMs }).reactionQuotaAnchorAt, anchorAt);
+});
+
+test("an interrupted initial exhaustion recovers its original completion timestamp instead of restarting the clock", () => {
+  const completedAt = ["2026-11-22T11:00:00.000Z", "2026-11-22T06:00:00.000Z", "2026-11-22T09:00:00.000Z"];
+  const order = { ...rollingOrder(3), reactionRequests: [{ ...request(Array(3).fill("completed")), quotaDay: "initial", assignments:
+    completedAt.map(reactionCompletedAt => ({ reactionState: "completed", reactionCompletedAt })) }] };
+  const recoveredAt = Date.parse("2026-11-23T08:00:00Z");
+  assert.equal(order.reactionQuotaAnchorAt, undefined);
+  assert.equal(getCustomerReactionSummary(order, recoveredAt).resetsAt, "2026-11-23T11:00:00.000Z");
+  const recovered = initializeCustomerReactionQuota(order, recoveredAt);
+  assert.equal(recovered.reactionQuotaAnchorAt, completedAt[0]);
+});
+
+test("rolling cycles account for only their own quota and preserve previous pending history", () => {
+  const anchor = Date.parse("2026-11-23T09:18:43.456Z");
+  const firstCycle = new Date(anchor + dayMs).toISOString();
+  const secondCycle = new Date(anchor + 2 * dayMs).toISOString();
+  const order = { ...rollingOrder(3), reactionQuotaAnchorAt: new Date(anchor).toISOString(), reactionRequests: [
+    { ...request(["completed", "completed", "completed"]), quotaDay: "initial" },
+    { ...request(["completed", "pending"], firstCycle), id: "previous", quotaDay: `rolling:${firstCycle}` },
+    { ...request(["completed", "pending", "failed", "cancelled"], secondCycle), id: "current", quotaDay: `rolling:${secondCycle}` },
+    { ...request(["pending"], secondCycle, "admin"), id: "private-admin" }
+  ] };
+  const summary = getCustomerReactionSummary(order, anchor + 2 * dayMs + 1000);
+  assert.equal(summary.used, 2);
+  assert.equal(summary.completed, 1);
+  assert.equal(summary.failed, 1);
+  assert.equal(summary.remaining, 48);
+  assert.equal(summary.totalUsed, 7);
+  assert.deepEqual(summary.requests.map(row => row.id), ["request", "previous", "current"]);
+  order.reactionRequests[1].assignments[1].reactionState = "cancelled";
+  const cancelled = getCustomerReactionSummary(order, anchor + 2 * dayMs + 2000);
+  assert.equal(cancelled.remaining, 48);
+  assert.equal(cancelled.requests[1].cancelledCount, 1);
+});
+
+test("legacy customer usage keeps its calendar allowance while unused orders adopt rolling mode", () => {
+  const unused = { ...rollingOrder(), reactionQuotaMode: undefined };
+  assert.equal(initializeCustomerReactionQuota(unused, now).reactionQuotaMode, "rolling");
+  const legacy = { ...unused, reactionRequests: [request(["completed"], "2026-11-19T20:00:00Z")] };
+  assert.equal(initializeCustomerReactionQuota(legacy, now).reactionQuotaMode, "calendar");
+  const summary = getCustomerReactionSummary(legacy, now);
+  assert.equal(summary.resetsAt, "2026-11-20T21:00:00.000Z");
+  assert.equal(summary.requests.length, 1);
+});
+
+test("changing the limit may exhaust an initial rolling allowance and later settings edits retain the anchor", () => {
+  const order = { ...rollingOrder(100), reactionRequests: [{ ...request(Array(10).fill("completed")), quotaDay: "initial" }] };
+  const updated = planCustomerReactionSettings(order, 10, now);
+  const anchorAt = new Date(now).toISOString();
+  assert.equal(updated.reactionQuotaAnchorAt, anchorAt);
+  assert.equal(getCustomerReactionSummary(updated, now).remaining, 0);
+  const disabled = planCustomerReactionSettings(updated, 10, now + 1000, { enabled: false });
+  const enabled = planCustomerReactionSettings(disabled, 25, now + 2000);
+  assert.equal(enabled.reactionQuotaAnchorAt, anchorAt);
+  assert.equal(getCustomerReactionSummary(enabled, now + 2000).resetsAt, new Date(now + dayMs).toISOString());
+  assert.equal(getCustomerReactionSummary(enabled, now + dayMs).todayLimit, 25);
+});
 
 test("customer reactions require order opt-in, category permission and active support", () => {
   assert.equal(getCustomerReactionSummary(base, now).enabled, true);
@@ -334,6 +457,22 @@ test("the real request handler accepts the first-day amount instead of incorrect
   assert.equal((await later.send(50)).statusCode, 200);
 });
 
+test("new requests retain the same initial allowance across midnight and do not start a timer while reserved", async (t) => {
+  let at = now;
+  t.mock.method(Date, "now", () => at);
+  const api = endpoint({ ...rollingOrder(5), reactionQuotaMode: undefined });
+  assert.equal((await api.send(3)).statusCode, 200);
+  assert.equal(api.payload().reactionQuotaMode, "rolling");
+  assert.equal(api.payload().reactionRequests[0].quotaDay, "initial");
+  at += 2 * dayMs;
+  assert.equal(getCustomerReactionSummary(api.payload(), at).remaining, 2);
+  assert.equal((await api.send(2)).statusCode, 200);
+  assert.equal(api.payload().reactionRequests[1].quotaDay, "initial");
+  assert.equal(getCustomerReactionSummary(api.payload(), at).resetsAt, null);
+  assert.equal((await api.send(1)).statusCode, 400);
+  assert.equal(api.jobs.length, 5);
+});
+
 test("the Orders customer-allowance mode enforces current category and support permissions", async () => {
   const disabled = endpoint(base, (order) => ({ ...order, categoryAllocations: [{ ...order.categoryAllocations[0], reactionUseEnabled: false }] }));
   assert.equal((await disabled.send(1, { admin: true, customerAllowance: true })).statusCode, 403);
@@ -348,7 +487,7 @@ test("member-check upserts preserve current reaction reservations and their prog
   const db = new PGlite();
   try {
     await db.exec("CREATE TABLE tracked_orders (uniqid text PRIMARY KEY, payload jsonb NOT NULL)");
-    const current = { ...structuredClone(base), reactionSettingsRevision: 5, reactionDisabled: true, reactionDisabledAt: "2026-11-20T12:00:00Z", reactionEnabledAt: "2026-11-20T10:00:00Z", reactionFirstDayLimit: 500, reactionLimitUpdates: [{ dailyLimit: 50, updatedAt: "2026-11-20T10:00:00Z" }], reactionRequests: [request(["completed", "pending"])] };
+    const current = { ...structuredClone(base), reactionSettingsRevision: 5, reactionDisabled: true, reactionDisabledAt: "2026-11-20T12:00:00Z", reactionEnabledAt: "2026-11-20T10:00:00Z", reactionFirstDayLimit: 500, reactionQuotaMode: "rolling", reactionQuotaAnchorAt: "2026-11-20T11:00:00Z", reactionLimitUpdates: [{ dailyLimit: 50, updatedAt: "2026-11-20T10:00:00Z" }], reactionRequests: [request(["completed", "pending"])] };
     await db.query("INSERT INTO tracked_orders VALUES ($1, $2::jsonb)", [current.uniqid, JSON.stringify(current)]);
     const stale = { ...structuredClone(base), added: 99, reactionDailyLimit: 0, reactionRequests: [] };
     const saved = await db.query(`INSERT INTO tracked_orders VALUES ($1, $2::jsonb)
@@ -359,6 +498,8 @@ test("member-check upserts preserve current reaction reservations and their prog
     assert.deepEqual(saved.rows[0].payload.reactionRequests, current.reactionRequests);
     assert.equal(saved.rows[0].payload.reactionEnabledAt, current.reactionEnabledAt);
     assert.equal(saved.rows[0].payload.reactionFirstDayLimit, 500);
+    assert.equal(saved.rows[0].payload.reactionQuotaMode, current.reactionQuotaMode);
+    assert.equal(saved.rows[0].payload.reactionQuotaAnchorAt, current.reactionQuotaAnchorAt);
     assert.equal(saved.rows[0].payload.reactionDisabled, true);
     assert.equal(saved.rows[0].payload.reactionDisabledAt, current.reactionDisabledAt);
     assert.deepEqual(saved.rows[0].payload.reactionLimitUpdates, current.reactionLimitUpdates);

@@ -106,14 +106,14 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
       <td className="od-reaction-cell">
         <span className="od-mobile-caption">Reactions</span>
         {boost ? <span className="od-order-context">—</span> : reactions?.dailyLimit ? <>
-          <div className="od-status" data-tone={reactions.enabled ? "live" : "muted"}><i aria-hidden="true" />{reactions.disabled ? "Disabled" : reactions.enabled ? reactions.firstDay ? "First day" : "Daily allowance" : "Unavailable"}</div>
+          <div className="od-status" data-tone={reactions.enabled ? "live" : "muted"}><i aria-hidden="true" />{reactions.disabled ? "Disabled" : reactions.enabled ? reactions.firstDay ? "Initial allowance" : "Daily allowance" : "Unavailable"}</div>
           <div className="od-reaction-numbers">
-            <span><small>Today limit</small><b>{number(reactions.todayLimit)}</b></span>
+            <span><small>Current limit</small><b>{number(reactions.todayLimit)}</b></span>
             <span title="Total usage across all days, including queued reactions"><small>Total used</small><b>{number(reactions.totalUsed)}</b></span>
-            <span><small>Left today</small><b>{number(reactions.remaining)}</b></span>
+            <span><small>Remaining</small><b>{number(reactions.remaining)}</b></span>
           </div>
-          <div className="od-progress" role="progressbar" aria-label={`Today's reaction usage for ${name}`} aria-valuemin={0} aria-valuemax={reactions.todayLimit || 1} aria-valuenow={Math.min(reactions.used, reactions.todayLimit)}><span style={{ width: `${reactions.todayLimit ? Math.min(100, reactions.used / reactions.todayLimit * 100) : 0}%` }} /></div>
-          <span className="od-delivery-delay">{number(reactions.dailyLimit)} / day{reactions.firstDay ? " after first day" : ""}</span>
+          <div className="od-progress" role="progressbar" aria-label={`Current reaction usage for ${name}`} aria-valuemin={0} aria-valuemax={reactions.todayLimit || 1} aria-valuenow={Math.min(reactions.used, reactions.todayLimit)}><span style={{ width: `${reactions.todayLimit ? Math.min(100, reactions.used / reactions.todayLimit * 100) : 0}%` }} /></div>
+          <span className="od-delivery-delay">{number(reactions.dailyLimit)} / 24h{reactions.firstDay ? " after initial period" : ""}</span>
         </> : <div className="od-reaction-disabled"><span className="od-order-context">Not enabled</span>{reactions?.canConfigure ? <Button type="button" variant="secondary" size="xs" onClick={() => onReactionSettings(order)}><Sparkles className="h-3 w-3" />Enable</Button> : null}</div>}
       </td>
       <td className="od-support-cell">

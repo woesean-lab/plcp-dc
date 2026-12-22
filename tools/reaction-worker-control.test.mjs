@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { getCustomerReactionSummary, initializeCustomerReactionQuota } from "../server/customer-order-reactions.mjs";
 
 const source = ts.createSourceFile("index.mjs", fs.readFileSync(new URL("../server/index.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
 const code = name => source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(source);
@@ -102,4 +103,39 @@ test("progress updates bound the order row lock and roll back instead of holding
   await assert.rejects(scope.run({ order_id: "order" }, {}), /lock timeout/);
   assert.ok(statements.indexOf("SET LOCAL lock_timeout = '5s'") < statements.findIndex(sql => sql.includes("FOR UPDATE")));
   assert.equal(statements.at(-1), "ROLLBACK"); assert.equal(released, true);
+});
+
+test("the real worker persists the quota anchor atomically when the final initial reaction completes", async () => {
+  const assignment = (discordUserId, reactionState) => ({ discordUserId, reactionState, reactionEmoji: "👍" });
+  let order = { uniqid: "order", provider: "community", status: "COMPLETED", amount: 3,
+    reactionQuotaMode: "rolling", reactionDailyLimit: 50, reactionFirstDayLimit: 3,
+    categoryAllocations: [{ reactionUseEnabled: true, isPeriodic: true, expiredAt: "2099-01-01" }],
+    communityResults: [], reactionRequests: [
+      { id: "initial", source: "customer", quotaDay: "initial", assignments: [assignment("a", "completed"), assignment("b", "pending"), assignment("c", "pending"), assignment("d", "failed")] },
+      { id: "admin", assignments: [assignment("e", "pending")] }
+    ] };
+  const statements = [];
+  const scope = { initializeCustomerReactionQuota, pool: { async connect() {
+    return { async query(sql, params) {
+      statements.push(sql);
+      if (sql.includes("FOR UPDATE")) return { rows: [{ payload: structuredClone(order) }] };
+      if (sql.startsWith("UPDATE tracked_orders")) order = JSON.parse(params[1]);
+      return { rows: [] };
+    }, release() {} };
+  } } };
+  vm.runInNewContext(code("updateCommunityReactionResult") + ";this.run=updateCommunityReactionResult;", scope);
+  const finish = (requestId, userId, reactionCompletedAt) => scope.run({ order_id: "order", request_id: requestId, discord_user_id: userId, emoji: "👍" }, { reactionState: "completed", reactionCompletedAt });
+  await finish("initial", "b", "2026-11-25T09:00:00.000Z");
+  assert.ok(!order.reactionQuotaAnchorAt);
+  await finish("admin", "e", "2026-11-25T09:00:01.000Z");
+  assert.ok(!order.reactionQuotaAnchorAt);
+  const completedAt = "2026-11-25T09:00:02.123Z";
+  await finish("initial", "c", completedAt);
+  assert.equal(order.reactionQuotaAnchorAt, completedAt);
+  assert.equal(statements.at(-1), "COMMIT");
+  const summary = getCustomerReactionSummary(order, Date.parse(completedAt));
+  assert.equal(summary.used, 3);
+  assert.equal(summary.resetsAt, "2026-11-26T09:00:02.123Z");
+  await finish("initial", "c", "2026-11-25T09:30:00.000Z");
+  assert.equal(order.reactionQuotaAnchorAt, completedAt);
 });

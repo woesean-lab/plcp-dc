@@ -21,18 +21,30 @@ export function CustomerOrderReactionPanel({ uniqid, summary, onUpdate, access =
   onUpdateRef.current = onUpdate;
 
   useEffect(() => {
+    const deadlines = [summary.resetsAt, summary.expiresAt]
+      .filter((value): value is string => Boolean(value))
+      .map((value) => Date.parse(value))
+      .filter(Number.isFinite);
+    if (!deadlines.length) return;
+
     let active = true;
-    const deadline = Math.min(new Date(summary.resetsAt).getTime(), new Date(summary.expiresAt || summary.resetsAt).getTime());
+    const deadline = Math.min(...deadlines);
     let timer: number;
     const refresh = async () => {
       try {
         const order = await (access === "admin" ? getOrderStatus(uniqid, "community") : getPublicOrderStatus(uniqid));
         if (!active) return;
         onUpdateRef.current(order);
-        if (order.customerReactions?.enabled && order.customerReactions.resetsAt === summary.resetsAt) timer = window.setTimeout(refresh, 5000);
+        if (order.customerReactions?.enabled && order.customerReactions.resetsAt === summary.resetsAt && order.customerReactions.expiresAt === summary.expiresAt) {
+          timer = window.setTimeout(refresh, 5000);
+        }
       } catch { if (active) timer = window.setTimeout(refresh, 5000); }
     };
-    timer = window.setTimeout(() => void refresh(), Math.min(Math.max(0, deadline - Date.now()) + 100, 2_147_483_647));
+    const scheduleRefresh = () => {
+      const delay = Math.max(0, deadline - Date.now()) + 100;
+      timer = window.setTimeout(delay > 2_147_483_647 ? scheduleRefresh : refresh, Math.min(delay, 2_147_483_647));
+    };
+    scheduleRefresh();
     return () => { active = false; window.clearTimeout(timer); };
   }, [uniqid, summary.resetsAt, summary.expiresAt, access]);
 

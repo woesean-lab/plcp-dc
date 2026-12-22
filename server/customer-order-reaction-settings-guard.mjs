@@ -14,6 +14,12 @@ DECLARE
 BEGIN
   IF OLD.payload->>'provider' IS DISTINCT FROM 'community'
     OR NEW.payload->>'provider' IS DISTINCT FROM 'community' THEN RETURN NEW; END IF;
+  IF OLD.payload->>'reactionQuotaMode' IN ('rolling', 'calendar') THEN
+    NEW.payload := NEW.payload || jsonb_build_object('reactionQuotaMode', OLD.payload->'reactionQuotaMode');
+  END IF;
+  IF NULLIF(OLD.payload->>'reactionQuotaAnchorAt', '') IS NOT NULL THEN
+    NEW.payload := NEW.payload || jsonb_build_object('reactionQuotaAnchorAt', OLD.payload->'reactionQuotaAnchorAt');
+  END IF;
   IF jsonb_typeof(OLD.payload->'reactionSettingsRevision') = 'number' THEN
     saved_revision := (OLD.payload->>'reactionSettingsRevision')::numeric;
   END IF;

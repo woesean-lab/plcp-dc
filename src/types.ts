@@ -75,7 +75,7 @@ export interface CustomerOrderReactions {
   eligibleMembers: number;
   expiresAt: string | null;
   quotaDay: string;
-  resetsAt: string;
+  resetsAt: string | null;
   requests: Array<{
     id: string;
     messageLink: string;

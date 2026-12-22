@@ -14,6 +14,8 @@ export const CUSTOMER_REACTION_SAVE_FIELDS_SQL = `CASE
     'reactionDisabled', tracked_orders.payload->'reactionDisabled',
     'reactionDisabledAt', tracked_orders.payload->'reactionDisabledAt',
     'reactionFirstDayLimit', tracked_orders.payload->'reactionFirstDayLimit',
+    'reactionQuotaMode', tracked_orders.payload->'reactionQuotaMode',
+    'reactionQuotaAnchorAt', tracked_orders.payload->'reactionQuotaAnchorAt',
     'reactionLimitUpdates', tracked_orders.payload->'reactionLimitUpdates',
     'reactionSettingsRevision', tracked_orders.payload->'reactionSettingsRevision',
     'reactionRequests', tracked_orders.payload->'reactionRequests'
@@ -21,8 +23,62 @@ export const CUSTOMER_REACTION_SAVE_FIELDS_SQL = `CASE
 
 const dayMs = 86_400_000;
 const turkeyOffset = 3 * 60 * 60_000;
+const initialQuotaDay = "initial";
+const rollingQuotaPrefix = "rolling:";
 export function customerReactionDay(now = Date.now()) {
   return Number.isFinite(Number(now)) ? new Date(Number(now) + turkeyOffset).toISOString().slice(0, 10) : "";
+}
+
+function customerRequests(order) {
+  return (Array.isArray(order?.reactionRequests) ? order.reactionRequests : []).filter((request) => request?.source === "customer");
+}
+
+function requestUsage(request) {
+  return Array.isArray(request.assignments) && request.assignments.length
+    ? request.assignments.filter((assignment) => !["failed", "cancelled"].includes(assignment.reactionState)).length
+    : Math.max(0, Number(request.assignedCount) || 0);
+}
+
+function firstReactionLimit(order, limit) {
+  return Number.isSafeInteger(order?.reactionFirstDayLimit) && order.reactionFirstDayLimit > 0
+    ? order.reactionFirstDayLimit : Number.isSafeInteger(order?.amount) && order.amount > 0 ? order.amount : limit;
+}
+
+export function getCustomerReactionQuotaMode(order) {
+  if (["rolling", "calendar"].includes(order?.reactionQuotaMode)) return order.reactionQuotaMode;
+  const requests = customerRequests(order);
+  if (requests.some(request => request.quotaDay === initialQuotaDay || String(request.quotaDay ?? "").startsWith(rollingQuotaPrefix))) return "rolling";
+  // Previously used calendar quotas retain their established usage boundary.
+  return requests.some(request => requestUsage(request) > 0) ? "calendar" : "rolling";
+}
+
+function initialCompletedAssignments(order) {
+  return customerRequests(order).filter(request => request.quotaDay === initialQuotaDay)
+    .flatMap(request => (Array.isArray(request.assignments) ? request.assignments : [])
+      .filter(assignment => assignment.reactionState === "completed"));
+}
+
+function getReactionQuotaAnchor(order, initialLimit) {
+  const savedAt = Date.parse(order?.reactionQuotaAnchorAt ?? "");
+  if (Number.isFinite(savedAt)) return savedAt;
+  // Recover an anchor if a worker settled the initial allowance before saving it.
+  if (initialLimit < 1) return null;
+  const completed = initialCompletedAssignments(order);
+  if (completed.length < initialLimit) return null;
+  const completedTimes = completed
+    .map(assignment => Date.parse(assignment.reactionCompletedAt || assignment.reactionUpdatedAt || ""))
+    .filter(Number.isFinite).sort((a, b) => a - b);
+  return completedTimes.length >= initialLimit ? completedTimes[initialLimit - 1] : null;
+}
+
+export function initializeCustomerReactionQuota(order, now = Date.now(), { exhaustionAt } = {}) {
+  const mode = getCustomerReactionQuotaMode(order);
+  const next = order.reactionQuotaMode === mode ? order : { ...order, reactionQuotaMode: mode };
+  if (mode !== "rolling" || Number.isFinite(Date.parse(order.reactionQuotaAnchorAt ?? ""))) return next;
+  const limit = firstReactionLimit(order, Number(order.reactionDailyLimit) || 0);
+  if (limit < 1 || initialCompletedAssignments(order).length < limit) return next;
+  const anchor = Number.isFinite(exhaustionAt) ? exhaustionAt : getReactionQuotaAnchor(order, limit) ?? now;
+  return { ...next, reactionQuotaAnchorAt: new Date(anchor).toISOString() };
 }
 
 export function validateCustomerReactionLimit(categories, value) {
@@ -62,13 +118,27 @@ export function getCustomerReactionSummary(order, now = Date.now()) {
   const active = portions(order).filter((portion) => activePortion(portion, now));
   const day = customerReactionDay(now);
   const enabledAt = order?.reactionEnabledAt || order?.createdAt;
-  const firstDay = limit > 0 && customerReactionDay(new Date(enabledAt).getTime()) === day;
-  const firstDayLimit = Number.isSafeInteger(order?.reactionFirstDayLimit) && order.reactionFirstDayLimit > 0
-    ? order.reactionFirstDayLimit : Number.isSafeInteger(order?.amount) && order.amount > 0 ? order.amount : limit;
+  const firstDayLimit = firstReactionLimit(order, limit);
+  const rolling = getCustomerReactionQuotaMode(order) === "rolling";
+  let firstDay = limit > 0 && customerReactionDay(new Date(enabledAt).getTime()) === day;
+  let quotaDay = day;
+  let resetTime = Date.parse(`${day}T00:00:00+03:00`) + dayMs;
+  if (rolling) {
+    const anchor = getReactionQuotaAnchor(order, firstDayLimit);
+    if (anchor === null || now < anchor + dayMs) {
+      firstDay = limit > 0;
+      quotaDay = initialQuotaDay;
+      resetTime = anchor === null ? null : anchor + dayMs;
+    } else {
+      firstDay = false;
+      const cycleStart = anchor + Math.floor((now - anchor) / dayMs) * dayMs;
+      quotaDay = `${rollingQuotaPrefix}${new Date(cycleStart).toISOString()}`;
+      resetTime = cycleStart + dayMs;
+    }
+  }
   const todayLimit = firstDay ? firstDayLimit : limit;
-  const allRequests = (Array.isArray(order?.reactionRequests) ? order.reactionRequests : []).filter((request) => request?.source === "customer");
-  const totalUsed = allRequests.reduce((total, request) => total + (Array.isArray(request.assignments) && request.assignments.length
-    ? request.assignments.filter((assignment) => !["failed", "cancelled"].includes(assignment.reactionState)).length : Math.max(0, Number(request.assignedCount) || 0)), 0);
+  const allRequests = customerRequests(order);
+  const totalUsed = allRequests.reduce((total, request) => total + requestUsage(request), 0);
   const summarizeRequest = (request) => {
     const assignments = Array.isArray(request.assignments) ? request.assignments : [];
     const completedCount = assignments.filter((assignment) => assignment.reactionState === "completed").length;
@@ -79,10 +149,10 @@ export function getCustomerReactionSummary(order, now = Date.now()) {
       emojiCount: request.emojiCount, emojis: request.emojis, createdAt: request.createdAt,
       completedCount, failedCount, cancelledCount, ...getReactionRequestFeedback(request) };
   };
-  // History spans the full order; only quota accounting belongs to the current day.
+  // History spans the full order; only quota accounting belongs to the current period.
   const requests = allRequests.map(summarizeRequest);
   const todayRequests = allRequests
-    .filter((request) => (request.quotaDay || customerReactionDay(new Date(request.createdAt).getTime())) === day)
+    .filter((request) => (rolling ? request.quotaDay : request.quotaDay || customerReactionDay(new Date(request.createdAt).getTime())) === quotaDay)
     .map(summarizeRequest);
   const used = todayRequests.reduce((total, request) => total + request.assignedCount - request.failedCount - request.cancelledCount, 0);
   const disabled = order?.reactionDisabled === true;
@@ -98,7 +168,7 @@ export function getCustomerReactionSummary(order, now = Date.now()) {
     failed: todayRequests.reduce((total, request) => total + request.failedCount, 0),
     eligibleMembers: (Array.isArray(order?.communityResults) ? order.communityResults : []).filter((member) => customerReactionMemberEligible(order, member, now)).length,
     expiresAt: active.length ? new Date(Math.max(...active.map((portion) => new Date(portion.expiredAt).getTime()))).toISOString() : null,
-    quotaDay: day, resetsAt: new Date(Date.parse(`${day}T00:00:00+03:00`) + dayMs).toISOString(), requests
+    quotaDay, resetsAt: resetTime === null ? null : new Date(resetTime).toISOString(), requests
   };
 }
 
@@ -110,6 +180,7 @@ export function getCustomerReactionOverview(order, now = Date.now()) {
 export function planCustomerReactionSettings(order, dailyLimit, now = Date.now(), { enabled = true } = {}) {
   if (order?.provider !== "community") throw Object.assign(new Error("Members order could not be found."), { statusCode: 404 });
   if (typeof enabled !== "boolean") throw Object.assign(new Error("Choose whether customer reactions are enabled."), { statusCode: 400 });
+  order = initializeCustomerReactionQuota(order, now);
   const revision = (Number.isSafeInteger(order.reactionSettingsRevision) && order.reactionSettingsRevision >= 0 ? order.reactionSettingsRevision : 0) + 1;
   if (!enabled) return { ...order, reactionSettingsRevision: revision, reactionDisabled: true, reactionDisabledAt: order.reactionDisabled === true && order.reactionDisabledAt ? order.reactionDisabledAt : new Date(now).toISOString() };
   if (!Number.isSafeInteger(dailyLimit) || dailyLimit < 1) throw Object.assign(new Error("Enter a positive whole number for the daily limit."), { statusCode: 400 });
@@ -120,11 +191,11 @@ export function planCustomerReactionSettings(order, dailyLimit, now = Date.now()
   const enabledAt = previousStart && Number.isFinite(new Date(previousStart).getTime()) ? new Date(previousStart).toISOString() : updatedAt;
   const firstDayLimit = summary.enabled && summary.firstDay ? dailyLimit
     : order.reactionFirstDayLimit || (Number.isSafeInteger(order.amount) && order.amount > 0 ? order.amount : dailyLimit);
-  return { ...order, reactionSettingsRevision: revision, reactionDailyLimit: dailyLimit, reactionCapacity: dailyLimit, reactionDisabled: false,
+  return initializeCustomerReactionQuota({ ...order, reactionSettingsRevision: revision, reactionDailyLimit: dailyLimit, reactionCapacity: dailyLimit, reactionDisabled: false,
     reactionEnabledAt: enabledAt, reactionFirstDayLimit: firstDayLimit,
     reactionLimitUpdates: [...(Array.isArray(order.reactionLimitUpdates) ? order.reactionLimitUpdates : []),
       ...(dailyLimit !== summary.dailyLimit || firstDayLimit !== summary.firstDayLimit ? [{ dailyLimit, firstDayLimit, updatedAt }] : [])]
-  };
+  }, now, { exhaustionAt: now });
 }
 
 // The caller holds the order row lock and commits only after this succeeds.

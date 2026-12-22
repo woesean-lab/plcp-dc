@@ -1224,11 +1224,12 @@ export default function OrderPage() {
       ? [
           "✨ MESSAGE REACTIONS",
           ...(reactions.enabled ? [
-            `Today's limit: ${formatReactionCount(reactions.todayLimit)} reactions.`,
+            `Current limit: ${formatReactionCount(reactions.todayLimit)} reactions.`,
             `Daily limit: ${formatReactionCount(reactions.dailyLimit)} reactions.`,
-            `Used today: ${formatReactionCount(reactions.used)} · Remaining today: ${formatReactionCount(reactions.remaining)}`,
+            `Used: ${formatReactionCount(reactions.used)} · Remaining: ${formatReactionCount(reactions.remaining)}`,
             "Open Reactions on your order monitor and paste a Discord message link to send reactions.",
-            "Available during your support period. Resets daily at 00:00.",
+            reactions.resetsAt === null ? "Available during your support period. The first reset occurs 24 hours after all initial reactions are delivered. Later resets occur every 24 hours."
+              : "Available during your support period. Reaction allowances renew every 24 hours.",
             ...(!reactions.ready ? ["Reactions become available after member delivery."] : [])
           ] : [reactions.disabled ? "Reactions are currently disabled for this order." : "Reactions are currently unavailable for this order."])
         ]

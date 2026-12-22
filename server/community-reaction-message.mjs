@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { getCustomerReactionSummary, customerReactionMemberEligible, isCustomerReactionDeliveryReady } from "./customer-order-reactions.mjs";
+import { getCustomerReactionSummary, customerReactionMemberEligible, initializeCustomerReactionQuota, isCustomerReactionDeliveryReady } from "./customer-order-reactions.mjs";
 
 export function createCommunityReactionMessageHandler({ pool, parseDiscordMessageLink, communityReactionEmojiLimit, isCommunityReactionEmoji, isCommunityCustomReactionSelector, createNaturalCommunityReactionAssignments, sanitizePublicCommunityOrder, hydrateCommunityOrderCategories }) {
   return async function updateCommunityReactionMessage(req, res, next) {
@@ -20,7 +20,8 @@ export function createCommunityReactionMessageHandler({ pool, parseDiscordMessag
     await client.query("BEGIN");
     const tracked = await client.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 FOR UPDATE", [uniqid]);
     const storedOrder = tracked.rows[0]?.payload;
-    const order = useCustomerAllowance && storedOrder ? await hydrateCommunityOrderCategories(storedOrder) : storedOrder;
+    const quotaNow = Date.now();
+    const order = useCustomerAllowance && storedOrder ? initializeCustomerReactionQuota(await hydrateCommunityOrderCategories(storedOrder), quotaNow) : storedOrder;
     if (!order || order.provider !== "community" || !Array.isArray(order.communityResults)) {
       await client.query("ROLLBACK");
       return res.status(404).json({ message: "Members order could not be found." });
@@ -33,7 +34,7 @@ export function createCommunityReactionMessageHandler({ pool, parseDiscordMessag
       await client.query("ROLLBACK");
       return res.status(400).json({ message: "The reaction message must belong to this order's Discord server." });
     }
-    const customerSummary = useCustomerAllowance ? getCustomerReactionSummary(order) : null;
+    const customerSummary = useCustomerAllowance ? getCustomerReactionSummary(order, quotaNow) : null;
     if (useCustomerAllowance && !customerSummary.enabled) {
       await client.query("ROLLBACK");
       return res.status(403).json({ message: "Reactions are available only for enabled orders during their support period." });
@@ -59,7 +60,10 @@ export function createCommunityReactionMessageHandler({ pool, parseDiscordMessag
       await client.query("ROLLBACK");
       return res.status(400).json({ message: remainingCount > 0
         ? `Choose a reaction amount between 1 and ${remainingCount}.`
-        : useCustomerAllowance ? "Today's reaction limit has been used. It resets at midnight (Türkiye time)." : "This order's reaction limit has been used." });
+        : useCustomerAllowance ? customerSummary.resetsAt
+          ? "The current reaction limit has been used. It renews when the countdown ends."
+          : "All initial reactions are assigned. Wait for the pending requests to finish."
+          : "This order's reaction limit has been used." });
     }
     if (!requestedEmojis.length || (!mixedEmojiMode && requestedEmojis.length > Math.min(communityReactionEmojiLimit, requestedCount)) || requestedEmojis.some((emoji) => emoji !== "mixed" && !isCommunityReactionEmoji(emoji) && !isCommunityCustomReactionSelector(emoji)) || requestedEmojis.includes("mixed") && !mixedEmojiMode) {
       await client.query("ROLLBACK");
@@ -120,7 +124,7 @@ export function createCommunityReactionMessageHandler({ pool, parseDiscordMessag
         emojis: requestedEmojis,
         assignedCount: assignments.length,
         assignments,
-        createdAt: new Date().toISOString()
+        createdAt: new Date(quotaNow).toISOString()
       }],
       communityResults: order.communityResults
     };

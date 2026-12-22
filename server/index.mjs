@@ -58,7 +58,7 @@ import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransfer
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
 import { BOOST_CONCURRENCY_MAX, registerBoostConcurrencySettings } from "./boost-concurrency-settings.mjs";
 import { createCommunityReactionMessageHandler } from "./community-reaction-message.mjs";
-import { CUSTOMER_REACTION_SAVE_FIELDS_SQL, getCustomerReactionSummary, getCustomerReactionOverview, customerReactionMemberEligible, validateCustomerReactionLimit, saveCustomerReactionSettings } from "./customer-order-reactions.mjs";
+import { CUSTOMER_REACTION_SAVE_FIELDS_SQL, getCustomerReactionSummary, getCustomerReactionOverview, customerReactionMemberEligible, initializeCustomerReactionQuota, validateCustomerReactionLimit, saveCustomerReactionSettings } from "./customer-order-reactions.mjs";
 import { CUSTOMER_REACTION_SETTINGS_GUARD_SQL } from "./customer-order-reaction-settings-guard.mjs";
 import { COMMUNITY_ORDER_CATEGORY_GUARD_SQL } from "./community-order-category-guard.mjs";
 import { getCommunityResultAllocation, communityResultMatchesAllocation, getCommunityCategoryName } from "../shared/community-order-allocations.mjs";
@@ -3648,9 +3648,14 @@ async function updateCommunityReactionResult(job, fields) {
           : assignment)
         : request?.assignments
     }));
+    let updatedOrder = { ...order, communityResults, reactionRequests };
+    if (fields.reactionState === "completed" && reactionRequests.some(request => request.id === job.request_id && request.source === "customer" && request.quotaDay === "initial")) {
+      const completedAt = Date.parse(fields.reactionCompletedAt || fields.reactionUpdatedAt);
+      updatedOrder = initializeCustomerReactionQuota(updatedOrder, Number.isFinite(completedAt) ? completedAt : Date.now());
+    }
     await client.query(
       "UPDATE tracked_orders SET payload = $2::jsonb, updated_at = NOW() WHERE uniqid = $1",
-      [job.order_id, JSON.stringify({ ...order, communityResults, reactionRequests })]
+      [job.order_id, JSON.stringify(updatedOrder)]
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -7872,6 +7877,8 @@ async function runCommunityOrder(order, members, config, canContinue = async () 
         reactionDisabled: currentPayload.reactionDisabled ?? payload.reactionDisabled ?? false,
         reactionDisabledAt: currentPayload.reactionDisabledAt ?? payload.reactionDisabledAt ?? null,
         reactionFirstDayLimit: currentPayload.reactionFirstDayLimit ?? payload.reactionFirstDayLimit ?? null,
+        reactionQuotaMode: currentPayload.reactionQuotaMode ?? payload.reactionQuotaMode ?? null,
+        reactionQuotaAnchorAt: currentPayload.reactionQuotaAnchorAt ?? payload.reactionQuotaAnchorAt ?? null,
         reactionLimitUpdates: currentPayload.reactionLimitUpdates ?? payload.reactionLimitUpdates ?? [],
         reactionSettingsRevision: currentPayload.reactionSettingsRevision ?? payload.reactionSettingsRevision ?? 0,
         reactionRequests: Array.isArray(currentPayload.reactionRequests) ? currentPayload.reactionRequests : (payload.reactionRequests ?? []),
@@ -12695,7 +12702,7 @@ async function createCommunityOrder(req, res, next) {
       reactionDailyLimit,
       reactionSettingsRevision: reactionDailyLimit > 0 ? 1 : 0,
       reactionCapacity: reactionDailyLimit,
-      ...(reactionDailyLimit > 0 ? { reactionEnabledAt: createdAt.toISOString(), reactionFirstDayLimit: amount } : {}),
+      ...(reactionDailyLimit > 0 ? { reactionEnabledAt: createdAt.toISOString(), reactionFirstDayLimit: amount, reactionQuotaMode: "rolling" } : {}),
       durationMonths,
       serverId: serverInfo.guildId,
       serverName: serverInfo.guildName,

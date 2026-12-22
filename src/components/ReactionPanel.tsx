@@ -50,7 +50,7 @@ type ReactionPanelProps = {
   description?: string;
   lockReason?: string;
   collapsible?: boolean;
-  resetsAt?: string;
+  resetsAt?: string | null;
   limit: number;
   completed: number;
   failed: number;

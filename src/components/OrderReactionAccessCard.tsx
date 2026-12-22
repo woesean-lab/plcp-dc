@@ -22,7 +22,7 @@ export function OrderReactionAccessCard({ disabled = false, dailyLimit = 0, firs
         {!disabled ? <p className="order-reaction-access-description">Allows delivered members to react to Discord messages.</p> : null}
       </div>
       <dl className="order-reaction-access-limits app-panel-soft">
-        <div><dt>First-day allowance</dt><dd>{firstDayLimit > 0 ? firstDayLimit.toLocaleString("en-US") : "Order amount"}</dd></div>
+        <div><dt>Initial allowance</dt><dd>{firstDayLimit > 0 ? firstDayLimit.toLocaleString("en-US") : "Order amount"}</dd></div>
         <div><dt>Daily limit</dt><dd>{configured ? <>{dailyLimit.toLocaleString("en-US")}<small> / day</small></> : "Set on activation"}</dd></div>
       </dl>
     </div>

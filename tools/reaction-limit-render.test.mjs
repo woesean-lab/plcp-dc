@@ -93,3 +93,26 @@ test("admin and Monitor keep the complete request history after the daily allowa
     assert.ok(html.includes('href="https://discord.com/channels/1/2/3"'));
   }
 });
+
+test("admin and Monitor hide the reset timer until the initial quota is consumed, then show the anchored deadline", () => {
+  const now = Date.now();
+  const order = { provider: "community", status: "COMPLETED", amount: 3, reactionDailyLimit: 50,
+    reactionFirstDayLimit: 3, reactionQuotaMode: "rolling", reactionEnabledAt: new Date(now - 2 * 86_400_000).toISOString(),
+    categoryAllocations: [{ categoryId: "pool", reactionUseEnabled: true, isPeriodic: true, expiredAt: "2099-01-01" }], reactionRequests: [] };
+  const anchorAt = new Date(now - 1000).toISOString();
+  const initial = getCustomerReactionSummary(order, now);
+  const anchored = getCustomerReactionSummary({ ...order, reactionQuotaAnchorAt: anchorAt, reactionRequests: [{ id: "first", source: "customer", quotaDay: "initial", createdAt: anchorAt,
+    assignments: Array.from({ length: 3 }, () => ({ reactionState: "completed", reactionCompletedAt: anchorAt })) }] }, now);
+  assert.equal(initial.resetsAt, null);
+  assert.equal(initial.todayLimit, 3);
+  assert.equal(anchored.resetsAt, new Date(now - 1000 + 86_400_000).toISOString());
+  for (const access of ["admin", "public"]) {
+    const renderSummary = summary => renderToStaticMarkup(React.createElement(module.exports.CustomerOrderReactionPanel, { uniqid: "order", summary, access, onUpdate() {} }));
+    const before = renderSummary(initial);
+    assert.ok(before.includes("0 of 3 reactions delivered"));
+    assert.doesNotMatch(before, /class="reaction-reset-countdown"/);
+    const after = renderSummary(anchored);
+    assert.ok(after.includes("3 of 3 reactions delivered"));
+    assert.equal((after.match(/class="reaction-reset-countdown"/g) || []).length, 1);
+  }
+});
