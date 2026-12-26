@@ -12196,15 +12196,6 @@
   .boost-token-log-completed { flex-basis: 100%; }
 }
 
-.boost-token-submission-toggle:hover { text-decoration: underline; text-underline-offset: 3px; }
-.boost-token-submission-value:not([hidden]) {
-  display: block;
-  margin-top: 4px;
-  overflow-wrap: anywhere;
-  color: var(--app-text-secondary);
-  font-size: 11px;
-  user-select: text;
-}
 .boost-workbench .stock-empty-state { min-height: 240px; padding: 28px; gap: 12px; }
 .boost-workbench .stock-empty-state strong { font-size: 14px; }
 .boost-workbench .stock-empty-state span { font-size: 12px; }

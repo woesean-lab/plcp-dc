@@ -197,7 +197,7 @@ function BoostReplacementExample() {
         <small>{completed ? "Boosts delivered." : retrying ? "Retrying the same Salta7 account." : replacing ? "Replacement account is being processed." : "Account could not deliver boosts."}</small>
         {replacing || retrying ? null : <span className="mt-1 block">
           <BoostTokenSubmissionBadge key={`${revision}:${phase}`} preview={revision ? "…b314" : "…ab12"}
-            token={revision ? "sample-boost-token-b314" : "sample-boost-token-ab12"} provider="Salta7" />
+            token={revision ? "sample-replacement-boost-account-token-for-the-ui-kit-preview-b314" : "sample-boost-account-token-for-the-ui-kit-preview-ab12"} provider="Salta7" />
         </span>}
       </span>
       <span className="public-token-result-flow boost-status-flow">
@@ -839,7 +839,7 @@ export default function UiKitPage() {
 
         {visible("badges") ? <Section id="badges">
           <Example title="Assigned order bot" source="src/components/OrderBotField.tsx · OrderPage.tsx · PublicOrderPage.tsx" code={'<OrderBotField order={order} />\n// Use the same labelled field and outline SVG fruit icon in admin and public Monitor.\n// Directly and orders without a bot assignment omit this field.'}><OrderBotFieldExample /></Example>
-          <Example title="Boost token replacement" source="src/components/BoostTokenResultRow.tsx" code={'<BoostTokenResultRow replacementKey={replacedAt} state={state}>{row}</BoostTokenResultRow>\n// Only a newly assigned replacement animates; polling does not replay it.\n// Failed results stay visible when no replacement was allocated.\n// Salta7 Retry reuses the same account; Replace assigns another.'}><BoostReplacementExample /></Example>
+          <Example title="Boost token replacement" source="src/components/BoostTokenResultRow.tsx · BoostStockStatus.tsx" code={'<BoostTokenResultRow replacementKey={replacedAt} state={state}>{row}</BoostTokenResultRow>\n<BoostTokenSubmissionBadge preview="…ab12" provider="Salta7" token={submittedToken} />\n// The reveal control uses the shared secondary xs Button and read-only field styling.\n// Only a newly assigned replacement animates.\n// Salta7 Retry reuses the same account; Replace assigns another.'}><BoostReplacementExample /></Example>
           <Example title="Boost order token download" source="src/components/DownloadBoostOrderTokensButton.tsx · OrderPage.tsx" code={'<DownloadBoostOrderTokensButton orderId={order.uniqid} tokens={allOrderTokens} />\n// Use all current token results across pages.'}>
             <div className="ui-ref-stack">
               <section className="lookup-token-panel">
