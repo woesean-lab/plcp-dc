@@ -3,7 +3,20 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { createSalta7Client } from "./salta7.mjs";
+import { createSalta7Client, extractBoostDeliveryToken } from "./salta7.mjs";
+
+const sampleDiscordToken = `${"A".repeat(24)}.${"B".repeat(6)}.${"C".repeat(32)}`;
+const stockFormats = [
+  "sample-token",
+  `person@example.test:private-password:${sampleDiscordToken}`,
+  `person@example.test:private-password:${sampleDiscordToken}:private-2fa`,
+  `recovered| person@example.test;password:with:colons:${sampleDiscordToken}:private-2fa`
+];
+const unsafeStockFormats = [
+  "person@example.test:private-password:not-a-token:private-2fa",
+  `person@example.test:private-password:not-a-token:${sampleDiscordToken}`,
+  `person@example.test:private-password:${sampleDiscordToken}:mfa.${"Z".repeat(30)}`
+];
 
 function fixture(options = {}) {
   let time = 0; const calls = [];
@@ -98,11 +111,11 @@ test("known API failures keep actionable safe messages and distinguish rejected 
 });
 
 test("task rejection preserves the provider reason while redacting account lines, passwords and API keys",async()=>{
-  const line="person@example.com:private-password:sample-token";
-  const api=fixture({fetch:async()=>Response.json({detail:`No valid accounts to run. Rejected ${line}; key secret-api-key; password private-password; token sample-token`},{status:400})});
+  const line=`person@example.com:private-password:${sampleDiscordToken}`;
+  const api=fixture({fetch:async()=>Response.json({detail:`No valid accounts to run. Rejected ${line}; key secret-api-key; password private-password; token ${sampleDiscordToken}`},{status:400})});
   const result=await api.client.run(line,"invite");
   assert.match(result.boostMessage,/No valid accounts to run/);assert.match(result.boostMessage,/HTTP 400/);
-  for(const secret of [line,"person@example.com","private-password","sample-token","secret-api-key"])assert.ok(!result.boostMessage.includes(secret),secret);
+  for(const secret of [line,"person@example.com","private-password",sampleDiscordToken,"secret-api-key"])assert.ok(!result.boostMessage.includes(secret));
   assert.equal(api.calls.length,1);
 });
 
@@ -129,10 +142,12 @@ const source=fs.readFileSync(new URL("./index.mjs",import.meta.url),"utf8");
 const ast=ts.createSourceFile("index.mjs",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
 const code=name=>ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name).getText(ast);
 test("production provider dispatcher sends Salta7 orders to Salta7 and preserves Dcord as default",async()=>{
-  const sent=[];const context={salta7Client:{run:async(...args)=>{sent.push(args);return {boostCount:2}}},removeBoostTokenTwoFactor:value=>value,redactToken:()=>"masked",requestDcord:async()=>{throw Object.assign(Error("Dcord route"),{providerBlocked:true})},dcordTaskCreatePath:"/api/task/create",extractDcordApiToken:value=>value,isDcordUpstreamVerificationMessage:()=>false};
+  const sent=[];
+  let dcordCalls=0;
+  const context={salta7Client:{run:async(...args)=>{sent.push(args);return {boostCount:2}}},removeBoostTokenTwoFactor:value=>value,redactToken:()=>"masked",requestDcord:async()=>{dcordCalls+=1;throw Object.assign(Error("Dcord route"),{providerBlocked:true})},dcordTaskCreatePath:"/api/task/create",extractBoostDeliveryToken,isDcordUpstreamVerificationMessage:()=>false};
   vm.runInNewContext(code("runDcordBoostToken")+";this.run=runDcordBoostToken;",context);
   assert.equal((await context.run("sample-token","invite",{boostProvider:"salta7"})).boostCount,2);assert.equal(sent.length,1);
-  await context.run("sample-token","invite",{});assert.equal(sent.length,1);
+  await context.run("sample-token","invite",{});assert.equal(sent.length,1);assert.equal(dcordCalls,1);
 });
 
 
@@ -170,28 +185,57 @@ test("bulk checker submits one credential-free job and maps reordered results to
 });
 
 
-test("request-only 2FA removal affects exactly four-part Salta7 lines and honors the saved flag", async () => {
-  const sent = [];
-  const context = { salta7Client: { run: async token => { sent.push(token); return { boostCount: 2 }; } }, redactToken: () => "masked" };
+test("Salta7 Boost sends only the token from stock regardless of the saved 2FA flag", async () => {
+  const api = fixture();
+  const context = { salta7Client: api.client, redactToken: () => "masked" };
   vm.runInNewContext(code("removeBoostTokenTwoFactor") + "\n" + code("runDcordBoostToken") + ";this.run=runDcordBoostToken;", context);
-  for (const token of ["bare-token", "email:password:token", "email:password:token:2fa", "one:two:three:four:five"]) {
-    const original = token;
+  for (const line of stockFormats) {
     for (const removeTwoFactor of [true, false]) {
-      await context.run(token, "invite", { boostProvider: "salta7", removeTwoFactor });
-      const expected = removeTwoFactor && token.split(":").length === 4 ? "email:password:token" : token;
-      assert.equal(sent.at(-1), expected); assert.equal(token, original);
+      await context.run(line, "invite", { boostProvider: "salta7", removeTwoFactor });
+      const posted = api.calls.filter(call => call.method === "POST").at(-1);
+      assert.deepEqual(JSON.parse(posted.body), { tool: "boost", invite: "invite", tokens: [line === "sample-token" ? line : sampleDiscordToken] });
     }
   }
-  await context.run("email:password:token:2fa", "invite", { boostProvider: "salta7" });
-  assert.equal(sent.at(-1), "email:password:token");
 });
 
-test("Dcord requests extract the actual token after removing the fourth field", async () => {
-  let submitted;
-  const context = { requestDcord: async (_path, init) => { if (init.method === "POST") submitted = JSON.parse(init.body); return {}; }, dcordTaskCreatePath: "/create", dcordTaskStatusPath: "/status", dcordTaskMaxWaitMs: 1000,
+function dcordBoostFixture() {
+  const requests = [];
+  const context = { requestDcord: async (_path, init) => { requests.push(init); return {}; }, dcordTaskCreatePath: "/create", dcordTaskStatusPath: "/status", dcordTaskMaxWaitMs: 1000,
+    extractBoostDeliveryToken, redactToken: () => "masked",
     getDcordTaskId: () => "job", getDcordTaskStatus: () => "completed", normalizeDcordTaskResult: () => ({ boosted: true }) };
   vm.runInNewContext(["removeBoostTokenTwoFactor", "extractDcordApiToken", "runDcordBoostToken"].map(code).join("\n") + ";this.run=runDcordBoostToken;", context);
-  const original = "email:password:token:2fa";
-  await context.run(original, "invite", { boostProvider: "dcord", removeTwoFactor: true });
-  assert.equal(submitted.token, "token"); assert.equal(original, "email:password:token:2fa");
+  return { requests, run: context.run };
+}
+
+test("Dcord Boost sends only the stock token and keeps the invite, boost flag and assigned proxy", async () => {
+  const { run, requests } = dcordBoostFixture();
+  for (const line of stockFormats) {
+    for (const removeTwoFactor of [true, false]) {
+      await run(line, "invite", { removeTwoFactor, proxy: "assigned-proxy" });
+      const posted = requests.filter(request => request.method === "POST").at(-1);
+      assert.deepEqual(JSON.parse(posted.body), { type: "join", token: line === "sample-token" ? line : sampleDiscordToken, invite: "invite", boost: true, proxy: "assigned-proxy" });
+    }
+  }
+});
+
+test("both providers reject ambiguous stock entries locally and still poll previously accepted jobs", async () => {
+  const salta = fixture();
+  const dcord = dcordBoostFixture();
+  for (const line of unsafeStockFormats) {
+    assert.match((await salta.client.run(line, "invite")).boostMessage, /single Discord token/);
+    assert.match((await dcord.run(line, "invite")).boostMessage, /single Discord token/);
+  }
+  assert.equal(salta.calls.length, 0);
+  assert.equal(dcord.requests.length, 0);
+
+  assert.equal((await salta.client.run(unsafeStockFormats[0], "invite", { existingTaskId: "job-1" })).boosted, true);
+  assert.equal((await dcord.run(unsafeStockFormats[0], "invite", { existingTaskId: "job-1" })).boosted, true);
+  assert.ok(salta.calls.every(call => call.method === "GET"));
+  assert.ok(dcord.requests.every(call => call.method === "GET"));
+});
+
+test("Dcord Join-only keeps the existing request format", async () => {
+  const { run, requests } = dcordBoostFixture();
+  await run("email:password:join-token:2fa", "invite", { boost: false, removeTwoFactor: true });
+  assert.deepEqual(JSON.parse(requests[0].body), { type: "join", token: "join-token", invite: "invite", boost: false });
 });

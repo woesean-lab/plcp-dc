@@ -1,9 +1,24 @@
+const discordAccountTokenPattern = /^(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,})$/;
+
+export function extractBoostDeliveryToken(value) {
+  const line = String(value ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "");
+  if (!line.includes(":")) return /^[A-Za-z0-9_.-]+$/.test(line) ? line : "";
+
+  const fields = line.split(":");
+  // In semicolon exports, the email and the start of the password share a field.
+  const firstPossibleToken = /^[^:;\s]+@[^:;\s]+;/.test(fields[0]) ? 1 : 2;
+  const accountFields = fields.slice(firstPossibleToken).map(field => field.trim());
+  const candidates = accountFields.filter(field => discordAccountTokenPattern.test(field));
+  // Standard exports put the token before the optional 2FA field.
+  if (accountFields.length <= 2 && candidates[0] !== accountFields[0]) return "";
+  return candidates.length === 1 ? candidates[0] : "";
+}
+
 export function extractSalta7AccountToken(value) {
   const line = String(value ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "");
   // Passwords can contain colons, so a fixed field index is not reliable.
   // Select the complete Discord token before considering legacy line formats.
-  const candidates = line.split(":").map(part => part.trim()).filter(part =>
-    /^(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,})$/.test(part));
+  const candidates = line.split(":").map(part => part.trim()).filter(part => discordAccountTokenPattern.test(part));
   if (candidates.length === 1) return candidates[0];
   if (candidates.length > 1) return "";
   return extractLegacySalta7AccountToken(line);
@@ -38,7 +53,7 @@ function salta7ErrorDetail(payload, secrets) {
 
 // Salta7 BYOT integration. Never send proxy fields or buy from provider stock.
 export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetch, baseUrl = "https://salta7.store", sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now, pollMs = 5000, maxWaitMs = 620000 }) {
-  async function request(path, body) {
+  async function request(path, body, stockLine) {
     const key = await loadKey();
     let response;
     try {
@@ -55,7 +70,8 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
     if (!response.ok) {
       const messages = { 401: "Salta7 rejected the API key.", 403: "Salta7 balance or account access is insufficient.", 400: "Salta7 rejected this task.", 409: "Salta7 rejected a duplicate task or reached an account limit.", 429: "Salta7 is at capacity.", 503: "Salta7 is temporarily unavailable." };
       const tokens = Array.isArray(body?.tokens) ? body.tokens : [];
-      const detail = salta7ErrorDetail(payload, [key, ...tokens, ...tokens.flatMap(token => String(token).split(":"))]);
+      const stockSecrets = typeof stockLine === "string" ? [stockLine, ...stockLine.split(/[:;]/)] : [];
+      const detail = salta7ErrorDetail(payload, [key, ...tokens, ...tokens.flatMap(token => String(token).split(":")), ...stockSecrets]);
       const summary = messages[response.status] || "Salta7 rejected the request.";
       throw Object.assign(new Error(`${summary} (HTTP ${response.status})${detail ? ` ${detail}` : ""}`), {
         statusCode: response.status, expose: true, providerBlocked: [401, 403, 429, 503].includes(response.status),
@@ -80,9 +96,12 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
       if (await options.shouldCancel?.()) return jobId
         ? pending("Delivery cancelled. The accepted job requires verification.")
         : { token: masked, status: "queued", joinStatus: "not submitted", boostStatus: "not submitted", boostCount: 0, boosted: false };
+      const requestToken = tool === "boost" ? extractBoostDeliveryToken(token) : token;
+      const accountIdentity = tool === "boost" && requestToken ? requestToken : extractSalta7AccountToken(token);
       if (!jobId) {
+        if (tool === "boost" && !requestToken) throw new Error("Could not identify a single Discord token in this stock entry.");
         const started = now();
-        const created = await request("/task/create", { tool, invite, tokens: [token] });
+        const created = await request("/task/create", { tool, invite, tokens: [requestToken] }, tool === "boost" ? token : undefined);
         jobId = String(created.job_id ?? "").trim();
         if (!jobId) return pending("Salta7 did not return a job ID. This token will not be submitted again automatically.");
         // Legacy boost worker fields are retained so saved tasks can resume.
@@ -98,8 +117,7 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
           if (["completed", "partial", "failed", "cancelled"].includes(state)) {
             const response = await request(`/task/items?job_id=${encodeURIComponent(jobId)}`);
             if (String(response.job_id ?? "") !== jobId || !Array.isArray(response.items)) return pending("Salta7 results could not be verified.");
-            const extract = extractSalta7AccountToken;
-            const item = response.items.find(item => extract(item.line) === extract(token));
+            const item = response.items.find(item => extractSalta7AccountToken(item.line) === accountIdentity);
             // Recovery can change a token; a single-account job still has exactly one result.
             const result = item || (response.items.length === 1 && Number(job.total) === 1 ? response.items[0] : null);
             if (!result || ["pending", "running"].includes(String(result.status))) return pending("Salta7 has not returned this account's final result yet.");

@@ -16,7 +16,7 @@ import { normalizeCommunitySpeedProfile, getCommunitySpeedDelay, getCommunitySpe
 import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceRunner, invokeReplacement, withOrderReplacementLock } from "./order-auto-replace.mjs";
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
-import { createSalta7Client, extractSalta7AccountToken, extractLegacySalta7AccountToken } from "./salta7.mjs";
+import { createSalta7Client, extractBoostDeliveryToken, extractSalta7AccountToken, extractLegacySalta7AccountToken } from "./salta7.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
@@ -8804,7 +8804,8 @@ async function returnDcordTokensToStock(order, tokens, results, includeUncertain
 }
 
 async function runDcordBoostToken(token, invite, options = {}) {
-  const requestToken = options.removeTwoFactor !== false ? removeBoostTokenTwoFactor(token) : token;
+  const boost = options.boost !== false;
+  const requestToken = boost || options.removeTwoFactor === false ? token : removeBoostTokenTwoFactor(token);
   if (options.boostProvider === "salta7") {
     const result = await salta7Client.run(requestToken, invite, options);
     return { ...result, token: redactToken(token) };
@@ -8815,7 +8816,9 @@ async function runDcordBoostToken(token, invite, options = {}) {
       ? { token: redactToken(token), status: "verifying", dcordTaskId: taskId, taskPending: true, transportUncertain: true, boostCount: 0, boosted: false, boostMessage: "Delivery cancelled. The accepted task requires verification." }
       : createQueuedDcordResult(token);
     if (!taskId) {
-      const createPayload = { type: "join", token: extractDcordApiToken(requestToken), invite, boost: options.boost !== false };
+      const accountToken = boost ? extractBoostDeliveryToken(requestToken) : extractDcordApiToken(requestToken);
+      if (boost && !accountToken) throw new Error("Could not identify a single Discord token in this stock entry.");
+      const createPayload = { type: "join", token: accountToken, invite, boost };
       const proxy = String(options.proxy ?? "").trim();
       if (proxy) createPayload.proxy = proxy;
       const requestStartedAt = Date.now();
