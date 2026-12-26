@@ -135,6 +135,34 @@ test("regular checks ignore late results when the account leaves stock and is la
   assert.deepEqual(f.readRegular(), { oneMonth: [], threeMonth: ["alpha"] });
 });
 
+test("stock checks submit valid tokens from a mixed selection and leave rejected stock rows intact", async () => {
+  const f = fixture();
+  const accountToken = `${"A".repeat(24)}.${"B".repeat(6)}.${"C".repeat(26)}`;
+  const validLine = `member@example.test:synthetic-password:${accountToken}:synthetic-2fa`;
+  const malformedLine = `other@example.test:synthetic-password:missing-token:${accountToken}`;
+  const tokens = [malformedLine, validLine, "bare-token"];
+  f.seedRegular({ oneMonth: [], threeMonth: tokens });
+  const submissions = [];
+  const client = {
+    createTokenChecks: async values => { submissions.push(values); return "job"; },
+    getTokenChecks: async () => [{ status: "valid" }, { status: "locked" }]
+  };
+  const checker = createStockTokenChecker({ stock: { withAccounts: f.stock.withLegacyStockCheckRows }, client });
+  const ids = tokens.map(line => legacyTokenCheckId(3, line));
+  await assert.rejects(checker.start(ids[0]), { statusCode: 400 });
+  assert.equal(submissions.length, 0);
+
+  assert.deepEqual(await checker.startMany(ids), { queued: true, submitted: 2, skipped: 0 });
+  assert.deepEqual(submissions, [[accountToken, "bare-token"]]);
+  await checker.refresh();
+  const checks = await f.stock.listLegacyStockChecks();
+  assert.deepEqual(checks.map(({ check }) => check.status), ["error", "valid", "locked"]);
+  assert.match(checks[0].check.message, /single Discord token/);
+  assert.deepEqual(checks.map(({ check }) => check.submittedTokenPreview), [undefined, "…CCCC", "••••"]);
+  const { oneMonth, threeMonth } = f.readRegular();
+  assert.deepEqual({ oneMonth, threeMonth }, { oneMonth: [], threeMonth: tokens });
+});
+
 test("regular stock shuffle persists across reopen and leaves Rotating accounts untouched", async () => {
   const f = fixture();
   await f.seed(["rotating-token"], later(90));

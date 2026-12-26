@@ -16,7 +16,7 @@ import { normalizeCommunitySpeedProfile, getCommunitySpeedDelay, getCommunitySpe
 import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceRunner, invokeReplacement, withOrderReplacementLock } from "./order-auto-replace.mjs";
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
-import { createSalta7Client, extractBoostDeliveryToken, extractSalta7AccountToken, extractLegacySalta7AccountToken } from "./salta7.mjs";
+import { createSalta7Client, extractBoostStockToken, extractSalta7AccountToken, extractLegacySalta7AccountToken, maskBoostStockToken } from "./salta7.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
@@ -8816,7 +8816,7 @@ async function runDcordBoostToken(token, invite, options = {}) {
       ? { token: redactToken(token), status: "verifying", dcordTaskId: taskId, taskPending: true, transportUncertain: true, boostCount: 0, boosted: false, boostMessage: "Delivery cancelled. The accepted task requires verification." }
       : createQueuedDcordResult(token);
     if (!taskId) {
-      const accountToken = boost ? extractBoostDeliveryToken(requestToken) : extractDcordApiToken(requestToken);
+      const accountToken = boost ? extractBoostStockToken(requestToken) : extractDcordApiToken(requestToken);
       if (boost && !accountToken) throw new Error("Could not identify a single Discord token in this stock entry.");
       const createPayload = { type: "join", token: accountToken, invite, boost };
       const proxy = String(options.proxy ?? "").trim();
@@ -8829,7 +8829,10 @@ async function runDcordBoostToken(token, invite, options = {}) {
       });
       taskId = getDcordTaskId(created);
       if (!taskId) throw new Error("Dcord created a task without returning a task ID.");
-      await options.onTaskCreated?.(taskId, { acceptedMs: Date.now() - requestStartedAt });
+      await options.onTaskCreated?.(taskId, {
+        acceptedMs: Date.now() - requestStartedAt,
+        ...(boost ? { submittedTokenPreview: maskBoostStockToken(accountToken) } : {})
+      });
     }
 
     const deadline = Date.now() + dcordTaskMaxWaitMs;
@@ -9220,6 +9223,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
           dcordTaskStatus: "pending",
           taskPending: true,
           usedTokenId,
+          ...(timing?.submittedTokenPreview ? { submittedTokenPreview: timing.submittedTokenPreview } : {}),
           ...(dcordAcceptedMs !== undefined ? { dcordAcceptedMs } : {})
         };
         await saveCurrentProgress();
@@ -9227,6 +9231,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
     });
     const normalized = {
       ...normalizedResult,
+      ...(results[index]?.submittedTokenPreview ? { submittedTokenPreview: results[index].submittedTokenPreview } : {}),
       ...(order.boostStockPool === "rotating" && getDcordResultBoostCount(normalizedResult) > 0 ? { deliveredAt: results[index]?.deliveredAt || new Date().toISOString() } : {}),
       ...(proxyCheckMs !== undefined ? { proxyCheckMs } : {}),
       ...(dcordAcceptedMs !== undefined ? { dcordAcceptedMs } : {}),
@@ -16495,7 +16500,7 @@ async function retrySalta7BoostTokenHandler(req, res, next) {
     await loadSalta7ApiKey();
     if (order.boostStockPool === "rotating") await rotatingBoostStock.retryFailed(order, token, resultIndex);
     const queued = { ...previous, ...createQueuedDcordResult(token), retrying: true, retryCount: (Number(previous.retryCount) || 0) + 1, retriedAt: new Date().toISOString() };
-    for (const key of ["dcordTaskId", "dcordTaskStatus", "taskPending", "transportUncertain", "providerBlocked", "serverBlocked", "deliveredAt", "dcordAcceptedMs", "dcordElapsedMs", "totalMs"]) delete queued[key];
+    for (const key of ["dcordTaskId", "dcordTaskStatus", "taskPending", "transportUncertain", "providerBlocked", "serverBlocked", "deliveredAt", "dcordAcceptedMs", "dcordElapsedMs", "totalMs", "submittedTokenPreview"]) delete queued[key];
     results[resultIndex] = queued;
     const nextOrder = { ...order, status: "PROCESS", providerStatus: "checking", dcordRetryCount: 0, nextRetryAt: null, details: "Retrying the selected Salta7 account.", dcordResults: results };
     await saveTrackedOrderPayload(nextOrder);

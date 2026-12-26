@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { isSettledZeroBoostResult } from "../shared/boost-token-retry.mjs";
 import { ROTATING_DAY_MS, ROTATING_MIN_DAYS, ROTATING_BUFFER_DAYS } from "../shared/rotating-duration.mjs";
+import { extractBoostStockToken, invalidBoostStockTokenMessage, maskBoostStockToken } from "./salta7.mjs";
 
 const active = check => ["submitting", "running"].includes(check?.status);
 const conflict = message => { throw Object.assign(new Error(message), { statusCode: 409 }); };
@@ -48,29 +49,45 @@ export function createStockTokenChecker({ stock, client, now = Date.now, onValid
       throw Object.assign(new Error("Select between 1 and 5000 accounts to check."), { statusCode: 400 });
     }
     const unique = [...new Set(ids)];
-    const claims = await stock.withAccounts(rows => {
+    const { claims, rejected } = await stock.withAccounts(rows => {
       const byId = new Map(rows.map(row => [row.id, row]));
       if (unique.some(id => !byId.has(id))) throw Object.assign(new Error("A selected account could not be found. Refresh the stock list."), { statusCode: 404 });
       const claims = [];
+      let rejected = 0;
       for (const id of unique) {
         const row = byId.get(id); const previous = row.tokenCheck;
         if ((active(previous) || previous?.status === "unknown") && (previous.jobId || now() - Date.parse(previous.startedAt) < 10 * 60_000)) {
           if (single) conflict("This token check is already pending. Refresh its result before checking again.");
           continue;
         }
+        const token = extractBoostStockToken(row.token);
+        if (!token) {
+          row.tokenCheck = { status: "error", message: invalidBoostStockTokenMessage, checkedAt: new Date(now()).toISOString() };
+          rejected += 1;
+          continue;
+        }
         const requestId = crypto.randomUUID();
         row.tokenCheck = { status: "submitting", requestId, startedAt: new Date(now()).toISOString() };
-        claims.push({ id, requestId, token: row.token });
+        claims.push({ id, requestId, token });
       }
-      return claims;
+      return { claims, rejected };
     });
-    if (!claims.length) return { queued: false, submitted: 0, skipped: unique.length };
+    const skipped = unique.length - claims.length - rejected;
+    if (!claims.length) {
+      if (rejected) throw Object.assign(new Error(invalidBoostStockTokenMessage), { statusCode: 400 });
+      return { queued: false, submitted: 0, skipped };
+    }
     let jobId;
+    const recordAcceptedChecks = () => update(claims, index => ({
+      jobId,
+      status: "running",
+      submittedTokenPreview: maskBoostStockToken(claims[index].token)
+    }));
     try {
       jobId = claims.length === 1 ? await client.createTokenCheck(claims[0].token) : await client.createTokenChecks(claims.map(claim => claim.token));
-      await update(claims, { jobId, status: "running" });
+      await recordAcceptedChecks();
     } catch (error) {
-      if (jobId) await update(claims, { jobId, status: "running" });
+      if (jobId) await recordAcceptedChecks();
       else {
         await update(claims, { status: error?.uncertain ? "unknown" : "error", message: error?.uncertain
           ? "Check submission was not confirmed. Wait 10 minutes before checking again."
@@ -78,7 +95,7 @@ export function createStockTokenChecker({ stock, client, now = Date.now, onValid
         throw Object.assign(new Error(error?.uncertain ? "Check submission was not confirmed. Wait before checking again." : error.message), { statusCode: error?.statusCode ?? 502, expose: true });
       }
     }
-    return { queued: true, submitted: claims.length, skipped: unique.length - claims.length };
+    return { queued: true, submitted: claims.length, skipped };
   }
   return {
     start: id => startChecks([id], true),

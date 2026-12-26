@@ -12178,6 +12178,7 @@
 .boost-workbench .stock-token-list > li.is-selected, .boost-workbench .stock-used-list > li.is-selected, .boost-rotating-row.is-selected { background: var(--app-accent-soft); }
 .boost-workbench .stock-token-list code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .boost-token-tools { display: flex; align-items: center; gap: 16px; }
+.boost-token-check-status { display: inline-grid; justify-items: start; gap: 4px; }
 .boost-workbench .stock-empty-state { min-height: 240px; padding: 28px; gap: 12px; }
 .boost-workbench .stock-empty-state strong { font-size: 14px; }
 .boost-workbench .stock-empty-state span { font-size: 12px; }

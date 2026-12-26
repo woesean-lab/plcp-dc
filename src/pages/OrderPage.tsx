@@ -35,6 +35,7 @@ import { OrderReactionAccessCard } from "../components/OrderReactionAccessCard";
 import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/MemberDeliveryRow";
 import { MemberDeliveryPanel } from "../components/MemberDeliveryPanel";
 import { BoostTokenResultRow } from "../components/BoostTokenResultRow";
+import { BoostTokenSubmissionBadge } from "../components/BoostStockStatus";
 import { OrderDetailDisclosure } from "../components/OrderDetailDisclosure";
 import { OrderDetailsLayout } from "../components/OrderDetailsLayout";
 import { useMemberLogOrder } from "../lib/use-member-log-order";
@@ -55,6 +56,7 @@ type DcordTokenResult = {
   boostMessage: string;
   proxy: string;
   timing: string;
+  submittedTokenPreview: string;
   replaceable: boolean;
   retryable: boolean;
   retrying: boolean;
@@ -192,7 +194,8 @@ function getDcordTokenResults(source: OrderStatusResponse | null): DcordTokenRes
       const retrying = row.retrying === true && state === "pending";
       const replacing = Boolean(replacementKey) && state === "pending" && !retrying;
       const retryable = source?.boostProvider === "salta7" && canRetrySalta7BoostResult(row);
-      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, replaceable, retryable, retrying, successful, state, replacementKey, replacing };
+      const submittedTokenPreview = typeof row.submittedTokenPreview === "string" && /^(?:…[A-Za-z0-9_.-]{4}|••••)$/.test(row.submittedTokenPreview) ? row.submittedTokenPreview : "";
+      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, submittedTokenPreview, replaceable, retryable, retrying, successful, state, replacementKey, replacing };
     })
     .filter((item): item is DcordTokenResult => Boolean(item));
 }
@@ -1660,6 +1663,7 @@ export default function OrderPage() {
                           ) : null}
                         </span>
                         <small>{item.boostMessage || item.status}{item.proxy ? ` · Proxy: ${item.proxy}` : ""}{rejoinResult?.message ? ` · Re-join: ${rejoinResult.message}` : ""}</small>
+                        {item.submittedTokenPreview ? <span className="mt-1 block"><BoostTokenSubmissionBadge preview={item.submittedTokenPreview} provider={result?.boostProvider === "salta7" ? "Salta7" : "Dcord"} /></span> : null}
                         {item.timing ? <small className="public-token-result-timing">{item.timing}</small> : null}
                         {result?.boostProvider === "salta7" && humanizerResult?.error ? <small title={humanizerResult.error}>Humanizer: {humanizerResult.error}</small> : null}
                       </span>

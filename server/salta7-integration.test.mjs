@@ -153,7 +153,7 @@ test("delivery cancellation during preparation prevents submission and returns o
 
 test("cancelling an accepted task retains its ID and never submits the next account", async () => {
   const api = worker({}, { runDcordBoostToken: async (_token, _invite, options) => {
-    await options.onTaskCreated("accepted-job", {});
+    await options.onTaskCreated("accepted-job", { submittedTokenPreview: "…AB12" });
     api.scope.dcordOrderCancelledJobs.add("boost");
     assert.equal(await options.shouldCancel(), true);
     return { status: "verifying", dcordTaskId: "accepted-job", taskPending: true, transportUncertain: true };
@@ -162,6 +162,8 @@ test("cancelling an accepted task retains its ID and never submits the next acco
   const final = api.saved.at(-1);
   assert.equal(final.status, "ERROR");
   assert.equal(final.dcordResults[0].dcordTaskId, "accepted-job");
+  assert.equal(final.dcordResults[0].submittedTokenPreview, "…AB12");
+  assert.equal(final.dcordResults[1].submittedTokenPreview, undefined);
   assert.equal(final.dcordResults[0].transportUncertain, true);
   assert.deepEqual(api.returned, ["queued"]);
   assert.equal(api.scheduled.length, 0);

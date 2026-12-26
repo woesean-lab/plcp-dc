@@ -28,7 +28,7 @@ import { CommunityJoinFailureAlert } from "../components/CommunityJoinFailureDet
 import { CommunityInviteRestrictionAlert } from "../components/CommunityInviteRestrictionAlert";
 import { getCommunityInviteRestrictionCopy, type CommunityInviteRestriction } from "../../shared/community-invite-restriction.mjs";
 import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
-import { BoostStockStatus } from "../components/BoostStockStatus";
+import { BoostStockStatus, BoostTokenSubmissionBadge } from "../components/BoostStockStatus";
 import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton } from "../components/BoostTokenCheckControls";
 import type { BoostTokenCheck } from "../types";
 import { RotatingDurationField } from "../components/RotatingDurationField";
@@ -192,7 +192,11 @@ function BoostReplacementExample() {
     </div>
     <BoostTokenResultRow replacementKey={revision ? String(revision) : ""} state={completed ? "success" : replacing || retrying ? "pending" : "error"}>
       <span className="public-token-result-index">01</span>
-      <span className="public-token-result-main"><strong>{revision ? "Replacement sample account" : "Previous sample account"}</strong><small>{completed ? "Boosts delivered." : retrying ? "Retrying the same Salta7 account." : replacing ? "Replacement account is being processed." : "Account could not deliver boosts."}</small></span>
+      <span className="public-token-result-main">
+        <strong>{revision ? "Replacement sample account" : "Previous sample account"}</strong>
+        <small>{completed ? "Boosts delivered." : retrying ? "Retrying the same Salta7 account." : replacing ? "Replacement account is being processed." : "Account could not deliver boosts."}</small>
+        {replacing || retrying ? null : <span className="mt-1 block"><BoostTokenSubmissionBadge preview={revision ? "…b314" : "…ab12"} provider="Salta7" /></span>}
+      </span>
       <span className="public-token-result-flow boost-status-flow">
         <span className="public-token-result-action"><Button type="button" variant="ghost" size="xs" className="public-token-replace-button" disabled={phase !== "failed"} onClick={() => { setRevision(value => value + 1); setPhase("replacing"); }}>Replace</Button><Button type="button" variant="ghost" size="xs" className="public-token-replace-button public-token-retry-button" disabled={phase !== "failed"} onClick={() => setPhase("retrying")}>{retrying ? "Retrying..." : "Retry"}</Button></span>
         <StatusField label="Join" state={phase === "failed" ? "failed" : completed ? "joined" : "joining"} value={phase === "failed" ? "Failed" : completed ? "Joined" : "Joining"} icon={<Users aria-hidden="true" />} />
@@ -435,7 +439,7 @@ function BoostStockShuffleExample() {
   const sampleResult = (token: string): BoostTokenCheck | undefined => {
     if (!checking && !checked) return undefined;
     const status = checking ? "running" : token.endsWith("02") ? "locked" : token.endsWith("03") ? "invalid" : "valid";
-    return { status, startedAt: "2026-12-13T12:00:00Z" };
+    return { status, startedAt: "2026-12-13T12:00:00Z", submittedTokenPreview: `…ab${token.slice(-2)}` };
   };
   return <div className="ui-ref-stack">
     <label className="ui-ref-row"><Switch checked={busy} onCheckedChange={setBusy} aria-label="Preview stock shuffling" /><span>Preview shuffling state</span></label>

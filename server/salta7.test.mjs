@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { createSalta7Client, extractBoostDeliveryToken } from "./salta7.mjs";
+import { createSalta7Client, extractBoostStockToken, maskBoostStockToken } from "./salta7.mjs";
 
 const sampleDiscordToken = `${"A".repeat(24)}.${"B".repeat(6)}.${"C".repeat(32)}`;
 const stockFormats = [
@@ -144,7 +144,7 @@ const code=name=>ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.
 test("production provider dispatcher sends Salta7 orders to Salta7 and preserves Dcord as default",async()=>{
   const sent=[];
   let dcordCalls=0;
-  const context={salta7Client:{run:async(...args)=>{sent.push(args);return {boostCount:2}}},removeBoostTokenTwoFactor:value=>value,redactToken:()=>"masked",requestDcord:async()=>{dcordCalls+=1;throw Object.assign(Error("Dcord route"),{providerBlocked:true})},dcordTaskCreatePath:"/api/task/create",extractBoostDeliveryToken,isDcordUpstreamVerificationMessage:()=>false};
+  const context={salta7Client:{run:async(...args)=>{sent.push(args);return {boostCount:2}}},removeBoostTokenTwoFactor:value=>value,redactToken:()=>"masked",requestDcord:async()=>{dcordCalls+=1;throw Object.assign(Error("Dcord route"),{providerBlocked:true})},dcordTaskCreatePath:"/api/task/create",extractBoostStockToken,isDcordUpstreamVerificationMessage:()=>false};
   vm.runInNewContext(code("runDcordBoostToken")+";this.run=runDcordBoostToken;",context);
   assert.equal((await context.run("sample-token","invite",{boostProvider:"salta7"})).boostCount,2);assert.equal(sent.length,1);
   await context.run("sample-token","invite",{});assert.equal(sent.length,1);assert.equal(dcordCalls,1);
@@ -152,10 +152,11 @@ test("production provider dispatcher sends Salta7 orders to Salta7 and preserves
 
 
 test("token checker sends only the check tool and our token, and whitelists returned facts", async () => {
-  const api = fixture({ fetch: async (url, init) => url.pathname === "/task/create" ? Response.json({ job_id: "check" }) : Response.json({ job_id: "check", status: "completed", items: [{ line: "mail:password:token", status: "valid", nitro: true, nitro_days: 41, boost_free: 0, premium_type: 2, email: "private", required_action: "private", unknown: "secret" }] }) });
-  assert.equal(await api.client.createTokenCheck("mail:password:token"), "check");
-  assert.deepEqual(JSON.parse(api.calls[0].body), { tool: "check", tokens: ["token"] });
-  const result = await api.client.getTokenCheck("check", "token");
+  const stockLine = stockFormats[2];
+  const api = fixture({ fetch: async url => url.pathname === "/task/create" ? Response.json({ job_id: "check" }) : Response.json({ job_id: "check", status: "completed", items: [{ line: sampleDiscordToken, status: "valid", nitro: true, nitro_days: 41, boost_free: 0, premium_type: 2, email: "private", required_action: "private", unknown: "secret" }] }) });
+  assert.equal(await api.client.createTokenCheck(stockLine), "check");
+  assert.deepEqual(JSON.parse(api.calls[0].body), { tool: "check", tokens: [sampleDiscordToken] });
+  const result = await api.client.getTokenCheck("check", stockLine);
   assert.equal(result.status, "valid"); assert.equal(result.boostFree, 0); assert.equal(result.nitroDays, 41);
   assert.ok(!JSON.stringify(result).includes("private")); assert.ok(!JSON.stringify(result).includes("password"));
 });
@@ -175,15 +176,26 @@ test("checker handles queued, missing, malformed and foreign-job results without
 
 
 test("bulk checker submits one credential-free job and maps reordered results to their own accounts", async () => {
-  const api = fixture({ fetch: async url => url.pathname === "/task/create" ? Response.json({ job_id: "bulk" }) : Response.json({ job_id: "bulk", status: "running", items: [{ line: "two", status: "locked", lock_type: "phone" }, { line: "one", status: "valid", boost_free: 1 }] }) });
-  assert.equal(await api.client.createTokenChecks(["email:password:one:2fa", "two", "three"]), "bulk");
-  assert.deepEqual(JSON.parse(api.calls[0].body), { tool: "check", tokens: ["one", "two", "three"] });
-  const results = await api.client.getTokenChecks("bulk", ["email:password:one:2fa", "two", "three"]);
+  const stockLines = [stockFormats[3], "two", "three"];
+  const api = fixture({ fetch: async url => url.pathname === "/task/create" ? Response.json({ job_id: "bulk" }) : Response.json({ job_id: "bulk", status: "running", items: [{ line: "two", status: "locked", lock_type: "phone" }, { line: sampleDiscordToken, status: "valid", boost_free: 1 }] }) });
+  assert.equal(await api.client.createTokenChecks(stockLines), "bulk");
+  assert.deepEqual(JSON.parse(api.calls[0].body), { tool: "check", tokens: [sampleDiscordToken, "two", "three"] });
+  const results = await api.client.getTokenChecks("bulk", stockLines);
   assert.deepEqual(results.map(result => result.status), ["valid", "locked", "running"]);
   assert.equal(results[0].boostFree, 1); assert.equal(results[1].lockType, "phone");
   assert.equal(api.calls.length, 2); assert.ok(!JSON.stringify(api.calls).includes("password"));
 });
 
+test("check submissions reject malformed stock lines locally and accepted legacy checks can still be read", async () => {
+  const api = fixture({ fetch: async () => Response.json({ job_id: "saved-check", status: "completed", items: [{ line: "legacy-token", status: "valid" }] }) });
+  for (const line of unsafeStockFormats) {
+    await assert.rejects(api.client.createTokenCheck(line), { statusCode: 400 });
+    await assert.rejects(api.client.createTokenChecks([sampleDiscordToken, line]), { statusCode: 400 });
+  }
+  assert.equal(api.calls.length, 0);
+  assert.equal((await api.client.getTokenCheck("saved-check", "mail:password:legacy-token:2fa")).status, "valid");
+  assert.equal(api.calls[0].method, "GET");
+});
 
 test("Salta7 Boost sends only the token from stock regardless of the saved 2FA flag", async () => {
   const api = fixture();
@@ -191,9 +203,12 @@ test("Salta7 Boost sends only the token from stock regardless of the saved 2FA f
   vm.runInNewContext(code("removeBoostTokenTwoFactor") + "\n" + code("runDcordBoostToken") + ";this.run=runDcordBoostToken;", context);
   for (const line of stockFormats) {
     for (const removeTwoFactor of [true, false]) {
-      await context.run(line, "invite", { boostProvider: "salta7", removeTwoFactor });
+      let submittedTokenPreview;
+      await context.run(line, "invite", { boostProvider: "salta7", removeTwoFactor,
+        onTaskCreated: (_id, timing) => { submittedTokenPreview = timing.submittedTokenPreview; } });
       const posted = api.calls.filter(call => call.method === "POST").at(-1);
       assert.deepEqual(JSON.parse(posted.body), { tool: "boost", invite: "invite", tokens: [line === "sample-token" ? line : sampleDiscordToken] });
+      assert.equal(submittedTokenPreview, line === "sample-token" ? "…oken" : "…CCCC");
     }
   }
 });
@@ -201,7 +216,7 @@ test("Salta7 Boost sends only the token from stock regardless of the saved 2FA f
 function dcordBoostFixture() {
   const requests = [];
   const context = { requestDcord: async (_path, init) => { requests.push(init); return {}; }, dcordTaskCreatePath: "/create", dcordTaskStatusPath: "/status", dcordTaskMaxWaitMs: 1000,
-    extractBoostDeliveryToken, redactToken: () => "masked",
+    extractBoostStockToken, maskBoostStockToken, redactToken: () => "masked",
     getDcordTaskId: () => "job", getDcordTaskStatus: () => "completed", normalizeDcordTaskResult: () => ({ boosted: true }) };
   vm.runInNewContext(["removeBoostTokenTwoFactor", "extractDcordApiToken", "runDcordBoostToken"].map(code).join("\n") + ";this.run=runDcordBoostToken;", context);
   return { requests, run: context.run };
@@ -211,9 +226,12 @@ test("Dcord Boost sends only the stock token and keeps the invite, boost flag an
   const { run, requests } = dcordBoostFixture();
   for (const line of stockFormats) {
     for (const removeTwoFactor of [true, false]) {
-      await run(line, "invite", { removeTwoFactor, proxy: "assigned-proxy" });
+      let submittedTokenPreview;
+      await run(line, "invite", { removeTwoFactor, proxy: "assigned-proxy",
+        onTaskCreated: (_id, timing) => { submittedTokenPreview = timing.submittedTokenPreview; } });
       const posted = requests.filter(request => request.method === "POST").at(-1);
       assert.deepEqual(JSON.parse(posted.body), { type: "join", token: line === "sample-token" ? line : sampleDiscordToken, invite: "invite", boost: true, proxy: "assigned-proxy" });
+      assert.equal(submittedTokenPreview, line === "sample-token" ? "…oken" : "…CCCC");
     }
   }
 });

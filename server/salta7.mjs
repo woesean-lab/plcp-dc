@@ -1,6 +1,11 @@
 const discordAccountTokenPattern = /^(?:mfa\.[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,})$/;
+export const invalidBoostStockTokenMessage = "Could not identify a single Discord token in this stock entry.";
 
-export function extractBoostDeliveryToken(value) {
+export function maskBoostStockToken(token) {
+  return token.length >= 12 ? `…${token.slice(-4)}` : "••••";
+}
+
+export function extractBoostStockToken(value) {
   const line = String(value ?? "").trim().replace(/^(?:recovered\|\s*)+/i, "");
   if (!line.includes(":")) return /^[A-Za-z0-9_.-]+$/.test(line) ? line : "";
 
@@ -96,16 +101,19 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
       if (await options.shouldCancel?.()) return jobId
         ? pending("Delivery cancelled. The accepted job requires verification.")
         : { token: masked, status: "queued", joinStatus: "not submitted", boostStatus: "not submitted", boostCount: 0, boosted: false };
-      const requestToken = tool === "boost" ? extractBoostDeliveryToken(token) : token;
+      const requestToken = tool === "boost" ? extractBoostStockToken(token) : token;
       const accountIdentity = tool === "boost" && requestToken ? requestToken : extractSalta7AccountToken(token);
       if (!jobId) {
-        if (tool === "boost" && !requestToken) throw new Error("Could not identify a single Discord token in this stock entry.");
+        if (tool === "boost" && !requestToken) throw new Error(invalidBoostStockTokenMessage);
         const started = now();
         const created = await request("/task/create", { tool, invite, tokens: [requestToken] }, tool === "boost" ? token : undefined);
         jobId = String(created.job_id ?? "").trim();
         if (!jobId) return pending("Salta7 did not return a job ID. This token will not be submitted again automatically.");
         // Legacy boost worker fields are retained so saved tasks can resume.
-        await options.onTaskCreated?.(jobId, { acceptedMs: now() - started });
+        await options.onTaskCreated?.(jobId, {
+          acceptedMs: now() - started,
+          ...(tool === "boost" ? { submittedTokenPreview: maskBoostStockToken(requestToken) } : {})
+        });
       }
       const deadline = now() + maxWaitMs;
       while (now() < deadline) {
@@ -146,7 +154,7 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
     const allowed = ["avatar", "banner", "name", "bio", "pronouns", "hypesquad"];
     const humanizeFields = Object.fromEntries(allowed.filter(key => fields?.[key] !== undefined).map(key => [key, fields[key]]));
     if (!Object.keys(humanizeFields).length) throw Object.assign(new Error("Choose at least one supported Salta7 Humanizer field."), { statusCode: 400 });
-    const accountToken = checkIdentity(token);
+    const accountToken = extractSalta7AccountToken(token);
     if (!accountToken) return { state: "failed", changed: [], error: "A single Discord token could not be identified in this account line.", taskPending: false };
     let jobId = String(options.existingTaskId ?? "").trim();
     const pending = message => ({ state: "pending", changed: [], error: message, taskPending: true, transportUncertain: !jobId, ...(jobId ? { providerTaskId: jobId } : {}) });
@@ -166,7 +174,7 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
           if (["completed", "partial", "failed", "cancelled"].includes(String(job.status).toLowerCase())) {
             const response = await request(`/task/items?job_id=${encodeURIComponent(jobId)}`);
             if (String(response.job_id ?? "") !== jobId || !Array.isArray(response.items)) return pending("Salta7 Humanizer results could not be verified.");
-            const item = response.items.find(item => checkIdentity(item.line) === accountToken)
+            const item = response.items.find(item => extractSalta7AccountToken(item.line) === accountToken)
               || (response.items.length === 1 && Number(job.total) === 1 ? response.items[0] : null);
             if (!item || ["pending", "running"].includes(String(item.status).toLowerCase())) return pending("Salta7 has not returned this account's Humanizer result yet.");
             const changed = Object.keys(humanizeFields).filter(key => item.humanize?.[key] === true);
@@ -183,9 +191,12 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
       return { state: "failed", changed: [], error: error.message, taskPending: false };
     }
   }
-  const checkIdentity = extractSalta7AccountToken;
   async function createTokenChecks(tokens) {
-    const result = await request("/task/create", { tool: "check", tokens: tokens.map(checkIdentity) });
+    const accountTokens = tokens.map(extractBoostStockToken);
+    if (!accountTokens.length || accountTokens.some(token => !token)) {
+      throw Object.assign(new Error(invalidBoostStockTokenMessage), { statusCode: 400 });
+    }
+    const result = await request("/task/create", { tool: "check", tokens: accountTokens });
     const jobId = typeof result.job_id === "string" ? result.job_id.trim() : "";
     if (!jobId) throw Object.assign(new Error("Salta7 did not confirm the check. Wait before checking again."), { uncertain: true });
     return jobId;
@@ -194,9 +205,12 @@ export function createSalta7Client({ loadKey, fetch: transport = globalThis.fetc
   async function getTokenChecks(jobId, tokens) {
     const result = await request(`/task/items?job_id=${encodeURIComponent(jobId)}`);
     if (result.job_id !== jobId || !Array.isArray(result.items)) throw new Error("Salta7 check results could not be verified.");
+    // Earlier jobs may have been submitted using the legacy parser.
+    const checkIdentity = line => extractBoostStockToken(line) || extractSalta7AccountToken(line);
     const items = new Map(result.items.map(item => [checkIdentity(item.line), item]));
     return tokens.map(token => {
-      const item = items.get(checkIdentity(token));
+      const identity = checkIdentity(token);
+      const item = identity ? items.get(identity) : undefined;
       const status = String(item?.status ?? "").toLowerCase();
       if (!["valid", "locked", "invalid", "error"].includes(status)) {
         if (["completed", "partial", "failed", "cancelled"].includes(result.status)) return { status: "error", message: "Salta7 could not check this token." };

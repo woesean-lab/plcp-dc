@@ -10,7 +10,7 @@ const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const fn = name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name).getText(ast);
 const route = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) && node.expression.expression.getText(ast) === "app.post" && node.expression.arguments[0]?.text === "/api/dcord/boost-orders/:uniqid/retry-token").getText(ast);
-const failed = { token: "[hidden]", status: "error", joinStatus: "failed", boostStatus: "failed", slots: 0, boostCount: 0, boost: false, boosted: false, dcordTaskId: "finished-job", dcordTaskStatus: "failed", boostMessage: "Salta7: solver down.", usedTokenId: "existing-usage", dcordAcceptedMs: 12, totalMs: 999 };
+const failed = { token: "[hidden]", status: "error", joinStatus: "failed", boostStatus: "failed", slots: 0, boostCount: 0, boost: false, boosted: false, dcordTaskId: "finished-job", dcordTaskStatus: "failed", boostMessage: "Salta7: solver down.", usedTokenId: "existing-usage", dcordAcceptedMs: 12, totalMs: 999, submittedTokenPreview: "…AB12" };
 
 function fixture(patch = {}, resultPatch = {}) {
   let stored = { uniqid: "order", provider: "dcord", boostProvider: "salta7", boostStockPool: "regular", status: "PARTIAL", serverInvite: "invite", amount: 6, added: 2, autoReplace: true, autoReplaceRounds: 2, dcordResults: [{ status: "joined + boosted", boosted: true, boostCount: 2 }, { ...failed, ...resultPatch }, { ...failed }], ...patch };
@@ -63,7 +63,7 @@ test("retry queues exactly the assigned failed account without allocating stock 
   assert.equal(result.status, "queued");
   assert.equal(result.retryCount, 1);
   assert.equal(result.usedTokenId, "existing-usage");
-  for (const field of ["dcordTaskId", "dcordTaskStatus", "totalMs", "dcordAcceptedMs"]) assert.equal(result[field], undefined);
+  for (const field of ["dcordTaskId", "dcordTaskStatus", "totalMs", "dcordAcceptedMs", "submittedTokenPreview"]) assert.equal(result[field], undefined);
   assert.equal(order.dcordResults[0].boostCount, 2);
   assert.equal(order.dcordResults[2].status, "error");
   assert.deepEqual(api.processing[0][1], api.tokens);

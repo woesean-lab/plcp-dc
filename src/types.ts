@@ -443,6 +443,7 @@ export interface BoostTokenCheck {
   status: "submitting" | "running" | "valid" | "locked" | "invalid" | "error" | "unknown";
   startedAt: string;
   checkedAt?: string;
+  submittedTokenPreview?: string;
   message?: string | null;
   nitro?: boolean | null;
   premiumType?: number | null;
