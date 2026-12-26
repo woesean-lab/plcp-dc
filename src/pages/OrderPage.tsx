@@ -1598,12 +1598,12 @@ export default function OrderPage() {
 
           {isDcordProvider ? (
             <section className="lookup-token-panel">
-              <div className="lookup-section-heading flex-wrap">
+              <div className="lookup-section-heading boost-token-log-heading flex-wrap">
                 <div>
                   <p className="app-kicker">Token results</p>
                   <h3>Per-token boost log</h3>
                 </div>
-                <span className="public-secure-mark max-w-full flex-wrap gap-2">
+                <span className="public-secure-mark boost-token-log-toolbar max-w-full flex-wrap gap-2">
                   <DownloadBoostOrderTokensButton orderId={result.uniqid ?? uniqid} tokens={dcordTokenResults.map(item => item.token)} />
                   {["COMPLETED", "PARTIAL", "ERROR"].includes(normalizedStatus) && dcordTokenResults.length ? (
                     <Button className="member-log-action-button" type="button" variant="secondary" size="xs" onClick={() => void handleRejoinDcordOrder()} disabled={startingDcordRejoin || dcordRejoinRunning}>
@@ -1637,7 +1637,7 @@ export default function OrderPage() {
                       {dcordReplaceQueue.length > 0 ? `Replacing all (${dcordReplaceQueue.length})` : "Replace all"}
                     </Button>
                   ) : null}
-                  <span><ShieldCheck className="inline h-3.5 w-3.5" /> {dcordCompletedTokenCount}/{dcordTokenCount ?? "-"} completed</span>
+                  <span className="boost-token-log-completed"><ShieldCheck className="inline h-3.5 w-3.5" aria-hidden="true" /> {dcordCompletedTokenCount}/{dcordTokenCount ?? "-"} completed</span>
                 </span>
               </div>
 

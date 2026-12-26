@@ -843,13 +843,13 @@ export default function UiKitPage() {
           <Example title="Boost order token download" source="src/components/DownloadBoostOrderTokensButton.tsx · OrderPage.tsx" code={'<DownloadBoostOrderTokensButton orderId={order.uniqid} tokens={allOrderTokens} />\n// Use all current token results across pages.'}>
             <div className="ui-ref-stack">
               <section className="lookup-token-panel">
-                <div className="lookup-section-heading flex-wrap">
+                <div className="lookup-section-heading boost-token-log-heading flex-wrap">
                   <div><p className="app-kicker">Token results</p><h3>Per-token boost log</h3></div>
-                  <span className="public-secure-mark max-w-full flex-wrap gap-2">
+                  <span className="public-secure-mark boost-token-log-toolbar max-w-full flex-wrap gap-2">
                     <DownloadBoostOrderTokensButton orderId="sample-order" tokens={["sample-token-one", "sample-token-two"]} />
                     <Button className="member-log-action-button" size="xs" variant="secondary" onClick={previewClick}>Re-join all</Button>
                     <Button className="member-log-action-button" size="xs" variant="secondary" onClick={previewClick}><Sparkles className="h-3.5 w-3.5" />Humanize all</Button>
-                    <span><ShieldCheck className="inline h-3.5 w-3.5" /> 2/2 completed</span>
+                    <span className="boost-token-log-completed"><ShieldCheck className="inline h-3.5 w-3.5" aria-hidden="true" /> 2/2 completed</span>
                   </span>
                 </div>
               </section>

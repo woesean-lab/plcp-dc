@@ -12179,6 +12179,23 @@
 .boost-workbench .stock-token-list code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .boost-token-tools { display: flex; align-items: center; gap: 16px; }
 .boost-token-check-status { display: inline-grid; justify-items: start; gap: 4px; }
+.boost-token-log-heading { container: boost-token-log / inline-size; }
+.boost-token-log-toolbar { min-width: 0; }
+
+@container boost-token-log (max-width: 520px) {
+  .boost-token-log-toolbar {
+    flex-basis: 100%;
+    border-radius: var(--app-radius-md);
+  }
+  .boost-token-log-toolbar > .ui-button {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .boost-token-log-completed { flex-basis: 100%; }
+}
+
 .boost-token-submission-toggle:hover { text-decoration: underline; text-underline-offset: 3px; }
 .boost-token-submission-value:not([hidden]) {
   display: block;
