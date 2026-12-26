@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { resolveSubmittedBoostToken } from "../shared/boost-stock-token.mjs";
 import { createSalta7Client, extractBoostStockToken, maskBoostStockToken } from "./salta7.mjs";
 
 const sampleDiscordToken = `${"A".repeat(24)}.${"B".repeat(6)}.${"C".repeat(32)}`;
@@ -17,6 +18,16 @@ const unsafeStockFormats = [
   `person@example.test:private-password:not-a-token:${sampleDiscordToken}`,
   `person@example.test:private-password:${sampleDiscordToken}:mfa.${"Z".repeat(30)}`
 ];
+
+test("admin reveal reuses the submitted token and rejects mismatched or already redacted assignments", () => {
+  for (const line of stockFormats.slice(1)) {
+    assert.equal(resolveSubmittedBoostToken(line, "…CCCC"), sampleDiscordToken);
+  }
+  assert.equal(resolveSubmittedBoostToken(stockFormats[0], "…oken"), stockFormats[0]);
+  assert.equal(resolveSubmittedBoostToken(stockFormats[2], "…AB12"), "");
+  assert.equal(resolveSubmittedBoostToken("AAAA...CCCCCC", "…CCCC"), "");
+  assert.equal(resolveSubmittedBoostToken(stockFormats[2], ""), "");
+});
 
 function fixture(options = {}) {
   let time = 0; const calls = [];

@@ -195,7 +195,10 @@ function BoostReplacementExample() {
       <span className="public-token-result-main">
         <strong>{revision ? "Replacement sample account" : "Previous sample account"}</strong>
         <small>{completed ? "Boosts delivered." : retrying ? "Retrying the same Salta7 account." : replacing ? "Replacement account is being processed." : "Account could not deliver boosts."}</small>
-        {replacing || retrying ? null : <span className="mt-1 block"><BoostTokenSubmissionBadge preview={revision ? "…b314" : "…ab12"} provider="Salta7" /></span>}
+        {replacing || retrying ? null : <span className="mt-1 block">
+          <BoostTokenSubmissionBadge key={`${revision}:${phase}`} preview={revision ? "…b314" : "…ab12"}
+            token={revision ? "sample-boost-token-b314" : "sample-boost-token-ab12"} provider="Salta7" />
+        </span>}
       </span>
       <span className="public-token-result-flow boost-status-flow">
         <span className="public-token-result-action"><Button type="button" variant="ghost" size="xs" className="public-token-replace-button" disabled={phase !== "failed"} onClick={() => { setRevision(value => value + 1); setPhase("replacing"); }}>Replace</Button><Button type="button" variant="ghost" size="xs" className="public-token-replace-button public-token-retry-button" disabled={phase !== "failed"} onClick={() => setPhase("retrying")}>{retrying ? "Retrying..." : "Retry"}</Button></span>

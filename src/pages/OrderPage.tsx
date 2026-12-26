@@ -36,6 +36,7 @@ import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/Member
 import { MemberDeliveryPanel } from "../components/MemberDeliveryPanel";
 import { BoostTokenResultRow } from "../components/BoostTokenResultRow";
 import { BoostTokenSubmissionBadge } from "../components/BoostStockStatus";
+import { resolveSubmittedBoostToken } from "../../shared/boost-stock-token.mjs";
 import { OrderDetailDisclosure } from "../components/OrderDetailDisclosure";
 import { OrderDetailsLayout } from "../components/OrderDetailsLayout";
 import { useMemberLogOrder } from "../lib/use-member-log-order";
@@ -57,6 +58,8 @@ type DcordTokenResult = {
   proxy: string;
   timing: string;
   submittedTokenPreview: string;
+  submittedToken: string;
+  submissionId: string;
   replaceable: boolean;
   retryable: boolean;
   retrying: boolean;
@@ -195,7 +198,9 @@ function getDcordTokenResults(source: OrderStatusResponse | null): DcordTokenRes
       const replacing = Boolean(replacementKey) && state === "pending" && !retrying;
       const retryable = source?.boostProvider === "salta7" && canRetrySalta7BoostResult(row);
       const submittedTokenPreview = typeof row.submittedTokenPreview === "string" && /^(?:…[A-Za-z0-9_.-]{4}|••••)$/.test(row.submittedTokenPreview) ? row.submittedTokenPreview : "";
-      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, submittedTokenPreview, replaceable, retryable, retrying, successful, state, replacementKey, replacing };
+      const submittedToken = resolveSubmittedBoostToken(token, submittedTokenPreview);
+      const submissionId = typeof row.dcordTaskId === "string" ? row.dcordTaskId : submittedTokenPreview;
+      return { index, token, status, joinStatus, boostStatus, slots, boostMessage, proxy, timing, submittedTokenPreview, submittedToken, submissionId, replaceable, retryable, retrying, successful, state, replacementKey, replacing };
     })
     .filter((item): item is DcordTokenResult => Boolean(item));
 }
@@ -1663,7 +1668,10 @@ export default function OrderPage() {
                           ) : null}
                         </span>
                         <small>{item.boostMessage || item.status}{item.proxy ? ` · Proxy: ${item.proxy}` : ""}{rejoinResult?.message ? ` · Re-join: ${rejoinResult.message}` : ""}</small>
-                        {item.submittedTokenPreview ? <span className="mt-1 block"><BoostTokenSubmissionBadge preview={item.submittedTokenPreview} provider={result?.boostProvider === "salta7" ? "Salta7" : "Dcord"} /></span> : null}
+                        {item.submittedTokenPreview ? <span className="mt-1 block">
+                          <BoostTokenSubmissionBadge key={item.submissionId} preview={item.submittedTokenPreview}
+                            token={item.submittedToken} provider={result?.boostProvider === "salta7" ? "Salta7" : "Dcord"} />
+                        </span> : null}
                         {item.timing ? <small className="public-token-result-timing">{item.timing}</small> : null}
                         {result?.boostProvider === "salta7" && humanizerResult?.error ? <small title={humanizerResult.error}>Humanizer: {humanizerResult.error}</small> : null}
                       </span>
