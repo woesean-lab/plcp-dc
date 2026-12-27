@@ -6,6 +6,7 @@ import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { DownloadBoostOrderTokensButton } from "../components/DownloadBoostOrderTokensButton";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
+import { getBoostProviderName } from "../../shared/boost-providers.mjs";
 import { canRetrySalta7BoostResult } from "../../shared/boost-token-retry.mjs";
 import { getCommunityInviteRestrictionCopy } from "../../shared/community-invite-restriction.mjs";
 import { CommunityInviteRestrictionAlert } from "../components/CommunityInviteRestrictionAlert";
@@ -175,7 +176,7 @@ function getDcordTokenResults(source: OrderStatusResponse | null): DcordTokenRes
       const timing = [
         ["Proxy", formatDcordTiming(row.proxyCheckMs)],
         ["Accepted", formatDcordTiming(row.dcordAcceptedMs)],
-        [source?.boostProvider === "salta7" ? "Salta7" : "Dcord", formatDcordTiming(row.dcordElapsedMs)],
+        [getBoostProviderName(source?.boostProvider), formatDcordTiming(row.dcordElapsedMs)],
         ["Total", formatDcordTiming(row.totalMs)]
       ].filter(([, value]) => value).map(([label, value]) => `${label} ${value}`).join(" · ");
       const isPending = [joinStatus, boostStatus, status].some((value) =>
@@ -446,6 +447,8 @@ export default function OrderPage() {
   const inviteUpdateRevision = useRef(0);
   const activeDcordRejoinStartedAtRef = useRef("");
   const isDcordProvider = provider === "dcord";
+  const isBoostsPanel = result?.boostProvider === "boostspanel";
+  const boostProviderName = getBoostProviderName(result?.boostProvider);
   const isCommunityProvider = provider === "community";
 
   const botInvite = useMemo(() => extractBotInvite(result), [result]);
@@ -515,8 +518,7 @@ export default function OrderPage() {
   const dcordTokenResults = getDcordTokenResults(result);
   const dcordTokenCount = getNumberField(result, ["tokenCount"]);
   const hasQueuedDcordTokens = dcordTokenResults.some((item) => item.status.toLowerCase() === "queued");
-  const queuedDcordTokenCount = dcordTokenResults.filter((item) => item.status.toLowerCase() === "queued").length;
-  const verifyingDcordTokenCount = dcordTokenResults.filter((item) => item.status.toLowerCase().includes("verifying")).length;
+  const boostsPanelNeedsReview = isBoostsPanel && !hasQueuedDcordTokens && dcordTokenResults.some(item => item.status === "verifying");
   const dcordCompletedTokenCount = dcordTokenResults.filter((item) => item.state !== "pending").length;
   const dcordRejoinJob = result?.dcordRejoinJob;
   const dcordRejoinRunning = dcordRejoinJob?.status === "running";
@@ -1331,8 +1333,8 @@ export default function OrderPage() {
                   {result.autoReplace ? <Badge variant={result.autoReplaceStopped ? "secondary" : "default"}><RefreshCw aria-hidden="true" />Auto-replace · {result.autoReplaceRounds ?? 0} rounds{result.autoReplaceStopped === "limit_reached" ? " · Limit reached" : result.autoReplaceStopped ? " · Stopped" : ""}</Badge> : null}
                   <span className="lookup-service-name">
                     <small>Service</small>
-                    <strong>{serviceName}{isDcordProvider ? ` · ${result.boostProvider === "salta7" ? "Salta7" : "Dcord"}` : ""}</strong>
-                    <code>{isDcordProvider && result.boostProvider === "salta7" ? "SALTA7-BOOSTS" : serviceType}</code>
+                    <strong>{serviceName}{isDcordProvider ? ` · ${boostProviderName}` : ""}</strong>
+                    <code>{isDcordProvider ? `${boostProviderName.toUpperCase()}-BOOSTS` : serviceType}</code>
                   </span>
                   {isCommunityProvider ? <OrderBotField order={result} /> : null}
                   {joinMethod ? (
@@ -1382,7 +1384,7 @@ export default function OrderPage() {
             <div className="lookup-progress-heading">
               <div>
                 <p className="app-kicker">Live delivery</p>
-                <h3>{isInviteMissing ? "Delivery paused" : normalizedStatus === "COMPLETED" ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaitingForBot ? "Waiting for bot" : isWaitingForDcord ? `Waiting for ${result.boostProvider === "salta7" ? "Salta7" : "Dcord"}` : "Delivery in progress"}</h3>
+                <h3>{isInviteMissing ? "Delivery paused" : normalizedStatus === "COMPLETED" ? "Order completed" : isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaitingForBot ? "Waiting for bot" : isWaitingForDcord ? boostsPanelNeedsReview ? "Delivery needs verification" : `Waiting for ${boostProviderName}` : "Delivery in progress"}</h3>
               </div>
               <div className="lookup-progress-value">
                 <strong>{progress === null ? "-" : `${progressPercent}%`}</strong>
@@ -1605,7 +1607,7 @@ export default function OrderPage() {
                 </div>
                 <span className="public-secure-mark boost-token-log-toolbar max-w-full flex-wrap gap-2">
                   <DownloadBoostOrderTokensButton orderId={result.uniqid ?? uniqid} tokens={dcordTokenResults.map(item => item.token)} />
-                  {["COMPLETED", "PARTIAL", "ERROR"].includes(normalizedStatus) && dcordTokenResults.length ? (
+                  {!isBoostsPanel && ["COMPLETED", "PARTIAL", "ERROR"].includes(normalizedStatus) && dcordTokenResults.length ? (
                     <Button className="member-log-action-button" type="button" variant="secondary" size="xs" onClick={() => void handleRejoinDcordOrder()} disabled={startingDcordRejoin || dcordRejoinRunning}>
                       <LogIn className={`h-3.5 w-3.5 ${dcordRejoinRunning ? "animate-pulse" : ""}`} aria-hidden="true" />
                       {startingDcordRejoin
@@ -1618,7 +1620,7 @@ export default function OrderPage() {
                   {dcordRejoinJob && !dcordRejoinRunning ? (
                     <StatusField label="Re-join" state={dcordRejoinJob.failed > 0 ? "failed" : "active"} value={`${dcordRejoinJob.succeeded}/${dcordRejoinJob.total}${dcordRejoinJob.failed > 0 ? ` · ${dcordRejoinJob.failed} failed` : ""}`} details={dcordRejoinJob.failed > 0 ? `${dcordRejoinJob.failed} token(s) failed to re-join.` : "All assigned tokens re-joined successfully."} icon={<LogIn aria-hidden="true" />} />
                   ) : null}
-                  {dcordTokenResults.length ? (
+                  {!isBoostsPanel && dcordTokenResults.length ? (
                     <Button className="member-log-action-button" type="button" variant="secondary" size="xs" onClick={() => void openHumanizeAllModal()} disabled={humanizingAll || allOrderTokensHumanized}>
                       <Sparkles className={`h-3.5 w-3.5 ${humanizingAll ? "animate-pulse" : ""}`} aria-hidden="true" />
                       {humanizingAll

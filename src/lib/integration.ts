@@ -97,6 +97,10 @@ export function checkSalta7Connection() {
   return requestJson<{ connected: boolean; message: string; balance?: number }>("/api/salta7/check", { method: "POST" });
 }
 
+export function checkBoostsPanelStatus() {
+  return requestJson<{ connected: boolean }>("/api/boostspanel/status");
+}
+
 export async function createOrder(payload: CreateOrderPayload) {
   if (isCommunityService(payload.service)) {
     return requestJson<CreateOrderResponse>("/api/community/orders", {

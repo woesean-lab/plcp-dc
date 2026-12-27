@@ -172,12 +172,13 @@ import {
   saveDcordProxies,
   getRotatingBoostStock,
 } from "../lib/integration";
-import type { BoostStock, BoostTokenCheck, BoostTokenStockInput, BoostTokenStockSnapshot, BoostUsedToken, CommunityJoinMethod, CreateOrderPayload, OrderStatusResponse, ServiceType, TrackedOrder, RotatingBoostAccount } from "../types";
+import type { BoostProvider, BoostStock, BoostTokenCheck, BoostTokenStockInput, BoostTokenStockSnapshot, BoostUsedToken, CommunityDirectProvider, CommunityJoinMethod, CreateOrderPayload, OrderStatusResponse, ServiceType, TrackedOrder, RotatingBoostAccount } from "../types";
 import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton, isBoostTokenCheckPending } from "../components/BoostTokenCheckControls";
 import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { ProxyRoutingEditor } from "../components/ProxyRoutingEditor";
 import { OrderReactionOption } from "../components/OrderReactionOption";
-import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
+import { BoostServiceField } from "../components/BoostServiceField";
+import { getBoostProviderName } from "../../shared/boost-providers.mjs";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
 import { copyBoostBypassInviteMessage } from "../lib/boost-invite-message";
@@ -195,7 +196,7 @@ const EMPTY_FORM = {
   duration: 1 as 1 | 3,
   boostStockPool: "regular" as "regular" | "rotating",
   rotatingDurationDays: String(ROTATING_DEFAULT_DAYS),
-  boostProvider: "salta7" as BoostServiceChoice,
+  boostProvider: "salta7" as BoostProvider,
   useProxy: true,
   communityCategoryId: "offline",
   communityMultiCategory: false,
@@ -206,7 +207,7 @@ const EMPTY_FORM = {
   communityCustomDelay: 1,
   communitySpeedProfile: "custom" as "safe" | "balanced" | "balanced2" | "fast" | "custom",
   communityJoinMethod: "create_invite" as CommunityJoinMethod,
-  directJoinProvider: "salta7" as BoostServiceChoice,
+  directJoinProvider: "salta7" as CommunityDirectProvider,
   isEldoradoSale: true
 };
 
@@ -833,6 +834,7 @@ export default function HomePage() {
   const inviteConversionEnabled = inviteConversionAvailable && autoConvertInvites;
   const canConvertOrderInvite = inviteConversionEnabled && selectedIsCommunity
     && effectiveCommunityJoinMethod === "create_invite";
+  const boostsPanelSelected = selectedIsBoost && form.boostProvider === "boostspanel";
   const canConvertBoostInvite = inviteConversionEnabled && selectedIsBoost;
   const orderInvite = form.serverId.trim();
   const isOrderTargetCommitted = orderInvite !== "" && (orderInvite === committedOrderTarget || isGuildId(orderInvite));
@@ -846,7 +848,7 @@ export default function HomePage() {
   const selectedCommunityAmount = selectedCommunityAllocations.reduce((total, allocation) => total + allocation.amount, 0);
   const selectedCommunityReady = selectedCommunityCategory?.summary.ready ?? 0;
   const selectedCommunityOrderLimit = availabilityMaximum ?? selectedCommunityReady;
-  const selectedApiConfigured = selectedIsBoost ? (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured)
+  const selectedApiConfigured = selectedIsBoost ? (boostsPanelSelected || (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured))
     : Boolean(communityStatus?.configured) && (effectiveCommunityJoinMethod !== "directly" || (form.directJoinProvider === "dcord" ? dcordConfigured : salta7Configured));
   const selectedCanCreate = selectedApiConfigured && (
     !selectedIsCommunity || (
@@ -3271,7 +3273,7 @@ export default function HomePage() {
       duration: payloadIsBoost ? payload.duration : undefined,
       boostStockPool: payloadIsBoost ? payload.boostStockPool : undefined,
       rotatingDurationDays: payloadIsBoost && payload.boostStockPool === "rotating" ? created.rotatingDurationDays ?? payload.rotatingDurationDays : undefined,
-      useProxy: payloadIsBoost ? payload.boostProvider !== "salta7" && payload.boostStockPool !== "rotating" : undefined,
+      useProxy: payloadIsBoost ? payload.boostProvider === "dcord" && payload.boostStockPool !== "rotating" : undefined,
       concurrency: payloadIsBoost ? created.concurrency : undefined,
       cost: created.cost,
       botInvite: created.bot_invite,
@@ -3300,6 +3302,7 @@ export default function HomePage() {
 
   function handleCreateOrder(event: FormEvent) {
     event.preventDefault();
+    const boostProvider = form.boostProvider;
     if (selectedIsBoost && form.boostStockPool === "rotating" && !isValidRotatingDurationDays(Number(form.rotatingDurationDays))) {
       notifyError(`Choose a Rotating duration between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} whole days.`);
       return;
@@ -3326,8 +3329,8 @@ export default function HomePage() {
       duration: selectedIsBoost ? form.duration : undefined,
       boostStockPool: selectedIsBoost ? form.boostStockPool : undefined,
       rotatingDurationDays: selectedIsBoost && form.boostStockPool === "rotating" ? Number(form.rotatingDurationDays) : undefined,
-      boostProvider: selectedIsBoost ? form.boostProvider : undefined,
-      useProxy: selectedIsBoost ? form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" : undefined,
+      boostProvider: selectedIsBoost ? boostProvider : undefined,
+      useProxy: selectedIsBoost ? boostProvider === "dcord" && form.boostStockPool !== "rotating" : undefined,
       categoryId: selectedIsCommunity ? form.communityCategoryId : undefined,
       categoryAllocations: selectedIsCommunity && form.communityMultiCategory ? selectedCommunityAllocations.map(({ category, amount }) => ({ categoryId: category.id, amount })) : undefined,
       durationMonths: selectedIsCommunity && selectedCommunityHasPeriodic ? form.communityDurationMonths : undefined,
@@ -4125,7 +4128,7 @@ export default function HomePage() {
                             ) : null}
                           </div>
 
-                          {form.boostProvider !== "salta7" && form.boostStockPool !== "rotating" ? <label className="boost-proxy-toggle is-enabled">
+                          {form.boostProvider === "dcord" && form.boostStockPool !== "rotating" ? <label className="boost-proxy-toggle is-enabled">
                             <input
                               type="checkbox"
                               checked
@@ -4325,7 +4328,13 @@ export default function HomePage() {
                     {creating ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
                     {creating ? "Creating..." : "Create order"}
                   </Button>
-                  {!selectedApiConfigured ? (
+                  {boostsPanelSelected ? (
+                    <Button asChild variant="secondary" className="max-sm:w-full">
+                      <Link to="/console?tab=settings&settings=connections">
+                        <Settings2 className="h-4 w-4" aria-hidden="true" />BoostsPanel API status
+                      </Link>
+                    </Button>
+                  ) : !selectedApiConfigured ? (
                     <Button asChild variant="secondary" className="max-sm:w-full">
                       <Link to="/console?tab=settings">
                         <Settings2 className="h-4 w-4" aria-hidden="true" />
@@ -5429,9 +5438,9 @@ export default function HomePage() {
               {(orderConfirmationPayload.duration || orderConfirmationPayload.delay) ? (
                 <div className="order-confirm-meta">
                   {orderConfirmationPayload.duration ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.boostStockPool === "rotating" ? `Rotating stock · ${getRotatingDurationDays(orderConfirmationPayload)} days` : `${orderConfirmationPayload.duration} month`}</span> : null}
-                  {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{orderConfirmationPayload.boostProvider === "salta7" ? "Salta7" : "Dcord"}</span> : null}
+                  {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{getBoostProviderName(orderConfirmationPayload.boostProvider)}</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && orderConfirmationPayload.joinMethod !== "directly" ? <span><Bot className="h-3.5 w-3.5" />Automatic bot assignment</span> : null}
-                  {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider !== "salta7" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}
+                  {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider === "dcord" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) ? <span><ListChecks className="h-3.5 w-3.5" />{orderConfirmationPayload.joinMethod === "experimental_join" ? "Experimental Join" : orderConfirmationPayload.joinMethod === "directly" ? `Directly · ${orderConfirmationPayload.directJoinProvider === "dcord" ? "Dcord" : "Salta7"}` : "Create Invite"}</span> : null}
                   {orderConfirmationPayload.delay ? <span><Timer className="h-3.5 w-3.5" />{orderConfirmationPayload.speedProfile === "balanced2" ? `${getCommunitySpeedLabel(orderConfirmationPayload.speedProfile)} · ${getCommunitySpeedRange(orderConfirmationPayload.speedProfile)}` : `${orderConfirmationPayload.delay}s delay`}</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && (orderConfirmationPayload.categoryAllocations?.some((allocation) => communityCategories.find((category) => category.id === allocation.categoryId)?.isPeriodic) || communityCategories.find((category) => category.id === orderConfirmationPayload.categoryId)?.isPeriodic) && orderConfirmationPayload.durationMonths ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.durationMonths} month support</span> : null}

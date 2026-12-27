@@ -6,7 +6,7 @@ export type ServiceType = CommunityServiceType | BoostServiceType;
 export type OrderProvider = "community" | "dcord";
 export type BoostDuration = 1 | 3;
 export type BoostStockPool = "regular" | "rotating";
-export type BoostProvider = "dcord" | "salta7";
+export type BoostProvider = "dcord" | "salta7" | "boostspanel";
 export type CommunityJoinMethod = "create_invite" | "experimental_join" | "directly";
 export type CommunityDirectProvider = "salta7" | "dcord";
 

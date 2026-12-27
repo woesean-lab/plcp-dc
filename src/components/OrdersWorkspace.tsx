@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
+import { getBoostProviderName } from "../../shared/boost-providers.mjs";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowDownWideNarrow, ArrowUpRight, Check, ChevronRight, Clock3, Copy, ExternalLink, Gem, Layers3, LoaderCircle, MoreHorizontal, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import { Button } from "./ui/button";
@@ -93,7 +94,7 @@ function OrderRow({ order, now, onReactionSettings, ...actions }: { order: Track
           <div>
             <Link className="od-order-name" to={orderUrl} title={name}>{name}</Link>
             <div className="od-order-description"><span>{order.categoryName || service}</span><span aria-hidden="true">·</span><code title={order.uniqid}>#{order.uniqid.length > 16 ? order.uniqid.slice(-12) : order.uniqid}</code></div>
-            <span className="od-order-context">{duration}{!boost ? ` · ${joinMethod}` : ` · ${order.boostProvider === "salta7" ? "Salta7" : "Dcord"}`}</span>
+            <span className="od-order-context">{duration} · {boost ? getBoostProviderName(order.boostProvider) : joinMethod}</span>
           </div>
         </div>
       </td>

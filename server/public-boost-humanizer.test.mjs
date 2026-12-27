@@ -7,6 +7,7 @@ import { createPublicBoostHumanizer, customHumanizerPackage, publicHumanizerStat
 import { createSalta7Humanizer } from "./salta7-humanizer.mjs";
 import { sanitizeHumanizerAvatar, validateHumanizerAvatar } from "./humanizer-avatar.mjs";
 import { createHumanizerAvatarRateLimit } from "./humanizer-avatar-rate-limit.mjs";
+import { getBoostProviderName } from "../shared/boost-providers.mjs";
 
 const avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const snapshotSource = ts.createSourceFile("index.mjs", fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -415,7 +416,7 @@ test("public pause/resume responses stay customer-safe while admin controls reta
     for (const publicRequest of [false, true]) {
       const stored = { ...order(), status: initialStatus };
       let revealed = 0;
-      const scope = { pool: { query: async () => ({ rows: [{ payload: stored }] }) }, sanitizePublicBoostOrder,
+      const scope = { pool: { query: async () => ({ rows: [{ payload: stored }] }) }, sanitizePublicBoostOrder, getBoostProviderName,
         revealDcordOrderTokens: async value => { revealed++; return value; }, saveTrackedOrderPayload: async () => {},
         dcordOrderPausedJobs: new Set(), dcordOrderRetryTimers: new Map(), dcordOrderProcessingJobs: new Set([stored.uniqid]),
         isRunnableDcordResult: () => true, loadDcordOrderTokens: async () => ["private-token"], extractDiscordInviteCode: () => "invite",

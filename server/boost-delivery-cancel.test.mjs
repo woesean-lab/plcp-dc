@@ -12,9 +12,10 @@ const fn = name => ast.statements.find(node => ts.isFunctionDeclaration(node) &&
 const cancelRoute = ast.statements.find(node => ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
   && node.expression.expression.getText(ast) === "app.post" && node.expression.arguments[0]?.text === "/api/dcord/boost-orders/:uniqid/cancel").getText(ast);
 
-function fixture(status, { active = false, pending = false } = {}) {
-  let stored = { uniqid: "order", provider: "dcord", status, amount: 4, added: 0, dcordResults: [
-    pending ? { status: "verifying", dcordTaskId: "accepted", taskPending: true, transportUncertain: true } : { status: "error" }, { status: "queued" }
+function fixture(status, { active = false, pending = false, boostProvider } = {}) {
+  let stored = { uniqid: "order", provider: "dcord", boostProvider, status, amount: 4, added: 0, dcordResults: [
+    pending ? { status: "verifying", transportUncertain: true,
+      ...(boostProvider === "boostspanel" ? {} : { dcordTaskId: "accepted", taskPending: true }) } : { status: "error" }, { status: "queued" }
   ] };
   const returned = [], timers = new Map([["order", setTimeout(() => assert.fail("Cancelled retry timer fired"), 60000)]]);
   let handler;
@@ -64,6 +65,15 @@ test("cancel accepts in-flight delivery without returning submitted or uncertain
     assert.equal(api.read().dcordResults[0].transportUncertain, true);
     assert.deepEqual(api.returned, []);
   }
+});
+
+test("cancelling BoostsPanel returns queued stock and keeps an uncertain account assigned", async () => {
+  const api = fixture("WAITING", { pending: true, boostProvider: "boostspanel" });
+  assert.equal((await api.cancel()).statusCode, 200);
+  assert.deepEqual(api.returned, ["queued"]);
+  assert.equal(api.read().dcordResults[0].transportUncertain, true);
+  assert.equal(api.read().dcordResults[0].returnedToStock, undefined);
+  assert.equal(api.read().dcordResults[1].status, "returned");
 });
 
 test("cancelled delivery cannot be resumed after a server restart", async () => {

@@ -17,6 +17,8 @@ import { AUTO_REPLACE_GUARD_SQL, registerAutoReplaceSettings, createAutoReplaceR
 import { registerEldoradoIntegrationSettings } from "./eldorado-integration-settings.mjs";
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client, extractBoostStockToken, extractSalta7AccountToken, extractLegacySalta7AccountToken, maskBoostStockToken } from "./salta7.mjs";
+import { runBoostsPanelBoost } from "./boostspanel.mjs";
+import { getBoostProviderName } from "../shared/boost-providers.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
@@ -8806,6 +8808,12 @@ async function returnDcordTokensToStock(order, tokens, results, includeUncertain
 async function runDcordBoostToken(token, invite, options = {}) {
   const boost = options.boost !== false;
   const requestToken = boost || options.removeTwoFactor === false ? token : removeBoostTokenTwoFactor(token);
+  if (options.boostProvider === "boostspanel") {
+    if (!boost) throw new Error("Re-join is unavailable for BoostsPanel orders.");
+    if (await options.shouldCancel?.()) return createQueuedDcordResult(token);
+    const result = await runBoostsPanelBoost(requestToken, invite);
+    return { ...result, token: redactToken(token) };
+  }
   if (options.boostProvider === "salta7") {
     const result = await salta7Client.run(requestToken, invite, options);
     return { ...result, token: redactToken(token) };
@@ -9010,7 +9018,9 @@ async function returnCancelledDcordTokens(order, tokens, results) {
 
 async function processDcordBoostOrder(order, tokens, invite) {
   const isSalta7 = order?.boostProvider === "salta7";
-  const boostProviderName = isSalta7 ? "Salta7" : "Dcord";
+  const isBoostsPanel = order?.boostProvider === "boostspanel";
+  const usesDcord = !isSalta7 && !isBoostsPanel;
+  const boostProviderName = getBoostProviderName(order?.boostProvider);
   const orderId = String(order?.uniqid ?? "").trim();
   if (!orderId || dcordOrderProcessingJobs.has(orderId)) return;
   if (order.deliveryCancelled || await isDcordDeliveryCancelled(orderId)) return;
@@ -9043,7 +9053,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
         taskPending: true
       };
     }
-    if (isSalta7) return { ...existing, status: "verifying", joinStatus: "verifying", boostStatus: "verifying", transportUncertain: true, boostMessage: "Salta7 submission was interrupted before its job ID was saved. Manual verification is required." };
+    if (!usesDcord) return { ...existing, status: "verifying", joinStatus: "verifying", boostStatus: "verifying", transportUncertain: true, boostMessage: `${boostProviderName} submission was interrupted. Manual verification is required.` };
     return {
       ...existing,
       status: "queued",
@@ -9059,7 +9069,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
   let providerPaused = false;
   let retryAfterMs = dcordRetryBaseMs;
   let retryCount = Number.parseInt(order.dcordRetryCount, 10) || 0;
-  const assignedProxies = !isSalta7 && order.boostStockPool !== "rotating" && order.useProxy === true ? await loadDcordOrderProxies(orderId) : [];
+  const assignedProxies = usesDcord && order.boostStockPool !== "rotating" && order.useProxy === true ? await loadDcordOrderProxies(orderId) : [];
 
   async function saveCurrentProgress(forceWaiting = false) {
     const operation = progressSave.then(async () => {
@@ -9070,7 +9080,8 @@ async function processDcordBoostOrder(order, tokens, invite) {
       const pauseRequested = dcordOrderPausedJobs.has(orderId);
       const manuallyPaused = pauseRequested && !finished;
       if (pauseRequested && finished) dcordOrderPausedJobs.delete(orderId);
-      const waitingForProvider = forceWaiting || providerPaused;
+      const needsManualVerification = isBoostsPanel && results.some(isUncertainDcordTransportResult) && !results.some(isRunnableDcordResult);
+      const waitingForProvider = forceWaiting || providerPaused || needsManualVerification;
       const progress = {
         ...order,
         added,
@@ -9078,7 +9089,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
         deliveryPaused: manuallyPaused,
         providerStatus: manuallyPaused ? "paused" : waitingForProvider ? "unavailable" : "available",
         dcordRetryCount: waitingForProvider ? retryCount : 0,
-        nextRetryAt: manuallyPaused ? null : waitingForProvider ? new Date(Date.now() + retryAfterMs).toISOString() : null,
+        nextRetryAt: waitingForProvider && !manuallyPaused && !needsManualVerification ? new Date(Date.now() + retryAfterMs).toISOString() : null,
         details: manuallyPaused
           ? "Boost delivery is paused. No new tokens will be submitted until it is resumed."
           : waitingForProvider
@@ -9218,7 +9229,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
           status: "joining",
           joinStatus: "joining",
           boostStatus: "waiting",
-          boostMessage: `${isSalta7 ? "Salta7" : "Dcord"} accepted the task. Waiting for its result.`,
+          boostMessage: `${boostProviderName} accepted the task. Waiting for its result.`,
           dcordTaskId: taskId,
           dcordTaskStatus: "pending",
           taskPending: true,
@@ -9253,20 +9264,20 @@ async function processDcordBoostOrder(order, tokens, invite) {
       // Preserve the provider's result even if the separate usage-history write fails.
       await updateUsedBoostTokenResult(usedTokenId, normalized);
     }
-    if (isSalta7 && normalized.serverBlocked === true) {
+    if (!usesDcord && normalized.serverBlocked === true) {
       dcordOrderPausedJobs.add(orderId);
     } else if (normalized.providerBlocked === true) {
       providerPaused = true;
       retryCount += 1;
-      retryAfterMs = isSalta7 ? getDcordRetryDelay(retryCount - 1) : markDcordProviderFailure();
+      retryAfterMs = usesDcord ? markDcordProviderFailure() : getDcordRetryDelay(retryCount - 1);
     } else if (normalized.taskPending === true) {
       retryAfterMs = dcordTaskPollIntervalMs;
     } else if (isUncertainDcordTransportResult(normalized)) {
       providerPaused = true;
       retryCount += 1;
-      retryAfterMs = isSalta7 ? getDcordRetryDelay(retryCount - 1) : markDcordProviderFailure();
+      retryAfterMs = usesDcord ? markDcordProviderFailure() : getDcordRetryDelay(retryCount - 1);
     } else {
-      if (!isSalta7) markDcordProviderHealthy();
+      if (usesDcord) markDcordProviderHealthy();
     }
     await saveCurrentProgress();
     await runNextToken();
@@ -9279,7 +9290,7 @@ async function processDcordBoostOrder(order, tokens, invite) {
         await stopAfterOutage();
         return;
       }
-      const availability = isSalta7 ? { available: true, retryAfterMs: 0 } : await checkDcordProviderAvailability();
+      const availability = usesDcord ? await checkDcordProviderAvailability() : { available: true, retryAfterMs: 0 };
       if (!availability.available) {
         providerPaused = true;
         retryCount += 1;
@@ -9340,6 +9351,11 @@ async function recoverStaleDcordBoostOrder(order) {
   const orderId = String(order?.uniqid ?? "").trim();
   if (!orderId || !order || order.provider !== "dcord" || !Array.isArray(order.dcordResults) || order.deliveryCancelled || order.autoResumeDisabled || order.deliveryPaused === true || String(order.status ?? "").toUpperCase() === "PAUSED") return order;
   if (dcordOrderProcessingJobs.has(orderId) || !order.dcordResults.some(isDcordUnconfirmedRunningResult)) return order;
+  if (order.boostProvider === "boostspanel") {
+    // The worker restores the interrupted accounts as uncertain and can still send queued accounts.
+    scheduleDcordOrderRetry(orderId, 1_000);
+    return order;
+  }
   if (order.boostProvider === "salta7") {
     const uncertain = { ...order, status: "WAITING", details: "Salta7 submission was interrupted. Verify the task before replacing or returning this account.", dcordResults: order.dcordResults.map(item => isDcordUnconfirmedRunningResult(item) ? { ...item, status: "verifying", joinStatus: "verifying", boostStatus: "verifying", transportUncertain: true } : item) };
     await saveTrackedOrderPayload(uncertain);
@@ -15495,6 +15511,20 @@ app.post("/api/salta7/check", requireSession, async (_req, res, next) => {
   catch (error) { next(error); }
 });
 
+app.get("/api/boostspanel/status", requireSession, async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const response = await fetch("https://boostspanel.com/api/status", {
+      method: "GET", headers: { Accept: "application/json" }, credentials: "omit",
+      redirect: "error", signal: AbortSignal.timeout(8_000)
+    });
+    if (response.ok && (await response.json())?.ok === true) return res.json({ connected: true });
+  } catch {
+    // The UI reports the service as unavailable for transport and response errors.
+  }
+  res.status(502).json({ connected: false, message: "BoostsPanel did not return a healthy API status." });
+});
+
 app.put("/api/dcord/config", requireSession, async (req, res, next) => {
   try {
     const apiKey = String(req.body?.apiKey ?? "").trim();
@@ -15938,10 +15968,10 @@ app.post("/api/discord/user/leave-guild", requireSession, async (req, res, next)
 async function createBoostOrder(req, res, next) {
   try {
     if (req.body?.autoReplace !== undefined && typeof req.body.autoReplace !== "boolean") return res.status(400).json({ message: "Auto-replace must be enabled or disabled." });
-    if (req.body?.boostProvider !== undefined && !["dcord", "salta7"].includes(req.body.boostProvider)) return res.status(400).json({ message: "Choose Dcord or Salta7." });
+    if (req.body?.boostProvider !== undefined && !["dcord", "salta7", "boostspanel"].includes(req.body.boostProvider)) return res.status(400).json({ message: "Choose a supported boost provider." });
     if (req.body?.removeTwoFactor !== undefined && typeof req.body.removeTwoFactor !== "boolean") return res.status(400).json({ message: "Remove 2FA field must be enabled or disabled." });
     const removeTwoFactor = req.body?.removeTwoFactor !== false;
-    const boostProvider = req.body?.boostProvider === "dcord" ? "dcord" : "salta7";
+    const boostProvider = req.body?.boostProvider ?? "salta7";
     const boostStockPool = req.body?.boostStockPool === "rotating" ? "rotating" : "regular";
     if (boostStockPool === "rotating" && boostProvider !== "salta7") {
       return res.status(400).json({ message: "Rotating stock supports Salta7 only." });
@@ -15959,10 +15989,11 @@ async function createBoostOrder(req, res, next) {
     if (boostStockPool === "rotating" && duration !== 1) {
       return res.status(400).json({ message: "Choose a duration in days for Rotating stock." });
     }
-    const useProxy = boostProvider !== "salta7" && boostStockPool !== "rotating";
+    const useProxy = boostProvider === "dcord" && boostStockPool !== "rotating";
     const requestedConcurrency = (await readBoostConcurrencySettings()).boosts;
     const allowMembershipScreening = req.body?.allowMembershipScreening === true;
     const humanizerPackageId = String(req.body?.humanizerPackageId ?? "").trim();
+    if (boostProvider === "boostspanel" && humanizerPackageId) return res.status(400).json({ message: "Humanizer is unavailable for BoostsPanel orders." });
 
     if (!invite || !Number.isFinite(amount) || amount <= 0 || amount % 2 !== 0 || ![1, 3].includes(duration)) {
       return res.status(400).json({ message: "A valid Discord invite, even boost amount, and duration are required." });
@@ -16177,6 +16208,7 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     if (!order || typeof order !== "object" || Array.isArray(order) || (order.provider !== "dcord" && order.service !== "DCORD-BOOSTS")) {
       return res.status(404).json({ message: "Boost order could not be found." });
     }
+    if (order.boostProvider === "boostspanel") return res.status(400).json({ message: "Humanizer is unavailable for BoostsPanel orders." });
     if (retryFailed) {
       if (order.boostProvider !== "salta7") return res.status(400).json({ message: "Retry failed is available for Salta7 Humanizer orders." });
       if (order.humanizerJobId !== expectedJobId || order.humanizerJob?.id !== expectedJobId) {
@@ -16304,6 +16336,7 @@ app.post("/api/dcord/boost-orders/:uniqid/rejoin", requireSession, async (req, r
     if (!order || (order.provider !== "dcord" && order.service !== "DCORD-BOOSTS")) {
       return res.status(404).json({ message: "Boost order could not be found." });
     }
+    if (order.boostProvider === "boostspanel") return res.status(400).json({ message: "Re-join is unavailable for BoostsPanel orders." });
     if (!["COMPLETED", "PARTIAL", "ERROR"].includes(String(order.status ?? "").toUpperCase())) {
       return res.status(409).json({ message: "Wait until boost delivery finishes before using Re-join." });
     }
@@ -16388,7 +16421,7 @@ async function resumeDcordBoostOrderHandler(req, res, next) {
       return res.status(404).json({ message: "Boost order could not be found." });
     }
     if (!order.dcordResults.some(isRunnableDcordResult)) {
-      return res.status(409).json({ message: "This order has no queued or pending Dcord tasks to resume." });
+      return res.status(409).json({ message: "This order has no queued or pending boost tasks to resume." });
     }
     const wasPaused = order.deliveryPaused === true || String(order.status ?? "").trim().toUpperCase() === "PAUSED" || dcordOrderPausedJobs.has(uniqid);
     if (dcordOrderProcessingJobs.has(uniqid) && !wasPaused) {
@@ -16404,7 +16437,7 @@ async function resumeDcordBoostOrderHandler(req, res, next) {
     const retryTimer = dcordOrderRetryTimers.get(uniqid);
     if (retryTimer) clearTimeout(retryTimer);
     dcordOrderRetryTimers.delete(uniqid);
-    if (order.boostProvider !== "salta7") dcordCircuitOpenUntil = 0;
+    if (!order.boostProvider || order.boostProvider === "dcord") dcordCircuitOpenUntil = 0;
     dcordOrderPausedJobs.delete(uniqid);
 
     const resumedOrder = {
@@ -16414,7 +16447,7 @@ async function resumeDcordBoostOrderHandler(req, res, next) {
       providerStatus: "checking",
       dcordRetryCount: 0,
       nextRetryAt: null,
-      details: `Manual ${order.boostProvider === "salta7" ? "Salta7" : "Dcord"} delivery check started.`
+      details: `Manual ${getBoostProviderName(order.boostProvider)} delivery check started.`
     };
     await saveTrackedOrderPayload(resumedOrder);
     if (!dcordOrderProcessingJobs.has(uniqid)) {
@@ -16456,7 +16489,8 @@ async function cancelDcordBoostOrderHandler(req, res, next) {
     dcordOrderRetryTimers.delete(uniqid);
     // The worker owns its live results. Return only accounts proven unsubmitted
     // after in-flight requests have settled; accepted tasks remain assigned.
-    if (!dcordOrderProcessingJobs.has(uniqid) && !cancelledOrder.dcordResults.some(item => isDcordTaskPendingResult(item) || isDcordUnconfirmedRunningResult(item) || isUncertainDcordTransportResult(item))) {
+    if (!dcordOrderProcessingJobs.has(uniqid) && (order.boostProvider === "boostspanel"
+      || !cancelledOrder.dcordResults.some(item => isDcordTaskPendingResult(item) || isDcordUnconfirmedRunningResult(item) || isUncertainDcordTransportResult(item)))) {
       const tokens = await loadDcordOrderTokens(uniqid);
       Object.assign(cancelledOrder, await returnCancelledDcordTokens(cancelledOrder, tokens, cancelledOrder.dcordResults));
       await saveTrackedOrderPayload(cancelledOrder);
@@ -16543,7 +16577,7 @@ async function replaceDcordBoostTokenHandler(req, res, next, { automatic = false
     }
     const results = Array.isArray(order.dcordResults) ? [...order.dcordResults] : [];
     const currentResult = results[resultIndex];
-    if (order.boostProvider === "salta7" && currentResult && (isRunnableDcordResult(currentResult) || isUncertainDcordTransportResult(currentResult))) return res.status(409).json({ message: "Wait for the Salta7 task to be verified before replacing this account." });
+    if (["salta7", "boostspanel"].includes(order.boostProvider) && currentResult && (isRunnableDcordResult(currentResult) || isUncertainDcordTransportResult(currentResult))) return res.status(409).json({ message: `Verify the ${getBoostProviderName(order.boostProvider)} result before replacing this account.` });
     if (!currentResult || typeof currentResult !== "object" || Array.isArray(currentResult)) {
       return res.status(404).json({ message: "Token result could not be found." });
     }

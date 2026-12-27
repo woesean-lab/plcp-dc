@@ -20,7 +20,7 @@ import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDial
 import { OrderAgeRestrictionWarning } from "../components/OrderAgeRestrictionWarning";
 import { DiscordGuildChecks } from "../components/DiscordGuildChecks";
 import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
-import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
+import { BoostServiceField } from "../components/BoostServiceField";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice } from "../components/CommunityInvalidInviteNotice";
@@ -30,7 +30,7 @@ import { getCommunityInviteRestrictionCopy, type CommunityInviteRestriction } fr
 import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
 import { BoostStockStatus, BoostTokenSubmissionBadge } from "../components/BoostStockStatus";
 import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton } from "../components/BoostTokenCheckControls";
-import type { BoostTokenCheck } from "../types";
+import type { BoostProvider, BoostTokenCheck, CommunityDirectProvider } from "../types";
 import { RotatingDurationField } from "../components/RotatingDurationField";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
@@ -507,14 +507,14 @@ function ConsoleLoginExample() {
 }
 
 function BoostServiceExample() {
-  const [provider, setProvider] = useState<BoostServiceChoice>("salta7");
+  const [provider, setProvider] = useState<BoostProvider>("salta7");
   const [disabled, setDisabled] = useState(false);
   const [rotating, setRotating] = useState(false);
   return <div className="ui-ref-stack"><div className="ui-ref-row"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled boost services" /><label className="ui-ref-row"><Switch checked={rotating} onCheckedChange={checked => { setRotating(checked); if (checked) setProvider("salta7"); }} aria-label="Preview Rotating boost services" /><span>Rotating stock</span></label></div><BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} useProxy={!rotating} /></div>;
 }
 
 function DirectJoinServiceExample() {
-  const [provider, setProvider] = useState<BoostServiceChoice>("salta7");
+  const [provider, setProvider] = useState<CommunityDirectProvider>("salta7");
   const [disabled, setDisabled] = useState(false);
   return <div className="ui-ref-stack"><div className="ui-ref-row"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled join services" /><span>Disabled</span></div><BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} /></div>;
 }
@@ -803,7 +803,7 @@ export default function UiKitPage() {
 
         {visible("fields") ? <Section id="fields">
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
-          <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} />'}><BoostServiceExample /></Example>
+          <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} />\n// BoostsPanel uses regular stock without a proxy or API key.'}><BoostServiceExample /></Example>
           <Example title="Directly join services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} />'}><DirectJoinServiceExample /></Example>
           <Example title="Rotating duration" source="src/components/RotatingDurationField.tsx · shared/rotating-duration.mjs" code={'{pool === "rotating" ? <RotatingDurationField value={days} onChange={setDays} disabled={creating} /> : null}\n// Render inside community-category-choice is-expanded, directly after the Rotating service-option.\n// Reuses the Members category amount drawer and stock-duration-filter.\n// Four adjacent boxes: 7 / 14 / 30 / Custom. The fourth box is the numeric Input itself. Default 30.'}><RotatingDurationExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>
@@ -890,7 +890,7 @@ export default function UiKitPage() {
           <Example title="Bot server loading" source="src/components/BotServersDialog.tsx · ui/skeleton.tsx" code={'<BotServersSkeleton />\n// Matching rows replace the loading text inside the server dialog.'}><BotServersSkeleton /></Example>
           <Example title="Bot directory" source="src/components/BotDirectory.tsx · BotDirectory.css" code={'<BotDirectory bots={bots} loading={loading}\n  actions={bot => <Button size="icon-sm" variant="secondary">…</Button>} />\n// One table surface; Process members shows remaining PROCESS deliveries and the PROCESS order count.\n// Narrow rows retain readable labels and move actions below on phones.'}><BotDirectory bots={[{ ...PREVIEW_POOL_BOTS[0], clientId: "999999999999999999", name: "Default Members bot", isDefault: true, activeGuildCount: 44, activeGuildCountExact: true, serverLimit: 100, authorizedAccounts: 6895, activeAccounts: 5997, deliveredMembers: 177497, totalOrders: 1305, activeOrders: 152, pendingMembers: 24087, processOrders: 4, processMembers: 879 }, ...PREVIEW_POOL_BOTS]} actions={bot => <Button size="icon-sm" variant="secondary" aria-label={`Edit ${bot.name}`} onClick={previewClick}><ShieldCheck className="h-3.5 w-3.5" /></Button>} /></Example>
           <Example title="Members Stock workspace" source="src/components/MembersStockWorkspace.tsx · MembersStockWorkspace.css" code={'// Independent pools, summary cards and one member-list surface.\n<MembersStockCategory category={pool} selected={selected} actions={poolActions} />\n<MembersStockSummary total={total} available={ready} active={active} inactive={inactive} />\n<MembersStockRow record={member} open={openId === member.id}\n  actions={rowActions} badges={statuses} onToggle={toggleDetails}>\n  <MembersStockSecret label="Access token" {...tokenControls} />\n</MembersStockRow>\n// Bulk actions appear only with a selection. Tokens load only on reveal.\n// Mobile pools scroll horizontally; all shared action geometry stays unchanged.'}><MembersStockExample /></Example>
-          <Example title="Settings workspace" source="src/components/SettingsWorkspace.tsx · SettingsWorkspace.css" code={'<SettingsWorkspace integrationPreview loading={loading} error={error} onRefresh={refresh}\n  members={membersSettings} dcord={dcordSettings}\n  guilds={botServerSettings} inviteConversion={inviteConversion} />\n// Shared tabs, fields, buttons, badges and pagination.\n// Status refresh keeps edits, and server removal has its own confirmation.\n// Invite verification bot and conversion use local sample settings.'}><SettingsExample /></Example>
+          <Example title="Settings workspace" source="src/components/SettingsWorkspace.tsx · SettingsWorkspace.css" code={'<SettingsWorkspace integrationPreview loading={loading} error={error} onRefresh={refresh}\n  members={membersSettings} dcord={dcordSettings}\n  guilds={botServerSettings} inviteConversion={inviteConversion} />\n// Shared tabs, fields, buttons, badges and pagination.\n// Status refresh keeps edits, and server removal has its own confirmation.\n// The BoostsPanel check and invite settings use local sample data.'}><SettingsExample /></Example>
           <Example title="Orders overview cards" source="src/components/OrdersWorkspace.tsx · OrdersWorkspace.css" code={'<div className="orderdesk"><div className="od-metrics">\n  <button className="app-panel" aria-pressed={selected}>\n    <span className="od-metric-title">All orders<Layers3 /></span>\n    <strong>3,359</strong>\n    <span className="od-metric-detail">Your complete order history<ArrowUpRight /></span>\n  </button>\n</div></div>\n// Metric cards isolate their rounded surfaces and do not blur the scrolling backdrop.'}><OrderOverviewExample /></Example>
           <Example title="Existing surface styles" source="src/index.css · app-panel / app-panel-soft / payload-panel" code={'<section className="app-panel">Main panel</section>\n<div className="app-panel-soft">Nested group</div>\n<pre className="payload-panel">Code or payload</pre>'}>
             <div className="ui-ref-grid">{["app-panel", "app-panel-soft", "payload-panel"].map((className) => <div className={`${className} ui-ref-surface`} key={className}><strong>{className}</strong><span className="ui-ref-hint">Existing console surface</span></div>)}</div>

@@ -15,6 +15,7 @@ import AutoReplaceSettings from "./AutoReplaceSettings";
 import BoostConcurrencySettings from "./BoostConcurrencySettings";
 import DeliveryTransferSettings from "./DeliveryTransferSettings";
 import InviteVerificationBotSettings from "./InviteVerificationBotSettings";
+import { checkBoostsPanelStatus } from "../lib/integration";
 
 export type SettingsWorkspaceProps = {
   loading: boolean;
@@ -58,6 +59,12 @@ const SECTIONS = [
   { id: "bot-pool", label: "Bots", description: "Default bot & pool", Icon: Bot }
 ] as const;
 type Section = typeof SECTIONS[number]["id"];
+const boostsPanelStatusLabels = {
+  unchecked: "Not checked",
+  checking: "Checking…",
+  reachable: "Reachable",
+  unavailable: "Unavailable"
+};
 
 export function SettingsWorkspaceSkeleton() {
   return <section className="settings-workspace" role="status" aria-busy="true" aria-label="Loading settings">
@@ -69,6 +76,7 @@ export function SettingsWorkspaceSkeleton() {
 export default function SettingsWorkspace({ loading, error, onRefresh, inviteConversion, members, dcord, salta7, guilds, integrationPreview = false }: SettingsWorkspaceProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [integrationConfigured, setIntegrationConfigured] = useState(false);
+  const [boostsPanelStatus, setBoostsPanelStatus] = useState<keyof typeof boostsPanelStatusLabels>("unchecked");
   const requestedSection = searchParams.get("settings");
   const section: Section = requestedSection === "servers" ? "bot-pool" : SECTIONS.some(item => item.id === requestedSection) ? requestedSection as Section : "connections";
   const [compactNavigation, setCompactNavigation] = useState(false);
@@ -90,6 +98,16 @@ export default function SettingsWorkspace({ loading, error, onRefresh, inviteCon
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+  async function checkBoostsPanel() {
+    if (boostsPanelStatus === "checking") return;
+    setBoostsPanelStatus("checking");
+    try {
+      const result = integrationPreview ? { connected: true } : await checkBoostsPanelStatus();
+      setBoostsPanelStatus(result.connected ? "reachable" : "unavailable");
+    } catch {
+      setBoostsPanelStatus("unavailable");
+    }
+  }
   function selectSection(next: Section) {
     setSearchParams(current => { const params = new URLSearchParams(current); params.set("settings", next); return params; }, { replace: true });
   }
@@ -158,6 +176,21 @@ export default function SettingsWorkspace({ loading, error, onRefresh, inviteCon
                 <footer className="settings-card-footer"><div><Button type="submit" size="sm" disabled={loading || salta7.saving || salta7.checking || !salta7.draft.trim()}>{salta7.saving ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}{salta7.saving ? "Verifying…" : "Verify & save"}</Button><Button type="button" size="sm" variant="secondary" disabled={loading || salta7.saving || salta7.checking || !salta7.configured} onClick={salta7.onCheck}>{salta7.checking ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}Check</Button></div>{salta7.configured ? <Button type="button" size="sm" variant="dangerGhost" disabled={loading || salta7.saving || salta7.checking} onClick={salta7.onRemove}><Trash2 className="h-3.5 w-3.5" />Remove</Button> : null}</footer>
               </form>
             </section> : null}
+            <section className="app-panel settings-card" aria-labelledby={`${id}-boostspanel-title`}>
+              <header className="settings-card-heading">
+                <span className="monitor-panel-icon" aria-hidden="true"><Link2 className="h-4 w-4" /></span>
+                <div className="settings-card-title"><h3 id={`${id}-boostspanel-title`}>BoostsPanel API</h3></div>
+                <Badge role="status" variant={boostsPanelStatus === "reachable" ? "success" : boostsPanelStatus === "unavailable" ? "destructive" : "secondary"}>
+                  {boostsPanelStatusLabels[boostsPanelStatus]}
+                </Badge>
+              </header>
+              <div className="settings-card-body">
+                <Button type="button" size="sm" variant="secondary" disabled={boostsPanelStatus === "checking"} onClick={() => void checkBoostsPanel()}>
+                  {boostsPanelStatus === "checking" ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+                  Check API status
+                </Button>
+              </div>
+            </section>
             <EldoradoIntegrationSettings preview={integrationPreview} onConfigured={setIntegrationConfigured} />
             <AutoReplaceSettings preview={integrationPreview} />
             <BoostConcurrencySettings preview={integrationPreview} />
