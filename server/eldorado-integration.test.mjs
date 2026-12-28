@@ -1,5 +1,4 @@
 import test from "node:test";
-import { BOOST_SERVICES } from "../shared/boost-providers.mjs";
 import { integrationKeyHash } from "./eldorado-integration-settings.mjs";
 import assert from "node:assert/strict";
 import { registerEldoradoIntegration, integrationRequestHash, buildEldoradoDeliveryMessage } from "./eldorado-integration.mjs";
@@ -172,9 +171,31 @@ test("invalid category allocations reserve nothing and never create an order", a
 
 test("integration catalog offers only the supported boost providers", async () => {
   const result = await fixture().call("GET", "/catalog");
-  assert.deepEqual(result.body.capabilities.boostProviders, BOOST_SERVICES.map(service => service.id));
-  assert.deepEqual(result.body.boostProviders, BOOST_SERVICES);
-  assert.deepEqual(result.body.boostProviders.map(service => service.name), ["Dcord", "Salta7"]);
+  assert.deepEqual(result.body.capabilities.boostProviders, ["dcord", "salta7", "boostspanel"]);
+  assert.deepEqual(result.body.boostProviders, [
+    { id: "dcord", name: "Dcord" },
+    { id: "salta7", name: "Salta7" },
+    { id: "boostspanel", name: "BoostsPanel" }
+  ]);
+});
+
+test("BoostsPanel regular orders forward the selected provider and reuse the same external order on retry", async () => {
+  for (const duration of [1, 3]) {
+    const f = fixture();
+    const request = { ...payload, settings: { duration, boostProvider: "boostspanel", boostStockPool: "regular" } };
+    const first = await f.call("POST", "/orders", request);
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.body.status, "PROCESS");
+    assert.equal(first.body.boostStockPool, "regular");
+    assert.equal(f.creationRequest.body.boostProvider, "boostspanel");
+    assert.equal(f.creationRequest.body.duration, duration);
+    assert.equal(f.creationRequest.body.allowMembershipScreening, false);
+    assert.equal(f.creationRequest.integrationOrderId, first.body.uniqid);
+    assert.equal((await f.call("POST", "/orders", request)).body.uniqid, first.body.uniqid);
+    assert.deepEqual((await f.call("GET", "/orders/:externalId")).body, first.body);
+    assert.equal(f.creates, 1);
+    assert.doesNotMatch(JSON.stringify(first.body), /never-expose/);
+  }
 });
 
 test("removed and unknown boost providers cannot reserve or submit an order", async () => {
@@ -252,7 +273,7 @@ test('Regular Boosts ignore stale rotating days and retain monthly delivery text
 
 
 test('unsupported Rotating provider/month combinations are rejected before the durable claim', async () => {
-  for (const settings of [{duration:3,boostProvider:'salta7'}, {duration:1,boostProvider:'dcord'}]) {
+  for (const settings of [{duration:3,boostProvider:'salta7'}, {duration:1,boostProvider:'dcord'}, {duration:1,boostProvider:'boostspanel'}]) {
     const f=fixture(); const result=await f.call('POST','/orders',{...payload,settings:{...settings,boostStockPool:'rotating',rotatingDurationDays:7}});
     assert.equal(result.statusCode,400);assert.equal(f.records.size,0);assert.equal(f.creates,0);
   }

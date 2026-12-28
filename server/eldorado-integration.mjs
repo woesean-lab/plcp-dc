@@ -1,11 +1,12 @@
 import { blockedMemberStock, readBlockedStock } from "./eldorado-stock-failure.mjs";
-import { BOOST_SERVICES } from "../shared/boost-providers.mjs";
+import { BOOST_ORDER_SERVICES } from "../shared/boost-providers.mjs";
 import { getCommunitySpeedDescription } from "../shared/community-speed.mjs";
 import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays } from "../shared/rotating-duration.mjs";
 import crypto from "node:crypto";
 import { ensureEldoradoIntegrationSettings, readEldoradoIntegrationSettings, integrationKeyMatches } from "./eldorado-integration-settings.mjs";
 
 const prefix = "/api/integrations/eldorado";
+const boostProviderIds = BOOST_ORDER_SERVICES.map(service => service.id);
 export async function ensureEldoradoIntegrationStorage(pool) {
   await ensureEldoradoIntegrationSettings(pool);
   await pool.query(`CREATE TABLE IF NOT EXISTS eldorado_integration_orders (external_id TEXT PRIMARY KEY, uniqid TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, amount INTEGER NOT NULL, request_hash TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'creating', error TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
@@ -51,7 +52,17 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     if (!matches) return { ...base, status: "REVIEW", message: "Stored order does not match the integration request.", deliveryMessage: "" };
     return { ...base, ...(record.kind === "boosts" ? { boostStockPool: order.boostStockPool || "regular", ...(order.boostStockPool === "rotating" ? { rotatingDurationDays: getRotatingDurationDays(order) } : {}) } : {}), status: String(order.status || "PROCESS"), deliveryMessage: publicBase ? buildEldoradoDeliveryMessage(order, publicBase) : "", serverId: order.serverId };
   };
-  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => { try { res.json({ ...(await getCatalog()), integration: "eldorado-v1", capabilities: { categoryAllocations: true, rotatingDurationDays: true, boostProviders: BOOST_SERVICES.map(service => service.id) }, boostProviders: BOOST_SERVICES.map(service => ({ ...service })), publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base) }); } catch (error) { next(error); } });
+  app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => {
+    try {
+      res.json({
+        ...(await getCatalog()),
+        integration: "eldorado-v1",
+        capabilities: { categoryAllocations: true, rotatingDurationDays: true, boostProviders: boostProviderIds },
+        boostProviders: BOOST_ORDER_SERVICES,
+        publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base)
+      });
+    } catch (error) { next(error); }
+  });
   app.post(`${prefix}/validate`, authenticate, async (req, res, next) => {
     try { const validation = await validateInvite(req.body); res.json({ ok: true, ...(["closed", "unknown"].includes(validation?.screening) ? { screening: validation.screening } : {}) }); }
     catch (error) { if (error.code) return res.status(error.statusCode || 400).json({ code: error.code, message: error.message }); next(error); }
@@ -67,7 +78,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     try {
       const { externalId, kind, invite, amount, settings = {} } = req.body || {};
       if (!/^[a-z0-9-]{8,100}$/i.test(String(externalId)) || !["members", "boosts"].includes(kind) || !Number.isSafeInteger(amount) || amount < 1 || amount > 100000) return res.status(400).json({ message: "A valid external order, service and amount are required." });
-      if (kind === "boosts" && settings.boostProvider !== undefined && !["salta7", "dcord"].includes(settings.boostProvider)) return res.status(400).json({ message: "Choose Dcord or Salta7." });
+      if (kind === "boosts" && settings.boostProvider !== undefined && !boostProviderIds.includes(settings.boostProvider)) return res.status(400).json({ message: "Choose a supported boost provider." });
       const rotating = kind === "boosts" && settings.boostStockPool === "rotating";
       if (rotating && (Number(settings.duration) !== 1 || settings.boostProvider !== undefined && settings.boostProvider !== "salta7")) return res.status(400).json({ message: "Rotating stock requires Salta7 with a duration in days." });
       const rotatingDurationDays = settings.rotatingDurationDays ?? ROTATING_DEFAULT_DAYS;

@@ -129,4 +129,4 @@ The reference is an HTML page rendered by the app's existing React/Vite setup, r
 
 ### Boost service names
 
-`shared/boost-providers.mjs` owns the provider IDs and names. The console Boost selector offers Dcord, Salta7 and BoostsPanel. The Join selector and Eldorado integration `/catalog` use the Dcord and Salta7 list. Icons, proxy hints, selection and disabled states use the shared selector.
+`shared/boost-providers.mjs` owns the provider IDs and names. The console Boost selector and Eldorado integration `/catalog` offer Dcord, Salta7 and BoostsPanel. The Join selector offers Dcord and Salta7. Icons, proxy hints, selection and disabled states use the shared selector.

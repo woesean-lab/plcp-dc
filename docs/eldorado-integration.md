@@ -29,12 +29,17 @@ Provider credentials are separate from this integration key.
 Integration routes require Authorization: Bearer <generated API key>:
 
 - GET /api/integrations/eldorado/catalog: category IDs, names and allowed methods.
+  `boostProviders` lists Dcord, Salta7 and BoostsPanel. The same provider IDs
+  appear in `capabilities.boostProviders`.
 - POST /api/integrations/eldorado/validate: { kind, invite }. Boost join forms
   return code join_application; unknown verification results fail closed.
 - POST /api/integrations/eldorado/orders: { externalId, kind, invite, amount,
   settings }. kind is members or boosts. Members settings: service, categoryId,
   delay, speedProfile, joinMethod, durationMonths, reactionLimit. Boost settings:
   duration, boostProvider, boostStockPool, rotatingDurationDays, removeTwoFactor.
+  For BoostsPanel, send `settings: { "duration": 1, "boostProvider": "boostspanel", "boostStockPool": "regular" }`.
+  BoostsPanel supports the regular 1- and 3-month pools. PLCP-DC supplies the
+  stock accounts during delivery. Rotating requires Salta7.
   Rotating duration is an integer from 7 to 87 days (default 30 for legacy
   requests); Regular orders keep their 1/3-month duration. The catalog advertises
   `capabilities.rotatingDurationDays: true`; deploy this integration update with
