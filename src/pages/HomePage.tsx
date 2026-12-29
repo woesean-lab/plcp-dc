@@ -834,7 +834,6 @@ export default function HomePage() {
   const inviteConversionEnabled = inviteConversionAvailable && autoConvertInvites;
   const canConvertOrderInvite = inviteConversionEnabled && selectedIsCommunity
     && effectiveCommunityJoinMethod === "create_invite";
-  const boostsPanelSelected = selectedIsBoost && form.boostProvider === "boostspanel";
   const canConvertBoostInvite = inviteConversionEnabled && selectedIsBoost;
   const orderInvite = form.serverId.trim();
   const isOrderTargetCommitted = orderInvite !== "" && (orderInvite === committedOrderTarget || isGuildId(orderInvite));
@@ -848,7 +847,7 @@ export default function HomePage() {
   const selectedCommunityAmount = selectedCommunityAllocations.reduce((total, allocation) => total + allocation.amount, 0);
   const selectedCommunityReady = selectedCommunityCategory?.summary.ready ?? 0;
   const selectedCommunityOrderLimit = availabilityMaximum ?? selectedCommunityReady;
-  const selectedApiConfigured = selectedIsBoost ? (boostsPanelSelected || (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured))
+  const selectedApiConfigured = selectedIsBoost ? (form.boostProvider === "boostspanel" || (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured))
     : Boolean(communityStatus?.configured) && (effectiveCommunityJoinMethod !== "directly" || (form.directJoinProvider === "dcord" ? dcordConfigured : salta7Configured));
   const selectedCanCreate = selectedApiConfigured && (
     !selectedIsCommunity || (
@@ -4328,13 +4327,7 @@ export default function HomePage() {
                     {creating ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
                     {creating ? "Creating..." : "Create order"}
                   </Button>
-                  {boostsPanelSelected ? (
-                    <Button asChild variant="secondary" className="max-sm:w-full">
-                      <Link to="/console?tab=settings&settings=connections">
-                        <Settings2 className="h-4 w-4" aria-hidden="true" />BoostsPanel API status
-                      </Link>
-                    </Button>
-                  ) : !selectedApiConfigured ? (
+                  {!selectedApiConfigured ? (
                     <Button asChild variant="secondary" className="max-sm:w-full">
                       <Link to="/console?tab=settings">
                         <Settings2 className="h-4 w-4" aria-hidden="true" />
