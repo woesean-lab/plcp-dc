@@ -4021,7 +4021,7 @@ export default function HomePage() {
                         </div>
                         <span className="service-selector-count">{selectedIsSolarix ? 2 : 3} stock options</span>
                       </div>
-                      <div className="service-grid boost-duration-grid" data-provider={selectedIsSolarix ? "solarix" : undefined}>
+                      <div className="service-grid boost-duration-grid">
                         {([{ duration: 1, pool: "regular" }, { duration: 3, pool: "regular" }, { duration: 1, pool: "rotating" }] as const)
                           .filter(({ pool }) => !selectedIsSolarix || pool === "regular").map(({ duration, pool }, index) => {
                           const selected = form.duration === duration && form.boostStockPool === pool;
