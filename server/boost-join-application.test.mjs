@@ -18,12 +18,14 @@ const failure = status => ({ response: { ok: false, status }, payload: {} });
 const invite = (flags = 0, features = applicationFeatures) => ok({ flags, guild: { id: guildId, features } });
 const plain = value => JSON.parse(JSON.stringify(value));
 
-function fixture(replies = [invite()], { botToken = "test-bot", info = serverInfo, verifierToken } = {}) {
+function fixture(replies = [invite()], { botToken = "test-bot", info = serverInfo, verifierToken, ageRestricted = false } = {}) {
   const calls = [], saved = [], delivered = [], inviteLookups = [], ageChecks = [];
   let stockReads = 0, stockWrites = 0;
   const stock = { oneMonth: ["stock-token"], threeMonth: [] };
   const scope = {
     requireDiscordOrderAgeAcknowledgement: async (_req, _res, config) => { ageChecks.push(config.botToken); return true; },
+    checkDiscordOrderAgeRestriction: async (_invite, config) => { ageChecks.push(config.botToken); return { ageRestricted }; },
+    DISCORD_AGE_RESTRICTION_MESSAGE: "The Discord server is age restricted.",
     ...rotatingDuration,
     URL,
     getCommunityOAuthConfig: async () => ({ botToken }),
@@ -64,7 +66,7 @@ function fixture(replies = [invite()], { botToken = "test-bot", info = serverInf
     get stockReads() { return stockReads; },
     get stockWrites() { return stockWrites; },
     check: async (overrides = {}, value = "customer") => plain(await scope.checkDcordBoostMembershipScreening(value, { ...info, ...overrides })),
-    validate: () => scope.validateEldoradoIntegrationInvite({ kind: "boosts", invite: "https://discord.gg/customer" }),
+    validate: (overrides = {}) => scope.validateEldoradoIntegrationInvite({ kind: "boosts", invite: "https://discord.gg/customer", ...overrides }),
     create: async (body = {}) => {
       const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(value) { this.body = plain(value); return this; } };
       await scope.createBoostOrder({ body: { id: "https://discord.gg/customer", amount: 2, duration: 1,
@@ -223,6 +225,18 @@ test("Eldorado uses the same distinction and bypass refresh as regular Boost ord
   await assert.rejects(fixture([invite(0)]).validate(), error => error.code === "join_application" && error.statusCode === 409);
   await assert.rejects(fixture([ok({ guild: { id: guildId, features: applicationFeatures } })]).validate(), error => error.code === "join_application" && error.statusCode === 409);
   await assert.rejects(fixture([failure(403)]).validate(), error => error.code === "screening_unavailable" && error.statusCode === 503);
+});
+
+test("the SolarixAIO integration checks age restrictions and then applies normal join-application checks", async () => {
+  for (const options of [{ ageRestricted: true }, { ageRestricted: null, info: { ...serverInfo, ageRestricted: true } }]) {
+    const api = fixture([], { ...options, verifierToken: "integration-verifier" });
+    await assert.rejects(api.validate({ checkAgeRestriction: true, allowAgeRestricted: true }), { code: "age_restricted", statusCode: 409 });
+    assert.deepEqual(api.ageChecks, ["integration-verifier"]);
+    assert.equal(api.calls.length, 0);
+  }
+  const open = fixture([invite(), invite(1)], { ageRestricted: false });
+  await assert.rejects(open.validate({ checkAgeRestriction: true }), { code: "join_application" });
+  assert.equal((await fixture([invite(8)]).validate({ checkAgeRestriction: true })).screening, "closed");
 });
 
 test("Boost and Eldorado use the selected verifier for resolution and fresh invite screening", async () => {

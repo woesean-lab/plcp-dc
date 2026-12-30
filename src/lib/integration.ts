@@ -1,7 +1,7 @@
 import type { BoostStock, BoostTokenStockInput, BoostTokenStockSnapshot, CommunityDeliveryTransferPreview, CreateOrderPayload, CreateOrderResponse, OrderProvider, OrderStatusResponse, ReactionMemberCheckProgress, ReactionWorkspaceSummary, RegularBoostTokenCheck, RotatingBoostAccount } from "../types";
 import { isBoostService, isCommunityService } from "./services";
 
-async function requestJson<T>(path: string, init: RequestInit = {}) {
+export async function requestJson<T>(path: string, init: RequestInit = {}) {
   let response: Response;
   try {
     response = await fetch(path, {

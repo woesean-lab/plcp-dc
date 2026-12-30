@@ -2,11 +2,13 @@ import test from "node:test";
 import { integrationKeyHash } from "./eldorado-integration-settings.mjs";
 import assert from "node:assert/strict";
 import { registerEldoradoIntegration, integrationRequestHash, buildEldoradoDeliveryMessage } from "./eldorado-integration.mjs";
+import { createSolarixService, solarixSignature } from "./solarix-aio.mjs";
 const externalId = "eldorado-test-1";
 const key = "a".repeat(40);
 const payload = { externalId, kind: "boosts", amount: 14, invite: "https://discord.gg/customer", settings: { duration: 1 } };
-function fixture({ screening = "closed", validationError } = {}) {
+function fixture({ screening = "closed", validationError, solarix } = {}) {
   const routes = new Map(), records = new Map(), orders = new Map();
+  const validations = [];
   let creates = 0, creationRequest, rejectInvite = false, failCreate = false, shortage = null;
   const app = { get: (path, ...handlers) => routes.set(`GET ${path}`, handlers), post: (path, ...handlers) => routes.set(`POST ${path}`, handlers) };
   const pool = { query: async (sql, args) => {
@@ -37,7 +39,7 @@ function fixture({ screening = "closed", validationError } = {}) {
     const order = { uniqid: req.integrationOrderId, provider: req.body.service ? "community" : "dcord", amount: req.body.amount, categoryAllocations: req.body.categoryAllocations, duration: req.body.duration, boostStockPool: req.body.boostStockPool, rotatingDurationDays: req.body.rotatingDurationDays, added: 0, status: "PROCESS", secretToken: "never-expose", dcordResults: [{ token: "never-expose" }], serverId: "guild" };
     orders.set(order.uniqid, order); res.json({ uniqid: order.uniqid });
   };
-  registerEldoradoIntegration(app, { pool, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async () => { if (validationError) throw validationError; if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); return { screening }; } });
+  registerEldoradoIntegration(app, { pool, solarix, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async value => { validations.push(value); if (validationError) throw validationError; if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); return { screening }; } });
   const call = async (method, path, body = payload, authorization = `Bearer ${key}`) => {
     const req = Object.assign(Object.create({ protocol: "https", get() { return "dc.example.test"; } }), { headers: { authorization }, body, params: { externalId } });
     const res = { statusCode: 200, set() { return this; }, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } };
@@ -47,7 +49,7 @@ function fixture({ screening = "closed", validationError } = {}) {
     if (accepted) await handlers[1](req, res, error => { throw error; });
     return res;
   };
-  return { call, records, orders, get creationRequest() { return creationRequest; }, get creates() { return creates; }, reject: () => { rejectInvite = true; }, fail: () => { failCreate = true; }, stock: value => { shortage = value; } };
+  return { call, records, orders, validations, get creationRequest() { return creationRequest; }, get creates() { return creates; }, reject: () => { rejectInvite = true; }, fail: () => { failCreate = true; }, stock: value => { shortage = value; } };
 }
 
 const members = { ...payload, kind: 'members', amount: 1500, settings: { service: 'COMMUNITY-OFFLINE', categoryId: 'offline' } };
@@ -196,6 +198,104 @@ test("BoostsPanel regular orders forward the selected provider and reuse the sam
     assert.equal(f.creates, 1);
     assert.doesNotMatch(JSON.stringify(first.body), /never-expose/);
   }
+});
+
+const solarixOrder = { ...payload, settings: { duration: 3, boostProvider: "solarix-aio", boostStockPool: "regular" } };
+
+test("configured SolarixAIO is advertised without connection credentials and ships from its own receipt", async () => {
+  const now = 1795683600000;
+  const secret = "test-only-solarix-secret";
+  const storage = new Map([["solarix_aio_config", JSON.stringify({ slug: "mock-integration", secret })]]);
+  const requests = [];
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const solarix = createSolarixService({
+    now: () => now,
+    load: async setting => storage.get(setting),
+    save: async (setting, value) => storage.set(setting, value),
+    claim: async (setting, value) => {
+      if (storage.has(setting)) return false;
+      storage.set(setting, value);
+      return true;
+    },
+    fetch: async (_url, request) => {
+      const data = JSON.parse(request.body);
+      requests.push(data);
+      await pending;
+      const body = JSON.stringify({ orderId: "private-provider-receipt", orderRef: data.order_ref, boosted: data.amount / 2, failed: 0, guildId: "123456789012345678" });
+      const timestamp = String(now / 1000);
+      return new Response(body, { headers: { "X-Timestamp": timestamp, "X-Signature": solarixSignature(secret, timestamp, body) } });
+    }
+  });
+  const f = fixture({ solarix });
+  try {
+    const catalog = await f.call("GET", "/catalog");
+    assert.deepEqual(catalog.body.capabilities.boostProviders, ["dcord", "salta7", "boostspanel", "solarix-aio"]);
+    assert.deepEqual(catalog.body.boostProviders.at(-1), { id: "solarix-aio", name: "SolarixAIO", configured: true });
+    assert.doesNotMatch(JSON.stringify(catalog.body), /mock-integration|test-only-solarix-secret/);
+    const first = await f.call("POST", "/orders", solarixOrder);
+    assert.equal(first.body.status, "PROCESS");
+    assert.equal(first.body.boostProvider, "solarix-aio");
+    assert.equal(f.validations[0].checkAgeRestriction, true);
+    assert.deepEqual((await f.call("POST", "/orders", solarixOrder)).body, first.body);
+    assert.equal(f.creates, 0);
+    assert.deepEqual(requests, [{ invite: "customer", amount: 14, duration: "3m", order_ref: first.body.uniqid }]);
+    const work = solarix.executions.get(first.body.uniqid);
+    release();
+    await work;
+    const completed = await f.call("GET", "/orders/:externalId");
+    assert.equal(completed.body.status, "COMPLETED");
+    assert.equal(completed.body.added, 14);
+    assert.match(completed.body.deliveryMessage, /14 boosts \(3 months\)/);
+    assert.doesNotMatch(JSON.stringify(completed.body), /private-provider-receipt|discord\.gg/);
+  } finally { release(); }
+});
+
+test("unconfigured SolarixAIO and invalid Solarix orders cannot claim an external order", async () => {
+  const solarix = { config: async () => ({ configured: false }), start: () => assert.fail("No Solarix order should start") };
+  const f = fixture({ solarix });
+  assert.equal((await f.call("GET", "/catalog")).body.boostProviders.at(-1).configured, false);
+  assert.equal((await f.call("POST", "/orders", solarixOrder)).statusCode, 409);
+  for (const invalid of [{ amount: 13 }, { amount: 1002 }, { settings: { ...solarixOrder.settings, duration: 2 } },
+    { settings: { ...solarixOrder.settings, boostStockPool: "rotating", duration: 1 } }]) {
+    assert.equal((await f.call("POST", "/orders", { ...solarixOrder, ...invalid })).statusCode, 400);
+  }
+  assert.equal(f.records.size, 0);
+  assert.equal(f.creates, 0);
+});
+
+test("Solarix age validation and unknown delivery results never create duplicate orders", async () => {
+  let starts = 0;
+  const solarix = { config: async () => ({ configured: true }), start: async () => { starts++; throw new Error("Interrupted"); }, read: async () => { throw new Error("Receipt unavailable"); } };
+  const blocked = fixture({ solarix, validationError: Object.assign(new Error("Age restricted"), { code: "age_restricted", statusCode: 409 }) });
+  assert.equal((await blocked.call("POST", "/validate", { kind: "boosts", invite: payload.invite, boostProvider: "solarix-aio" })).body.code, "age_restricted");
+  assert.equal((await blocked.call("POST", "/orders", solarixOrder)).statusCode, 409);
+  assert.ok(blocked.validations.every(value => value.checkAgeRestriction));
+  assert.equal(blocked.records.size, 0);
+  const f = fixture({ solarix });
+  const first = await f.call("POST", "/orders", solarixOrder);
+  assert.equal(first.body.status, "REVIEW");
+  assert.equal(first.body.failureCode, "solarix_unconfirmed");
+  assert.deepEqual((await f.call("POST", "/orders", solarixOrder)).body, first.body);
+  assert.equal(starts, 1);
+});
+
+test("legacy Solarix receipt status is readable, including partial results, without opening another order", async () => {
+  const solarix = {
+    read: async id => ({ id, input: { amount: 14, duration: "1m" }, status: "completed", result: { boosted: 8, countUnit: "boosts" } }),
+    start: () => assert.fail("Legacy jobs must stay read-only")
+  };
+  const f = fixture({ solarix });
+  const settings = { ...payload.settings, boostProvider: "solarix" };
+  f.records.set(externalId, { external_id: externalId, uniqid: "saved-solarix-id", kind: "boosts", amount: 14,
+    request_hash: integrationRequestHash({ kind: payload.kind, invite: payload.invite, amount: payload.amount, settings }), state: "solarix" });
+  const previous = await f.call("GET", "/orders/:externalId");
+  assert.equal(previous.body.status, "REVIEW");
+  assert.equal(previous.body.added, 8);
+  assert.equal(previous.body.failureCode, "solarix_partial");
+  assert.equal(previous.body.deliveryMessage, "");
+  assert.equal((await f.call("POST", "/orders", { ...payload, settings })).statusCode, 400);
+  assert.equal((await f.call("POST", "/orders", solarixOrder)).statusCode, 409);
 });
 
 test("removed and unknown boost providers cannot reserve or submit an order", async () => {

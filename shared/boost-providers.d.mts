@@ -4,4 +4,5 @@ export const BOOSTS_PANEL_SERVICE: Readonly<{ id: "boostspanel"; name: "BoostsPa
 type BoostOrderProviderId = BoostServiceId | typeof BOOSTS_PANEL_SERVICE.id;
 export const BOOST_ORDER_SERVICES: readonly Readonly<{ id: BoostOrderProviderId; name: string }>[];
 export const SOLARIX_SERVICE: Readonly<{ id: "solarix"; name: "SolarixAIO" }>;
-export function getBoostProviderName(provider?: BoostOrderProviderId | typeof SOLARIX_SERVICE.id): string;
+export const MACBOOSTS_SERVICE: Readonly<{ id: "macboosts"; name: "MacBoosts" }>;
+export function getBoostProviderName(provider?: BoostOrderProviderId | typeof SOLARIX_SERVICE.id | typeof MACBOOSTS_SERVICE.id): string;

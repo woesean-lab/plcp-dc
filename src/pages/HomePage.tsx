@@ -179,6 +179,11 @@ import { ProxyRoutingEditor } from "../components/ProxyRoutingEditor";
 import { OrderReactionOption } from "../components/OrderReactionOption";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { useSolarix } from "../components/SolarixWorkspace";
+import { MacBoostsStockField } from "../components/MacBoostsStockField";
+import { MacBoostsDeliveryDialog } from "../components/MacBoostsDeliveryDialog";
+import { useMacBoosts } from "../lib/use-macboosts";
+import { formatMacBoostsPrice, type MacBoostsProduct } from "../lib/macboosts";
+import { MACBOOSTS_MAX_AMOUNT, isMacBoostsInviteCode, macBoostsCapacity, type MacBoostsType } from "../../shared/macboosts.mjs";
 import { getBoostProviderName } from "../../shared/boost-providers.mjs";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
@@ -189,7 +194,7 @@ import { BoostStockStatus, boostStockOrderLink } from "../components/BoostStockS
 const ORDER_INVITE_CONVERSION_KEY = "plcp-dc-order-invite-conversion";
 const ORDER_INVITE_CONVERSION_END = Date.parse("2026-12-14T00:00:00+03:00");
 
-type OrderDraft = Omit<CreateOrderPayload, "boostProvider"> & { boostProvider?: BoostServiceChoice };
+type OrderDraft = Omit<CreateOrderPayload, "boostProvider"> & { boostProvider?: BoostServiceChoice; macBoostsProduct?: MacBoostsProduct };
 
 const EMPTY_FORM = {
   service: "COMMUNITY-OFFLINE" as ServiceType,
@@ -766,6 +771,7 @@ export default function HomePage() {
   const [exportingCommunityTokens, setExportingCommunityTokens] = useState<"access" | "account" | null>(null);
   const [communityTransferCategoryId, setCommunityTransferCategoryId] = useState("");
   const [orderConfirmationPayload, setOrderConfirmationPayload] = useState<OrderDraft | null>(null);
+  const [macBoostType, setMacBoostType] = useState<MacBoostsType | null>(null);
   const [boostScreeningPendingPayload, setBoostScreeningPendingPayload] = useState<OrderDraft | null>(null);
   const [ageRestrictionPending, setAgeRestrictionPending] = useState<{ payload: OrderDraft; unknown: boolean } | null>(null);
   const [deletingTrackedOrder, setDeletingTrackedOrder] = useState(false);
@@ -842,6 +848,27 @@ export default function HomePage() {
   const orderInvite = form.serverId.trim();
   const isOrderTargetCommitted = orderInvite !== "" && (orderInvite === committedOrderTarget || isGuildId(orderInvite));
   const selectedIsSolarix = selectedIsBoost && form.boostProvider === "solarix";
+  const selectedIsMacBoosts = selectedIsBoost && form.boostProvider === "macboosts";
+  const usesProviderStock = selectedIsSolarix || selectedIsMacBoosts;
+  const macBoosts = useMacBoosts(activeTab === "create" && selectedIsMacBoosts);
+  const macBoostsAccount = macBoosts.stock?.configured ? macBoosts.stock : null;
+  const macBoostsProducts = macBoostsAccount?.products;
+  const macBoostsProduct = macBoostsProducts?.find(product => product.id === macBoostType)
+    ?? macBoostsProducts?.find(product => product.stockBoosts > 0) ?? macBoostsProducts?.[0];
+  const macBoostsLoading = selectedIsMacBoosts && (macBoosts.loading || (!macBoosts.stock && !macBoosts.stockError));
+  const boostAmountStep = selectedIsMacBoosts && macBoostsAccount?.allowOddQuantity ? 1 : 2;
+  const macBoostsLimit = macBoostsAccount && macBoostsProduct && !macBoostsAccount.blocked
+    ? macBoostsCapacity(Math.min(macBoostsProduct.stockBoosts, macBoostsProduct.pricePerBoost > 0
+      ? Math.floor((macBoostsAccount.balanceUsd + 1e-8) / macBoostsProduct.pricePerBoost) : MACBOOSTS_MAX_AMOUNT), macBoostsAccount.allowOddQuantity)
+    : 0;
+  useEffect(() => {
+    if (!selectedIsMacBoosts) return;
+    const limit = macBoostsLimit || MACBOOSTS_MAX_AMOUNT;
+    setForm(current => {
+      const amount = Math.max(boostAmountStep, Math.min(limit, current.amount - current.amount % boostAmountStep));
+      return amount === current.amount ? current : { ...current, amount };
+    });
+  }, [selectedIsMacBoosts, macBoostsLimit, boostAmountStep, form.amount]);
   const solarixLoading = selectedIsSolarix && Boolean(solarix?.loading || (!solarix?.config && !solarix?.error));
   const solarixCapacity = Math.min(1000, solarix?.stock?.tiers.find(tier => tier.duration === (form.duration === 3 ? "3m" : "1m"))?.boosts ?? 0);
   const refreshSolarixStock = solarix?.refreshStock;
@@ -850,7 +877,7 @@ export default function HomePage() {
     if (activeTab !== "create" || searchParams.get("boostService") !== "solarix") return;
     setForm(current => ({ ...current, service: "DCORD-BOOSTS", boostProvider: "solarix", boostStockPool: "regular" }));
   }, [activeTab, searchParams]);
-  const canCheckOrderAvailability = !selectedIsSolarix && (!selectedIsCommunity || isOrderTargetCommitted);
+  const canCheckOrderAvailability = !usesProviderStock && (!selectedIsCommunity || isOrderTargetCommitted);
   const matchedInviteResolution = resolvedOrderInvite?.invite === orderInvite ? resolvedOrderInvite.resolution : undefined;
   const convertedMembersInvite = canConvertOrderInvite ? matchedInviteResolution : undefined;
   const convertedOrderServerId = convertedMembersInvite?.guildId;
@@ -860,11 +887,13 @@ export default function HomePage() {
   const selectedCommunityAmount = selectedCommunityAllocations.reduce((total, allocation) => total + allocation.amount, 0);
   const selectedCommunityReady = selectedCommunityCategory?.summary.ready ?? 0;
   const selectedCommunityOrderLimit = availabilityMaximum ?? selectedCommunityReady;
-  const selectedApiConfigured = selectedIsSolarix ? Boolean(solarix?.config?.configured)
+  const selectedApiConfigured = selectedIsMacBoosts ? Boolean(macBoostsAccount) : selectedIsSolarix ? Boolean(solarix?.config?.configured)
     : selectedIsBoost ? (form.boostProvider === "boostspanel" || (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured))
     : Boolean(communityStatus?.configured) && (effectiveCommunityJoinMethod !== "directly" || (form.directJoinProvider === "dcord" ? dcordConfigured : salta7Configured));
   const selectedCanCreate = selectedApiConfigured && (
-    selectedIsSolarix ? !solarixLoading && !solarix?.error && Boolean(orderInvite) && form.amount >= 2 && form.amount % 2 === 0 && form.amount <= solarixCapacity
+    selectedIsMacBoosts ? !macBoostsLoading && !macBoosts.stockError && isMacBoostsInviteCode(extractDiscordInviteCode(orderInvite))
+      && form.amount >= boostAmountStep && form.amount % boostAmountStep === 0 && form.amount <= macBoostsLimit
+    : selectedIsSolarix ? !solarixLoading && !solarix?.error && Boolean(orderInvite) && form.amount >= 2 && form.amount % 2 === 0 && form.amount <= solarixCapacity
     : !selectedIsCommunity || (
       isOrderTargetCommitted &&
       !checkingAvailability &&
@@ -882,7 +911,7 @@ export default function HomePage() {
   }, [form.communityJoinMethod, selectedCommunityJoinMethods.join("|"), selectedIsCommunity]);
   const rotatingCapacity = rotatingAccounts.filter((row) => row.status === "available").length * 2;
   const rotatingOrderCapacity = rotatingAccounts.filter(row => isRotatingAccountAvailable(row, Number(form.rotatingDurationDays))).length * 2;
-  const selectedBoostCapacity = selectedIsSolarix ? solarixCapacity
+  const selectedBoostCapacity = selectedIsMacBoosts ? macBoostsLimit : selectedIsSolarix ? solarixCapacity
     : form.boostStockPool === "rotating" ? rotatingOrderCapacity : form.duration === 3 ? boostStock.threeMonth * 2 : boostStock.oneMonth * 2;
 
   const regularUsedBoostTokens = useMemo(() => usedBoostTokens.filter((item) => item.boostStockPool !== "rotating"), [usedBoostTokens]);
@@ -3255,6 +3284,13 @@ export default function HomePage() {
       throw new Error(resolvedBeforeCreate.ageRestricted === true ? DISCORD_AGE_RESTRICTION_MESSAGE : DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE);
     }
     const boostProvider = payload.boostProvider;
+    if (boostProvider === "macboosts") {
+      if (!payload.macBoostsProduct) throw new Error("Choose a MacBoosts package.");
+      await macBoosts.submit({
+        invite: targetId, amount: payload.amount, boostType: payload.macBoostsProduct.id, pricePerBoost: payload.macBoostsProduct.pricePerBoost
+      }, { allowAgeRestricted: payload.allowAgeRestricted, allowMembershipScreening: payload.allowMembershipScreening });
+      return;
+    }
     if (boostProvider === "solarix") {
       if (!solarix) throw new Error("SolarixAIO is unavailable.");
       await solarix.submitOrder({ invite: targetId, amount: payload.amount, duration: payload.duration === 3 ? "3m" : "1m" }, {
@@ -3326,7 +3362,7 @@ export default function HomePage() {
 
   function handleCreateOrder(event: FormEvent) {
     event.preventDefault();
-    if (selectedIsSolarix && !selectedCanCreate) return;
+    if (usesProviderStock && !selectedCanCreate) return;
     const boostProvider = form.boostProvider;
     if (selectedIsBoost && form.boostStockPool === "rotating" && !isValidRotatingDurationDays(Number(form.rotatingDurationDays))) {
       notifyError(`Choose a Rotating duration between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} whole days.`);
@@ -3351,10 +3387,11 @@ export default function HomePage() {
       id: convertedTarget ?? form.serverId.trim(),
       amount: form.amount,
       delay: selectedIsBoost ? undefined : form.delay,
-      duration: selectedIsBoost ? form.duration : undefined,
+      duration: selectedIsBoost && !selectedIsMacBoosts ? form.duration : undefined,
       boostStockPool: selectedIsBoost ? form.boostStockPool : undefined,
       rotatingDurationDays: selectedIsBoost && form.boostStockPool === "rotating" ? Number(form.rotatingDurationDays) : undefined,
       boostProvider: selectedIsBoost ? boostProvider : undefined,
+      macBoostsProduct: selectedIsMacBoosts ? macBoostsProduct : undefined,
       useProxy: selectedIsBoost ? boostProvider === "dcord" && form.boostStockPool !== "rotating" : undefined,
       categoryId: selectedIsCommunity ? form.communityCategoryId : undefined,
       categoryAllocations: selectedIsCommunity && form.communityMultiCategory ? selectedCommunityAllocations.map(({ category, amount }) => ({ categoryId: category.id, amount })) : undefined,
@@ -3363,10 +3400,10 @@ export default function HomePage() {
       joinMethod: selectedIsCommunity ? effectiveCommunityJoinMethod : undefined,
       directJoinProvider: selectedIsCommunity && effectiveCommunityJoinMethod === "directly" ? form.directJoinProvider : undefined,
       reactionLimit: selectedIsCommunity && selectedCommunityHasReactions && form.communityReactions ? form.communityReactionLimit : undefined,
-      isEldoradoSale: form.isEldoradoSale
+      isEldoradoSale: !usesProviderStock && form.isEldoradoSale
     };
 
-    if (selectedIsBoost && form.amount % 2 !== 0) {
+    if (selectedIsBoost && form.amount % boostAmountStep !== 0) {
       notifyError("Boost amount must be an even number.");
       return;
     }
@@ -4011,7 +4048,9 @@ export default function HomePage() {
                     </fieldset>
                   ) : null}
 
-                  {selectedIsBoost ? (
+                  {selectedIsMacBoosts ? <MacBoostsStockField stock={macBoosts.stock} loading={macBoostsLoading} error={macBoosts.stockError}
+                    selected={macBoostsProduct?.id} disabled={creating} onSelect={setMacBoostType} onRefresh={macBoosts.refreshStock}
+                    onOpenReceipt={macBoosts.requestId ? () => macBoosts.setReceiptOpen(true) : undefined} /> : selectedIsBoost ? (
                     <fieldset className="service-selector md:col-span-2">
                       <legend className="sr-only">Boost stock source</legend>
                       <div className="service-selector-heading">
@@ -4099,7 +4138,11 @@ export default function HomePage() {
                         </div>
                       </div>
                       <div className="boost-order-panel">
-                        <BoostServiceField rotating={form.boostStockPool === "rotating"} useProxy={form.boostStockPool !== "rotating"} value={form.boostProvider} disabled={creating} onChange={boostProvider => setForm(current => ({ ...current, boostProvider: current.boostStockPool === "rotating" ? "salta7" : boostProvider, amount: current.amount % 2 ? current.amount + 1 : current.amount }))} />
+                        <BoostServiceField rotating={form.boostStockPool === "rotating"} useProxy={form.boostStockPool !== "rotating"} value={form.boostProvider} disabled={creating} onChange={boostProvider => setForm(current => {
+                          const evenAmount = current.amount + current.amount % 2;
+                          return { ...current, boostProvider: current.boostStockPool === "rotating" ? "salta7" : boostProvider,
+                            amount: boostProvider === "macboosts" ? Math.min(MACBOOSTS_MAX_AMOUNT, evenAmount) : evenAmount };
+                        })} />
                         <div className="boost-order-grid">
                           <div className="boost-order-field">
                             <span className="boost-order-label">Number of Boosts</span>
@@ -4107,8 +4150,9 @@ export default function HomePage() {
                               <button
                                 type="button"
                                 aria-label="Decrease boosts"
+                                disabled={selectedIsMacBoosts && form.amount <= boostAmountStep}
                                 onClick={() => setForm((current) => {
-                                  const amount = Math.max(2, current.amount - 2);
+                                  const amount = Math.max(boostAmountStep, current.amount - boostAmountStep);
                                   return { ...current, amount };
                                 })}
                               >
@@ -4121,7 +4165,7 @@ export default function HomePage() {
                                 disabled={selectedBoostCapacity <= 0 || form.amount >= selectedBoostCapacity}
                                 onClick={() =>
                                   setForm((current) => {
-                                    const amount = Math.min(Math.max(2, selectedBoostCapacity), current.amount + 2);
+                                    const amount = Math.min(Math.max(boostAmountStep, selectedBoostCapacity), current.amount + boostAmountStep);
                                     return { ...current, amount };
                                   })
                                 }
@@ -4169,7 +4213,7 @@ export default function HomePage() {
                             <small>{dcordProxyCount ? `${dcordProxyCount} available; one is consumed per token` : "No proxies saved"}</small>
                           </label> : null}
 
-                          {!selectedIsSolarix ? <label className={`boost-proxy-toggle ${form.isEldoradoSale ? "is-enabled" : ""}`}>
+                          {!usesProviderStock ? <label className={`boost-proxy-toggle ${form.isEldoradoSale ? "is-enabled" : ""}`}>
                             <input type="checkbox" checked={form.isEldoradoSale} onChange={(event) => setForm((current) => ({ ...current, isEldoradoSale: event.target.checked }))} />
                             <span><Star className="h-4 w-4" aria-hidden="true" /></span>
                             <strong>Eldorado sale?</strong>
@@ -4358,7 +4402,7 @@ export default function HomePage() {
                     {creating ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
                     {creating ? "Creating..." : "Create order"}
                   </Button>
-                  {!selectedApiConfigured && !solarixLoading ? (
+                  {!selectedApiConfigured && !solarixLoading && !macBoostsLoading ? (
                     <Button asChild variant="secondary" className="max-sm:w-full">
                       <Link to="/console?tab=settings">
                         <Settings2 className="h-4 w-4" aria-hidden="true" />
@@ -5454,15 +5498,22 @@ export default function HomePage() {
         </div>
       ) : null}
 
+      {macBoosts.receiptOpen ? <MacBoostsDeliveryDialog receipt={macBoosts.receipt} error={macBoosts.receiptError}
+        onClose={() => macBoosts.setReceiptOpen(false)} onCheck={macBoosts.recheckReceipt} /> : null}
+
       {orderConfirmationPayload ? <OrderConfirmationDialog service={isCommunityService(orderConfirmationPayload.service)
                     ? orderConfirmationPayload.categoryAllocations?.map((allocation) => `${communityCategories.find((category) => category.id === allocation.categoryId)?.name ?? allocation.categoryId} × ${allocation.amount}`).join(" + ")
                       ?? communityCategories.find((category) => category.id === orderConfirmationPayload.categoryId)?.name
                       ?? "Members 2"
                     : (SERVICE_OPTIONS.find((option) => option.value === orderConfirmationPayload.service)?.title ?? orderConfirmationPayload.service)} amount={orderConfirmationPayload.amount} invite={orderConfirmationPayload.id} busy={creating} onClose={() => setOrderConfirmationPayload(null)} onConfirm={() => void confirmCreateOrder()}>
-              {(orderConfirmationPayload.duration || orderConfirmationPayload.delay) ? (
+              {(orderConfirmationPayload.duration || orderConfirmationPayload.delay || orderConfirmationPayload.macBoostsProduct) ? (
                 <div className="order-confirm-meta">
                   {orderConfirmationPayload.duration ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.boostStockPool === "rotating" ? `Rotating stock · ${getRotatingDurationDays(orderConfirmationPayload)} days` : `${orderConfirmationPayload.duration} month`}</span> : null}
                   {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{getBoostProviderName(orderConfirmationPayload.boostProvider)}</span> : null}
+                  {orderConfirmationPayload.macBoostsProduct ? <>
+                    <span><Bot className="h-3.5 w-3.5" />MacBoosts · {orderConfirmationPayload.macBoostsProduct.label}</span>
+                    <span>{formatMacBoostsPrice(orderConfirmationPayload.amount * orderConfirmationPayload.macBoostsProduct.pricePerBoost)}</span>
+                  </> : null}
                   {isCommunityService(orderConfirmationPayload.service) && orderConfirmationPayload.joinMethod !== "directly" ? <span><Bot className="h-3.5 w-3.5" />Automatic bot assignment</span> : null}
                   {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider === "dcord" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) ? <span><ListChecks className="h-3.5 w-3.5" />{orderConfirmationPayload.joinMethod === "experimental_join" ? "Experimental Join" : orderConfirmationPayload.joinMethod === "directly" ? `Directly · ${orderConfirmationPayload.directJoinProvider === "dcord" ? "Dcord" : "Salta7"}` : "Create Invite"}</span> : null}

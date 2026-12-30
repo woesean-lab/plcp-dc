@@ -2348,7 +2348,13 @@
 
   @media (min-width: 960px) {
     .community-speed-profile-options.boost-service-options.is-boost-order {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @media (min-width: 1200px) {
+    .community-speed-profile-options.boost-service-options.is-boost-order {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
     }
   }
 

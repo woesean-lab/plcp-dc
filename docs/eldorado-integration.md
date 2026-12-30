@@ -29,8 +29,9 @@ Provider credentials are separate from this integration key.
 Integration routes require Authorization: Bearer <generated API key>:
 
 - GET /api/integrations/eldorado/catalog: category IDs, names and allowed methods.
-  `boostProviders` lists Dcord, Salta7 and BoostsPanel. The same provider IDs
-  appear in `capabilities.boostProviders`.
+  `boostProviders` lists Dcord, Salta7, BoostsPanel and SolarixAIO. The same
+  provider IDs appear in `capabilities.boostProviders`. The SolarixAIO entry
+  includes `configured` from PLCP-DC Settings Connections.
 - POST /api/integrations/eldorado/validate: { kind, invite }. Boost join forms
   return code join_application; unknown verification results fail closed.
 - POST /api/integrations/eldorado/orders: { externalId, kind, invite, amount,
@@ -40,6 +41,10 @@ Integration routes require Authorization: Bearer <generated API key>:
   For BoostsPanel, send `settings: { "duration": 1, "boostProvider": "boostspanel", "boostStockPool": "regular" }`.
   BoostsPanel supports the regular 1- and 3-month pools. PLCP-DC supplies the
   stock accounts during delivery. Rotating requires Salta7.
+  For SolarixAIO, send `settings: { "duration": 1, "boostProvider": "solarix-aio", "boostStockPool": "regular" }`.
+  SolarixAIO supplies its own 1- or 3-month stock and accepts even amounts from
+  2 to 1000 boosts. Set `boostProvider` to `solarix-aio` in `/validate` to check
+  age restrictions as well as the invite and join application before submission.
   Rotating duration is an integer from 7 to 87 days (default 30 for legacy
   requests); Regular orders keep their 1/3-month duration. The catalog advertises
   `capabilities.rotatingDurationDays: true`; deploy this integration update with
@@ -50,6 +55,10 @@ Integration routes require Authorization: Bearer <generated API key>:
   keep their saved limit.
 - GET /api/integrations/eldorado/orders/:externalId: sanitized status, counts,
   remote uniqid and deliveryMessage. Never returns account tokens or credentials.
+  SolarixAIO status comes from its saved receipt. Full delivery returns
+  `COMPLETED` and a delivery message. Partial, failed and unconfirmed results
+  return `REVIEW`. The retired `solarix` identifier is reserved for historical
+  records and their status can be read by external ID.
 
 externalId is the Eldorado order ID. It is unique and durable. The remote uniqid
 is reserved before the existing creation handler can touch stock. Retries reuse

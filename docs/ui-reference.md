@@ -129,8 +129,12 @@ The reference is an HTML page rendered by the app's existing React/Vite setup, r
 
 ### Boost service names
 
-`shared/boost-providers.mjs` owns the provider IDs and names. The console Boost selector offers Dcord, Salta7, BoostsPanel and SolarixAIO. Use four columns at 960px and up, two below that and one under 760px. Eldorado integration `/catalog` offers Dcord, Salta7 and BoostsPanel. The Join selector offers Dcord and Salta7. Icons, stock and proxy hints, selection and disabled states use the shared selector.
+`shared/boost-providers.mjs` owns the console provider IDs and names. The console Boost selector offers Dcord, Salta7, BoostsPanel, SolarixAIO and MacBoosts. The Eldorado integration `/catalog` offers Dcord, Salta7, BoostsPanel and SolarixAIO, published there as `solarix-aio`. The console selector uses five columns from 1200px, three from 960px, two at smaller widths and one below 760px. The Join selector offers Dcord and Salta7. Icons, stock and proxy hints, selection and disabled states use the shared selector.
 
 ### SolarixAIO boosts
 
 The console uses the provider's 1- and 3-month stock counts in the existing Boost stock cards. Its two options use the same card widths as the other providers. Configure the Integration slug and Secret in Settings Connections, using shared fields and a read-only stock check. The form uses the shared order confirmation and Discord age and join-application checks. Delivery sends the invite, amount, duration and a stable reference to SolarixAIO. The result dialog shows the saved receipt and confirmed counts. The header stock action also opens the latest receipt. Pending or unconfirmed results never trigger an automatic repeat order. UI Kit Fields previews stock and sample results with no provider requests.
+
+### MacBoosts
+
+Selecting MacBoosts loads the reseller packages, prices, boost counts and balance. Packages use the shared Boost stock grid. The amount is limited by the selected stock, the account balance and a maximum of 30 boosts per order. MacBoosts's account settings determine the amount increment. Configure the encrypted API key in Settings Connections using the shared secret field and read-only stock check. The form uses the shared order confirmation and Discord checks. After submission, the receipt shows the provider order ID and confirmed counts. Checking a receipt only reads the existing order status. UI Kit Fields previews stock and loading with sample data.

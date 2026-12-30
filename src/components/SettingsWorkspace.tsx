@@ -12,6 +12,7 @@ import type { CommunityBotGuild, CommunityConfig, CommunityConfigInput, Communit
 import "./SettingsWorkspace.css";
 import EldoradoIntegrationSettings from "./EldoradoIntegrationSettings";
 import SolarixSettings from "./SolarixSettings";
+import { MacBoostsSettings } from "./MacBoostsSettings";
 import AutoReplaceSettings from "./AutoReplaceSettings";
 import BoostConcurrencySettings from "./BoostConcurrencySettings";
 import DeliveryTransferSettings from "./DeliveryTransferSettings";
@@ -78,6 +79,7 @@ export default function SettingsWorkspace({ loading, error, onRefresh, inviteCon
   const [searchParams, setSearchParams] = useSearchParams();
   const [integrationConfigured, setIntegrationConfigured] = useState(false);
   const [solarixConfigured, setSolarixConfigured] = useState(false);
+  const [macBoostsConfigured, setMacBoostsConfigured] = useState(false);
   const [boostsPanelStatus, setBoostsPanelStatus] = useState<keyof typeof boostsPanelStatusLabels>("unchecked");
   const requestedSection = searchParams.get("settings");
   const section: Section = requestedSection === "servers" ? "bot-pool" : SECTIONS.some(item => item.id === requestedSection) ? requestedSection as Section : "connections";
@@ -89,8 +91,8 @@ export default function SettingsWorkspace({ loading, error, onRefresh, inviteCon
   const membersBusy = loading || members.saving || guilds.leaving;
   const dcordBusy = loading || dcord.saving;
   const membersDirty = members.draft.clientId !== (config?.clientId ?? "") || members.draft.guildId !== (config?.guildId ?? "") || Boolean(members.draft.clientSecret || members.draft.botToken);
-  const connectedCount = Number(Boolean(config?.configured)) + Number(dcord.configured) + Number(Boolean(salta7?.configured)) + Number(integrationConfigured) + Number(solarixConfigured);
-  const connectionCount = salta7 ? 5 : 4;
+  const connectedCount = Number(Boolean(config?.configured)) + Number(dcord.configured) + Number(Boolean(salta7?.configured)) + Number(integrationConfigured) + Number(solarixConfigured) + Number(macBoostsConfigured);
+  const connectionCount = salta7 ? 6 : 5;
   const canSaveMembers = !membersBusy && Boolean(members.draft.clientId.trim())
     && Boolean(config?.hasClientSecret || members.draft.clientSecret.trim()) && Boolean(config?.hasBotToken || members.draft.botToken.trim());
   useEffect(() => {
@@ -194,6 +196,7 @@ export default function SettingsWorkspace({ loading, error, onRefresh, inviteCon
               </div>
             </section>
             <SolarixSettings preview={integrationPreview} onConfigured={setSolarixConfigured} />
+            <MacBoostsSettings preview={integrationPreview} onConfigured={setMacBoostsConfigured} />
             <EldoradoIntegrationSettings preview={integrationPreview} onConfigured={setIntegrationConfigured} />
             <AutoReplaceSettings preview={integrationPreview} />
             <BoostConcurrencySettings preview={integrationPreview} />

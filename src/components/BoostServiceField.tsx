@@ -1,7 +1,7 @@
 import { Cable, Check, Gem, Globe2 } from "lucide-react";
-import { BOOST_SERVICES, BOOSTS_PANEL_SERVICE, SOLARIX_SERVICE } from "../../shared/boost-providers.mjs";
+import { BOOST_SERVICES, BOOSTS_PANEL_SERVICE, MACBOOSTS_SERVICE, SOLARIX_SERVICE } from "../../shared/boost-providers.mjs";
 import type { BoostProvider, CommunityDirectProvider } from "../types";
-export type BoostServiceChoice = BoostProvider | typeof SOLARIX_SERVICE.id;
+export type BoostServiceChoice = BoostProvider | typeof SOLARIX_SERVICE.id | typeof MACBOOSTS_SERVICE.id;
 
 type BoostServiceFieldProps = {
   disabled?: boolean;
@@ -32,12 +32,13 @@ export function BoostServiceField(props: BoostServiceFieldProps) {
         <span className="community-speed-option-copy"><strong>{name}</strong><small>{detail}</small></span>
         <Check className={`h-3.5 w-3.5${selected === key ? "" : " invisible"}`} aria-hidden="true" />
       </button>; })}
-      {props.purpose !== "join" ? [BOOSTS_PANEL_SERVICE, SOLARIX_SERVICE].map(({ id, name }) => {
-        const Icon = id === "solarix" ? Gem : Globe2;
+      {props.purpose !== "join" ? [BOOSTS_PANEL_SERVICE, SOLARIX_SERVICE, MACBOOSTS_SERVICE].map(({ id, name }) => {
+        const Icon = id === "boostspanel" ? Globe2 : Gem;
+        const detail = id === "boostspanel" ? "No proxy required" : `${name} stock`;
         return <button key={id} type="button" className={`${selected === id ? "is-selected " : ""}disabled:pointer-events-none disabled:opacity-45`}
           aria-pressed={selected === id} disabled={disabled || rotating} onClick={() => props.onChange(id)}>
           <Icon className="h-4 w-4" aria-hidden="true" />
-          <span className="community-speed-option-copy"><strong>{name}</strong><small>{rotating ? "Unavailable for Rotating" : id === "solarix" ? "SolarixAIO stock" : "No proxy required"}</small></span>
+          <span className="community-speed-option-copy"><strong>{name}</strong><small>{rotating ? "Unavailable for Rotating" : detail}</small></span>
           <Check className={`h-3.5 w-3.5${selected === id ? "" : " invisible"}`} aria-hidden="true" />
         </button>;
       }) : null}

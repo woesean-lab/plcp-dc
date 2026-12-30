@@ -22,6 +22,8 @@ import { DiscordGuildChecks } from "../components/DiscordGuildChecks";
 import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
 import { SolarixProvider, SolarixStockButton, SolarixStockSummary, useSolarix, type SolarixPreviewOutcome } from "../components/SolarixWorkspace";
+import { MacBoostsStockField } from "../components/MacBoostsStockField";
+import type { MacBoostsType } from "../../shared/macboosts.mjs";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice } from "../components/CommunityInvalidInviteNotice";
@@ -532,6 +534,17 @@ function SolarixExample() {
     <SolarixProvider key={outcome} preview previewOutcome={outcome}><SolarixDeliveryExample /></SolarixProvider></div>;
 }
 
+function MacBoostsStockExample() {
+  const [selected, setSelected] = useState<MacBoostsType>("1m");
+  const [loading, setLoading] = useState(false);
+  return <div className="ui-ref-stack">
+    <div className="ui-ref-row"><Switch checked={loading} onCheckedChange={setLoading} aria-label="Preview MacBoosts stock loading" /><span>Loading</span></div>
+    <MacBoostsStockField selected={selected} onSelect={setSelected} loading={loading} error="" onRefresh={() => toast.success("Sample stock refreshed")}
+      stock={loading ? null : { configured: true, blocked: false, allowOddQuantity: true, balanceUsd: 20, checkedAt: "2026-01-01T00:00:00Z",
+        products: [{ id: "1m", label: "1 Month", stockBoosts: 48, pricePerBoost: 0.24 }, { id: "3m", label: "3 Month", stockBoosts: 0, pricePerBoost: 0.52 }] }} />
+  </div>;
+}
+
 function DirectJoinServiceExample() {
   const [provider, setProvider] = useState<CommunityDirectProvider>("salta7");
   const [disabled, setDisabled] = useState(false);
@@ -824,6 +837,7 @@ export default function UiKitPage() {
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
           <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} />\n// BoostsPanel uses regular stock without a proxy or API key.'}><BoostServiceExample /></Example>
           <Example title="SolarixAIO stock and delivery" source="src/components/SolarixWorkspace.tsx" code={'// SolarixAIO uses provider stock and shows an order receipt.\n// Stock, confirmation and delivery results are simulated in this preview.'}><SolarixExample /></Example>
+          <Example title="MacBoosts stock" source="src/components/MacBoostsStockField.tsx" code={'<MacBoostsStockField stock={stock} loading={loading} error={error}\n  selected={packageId} onSelect={setPackageId} onRefresh={refreshStock} />'}><MacBoostsStockExample /></Example>
           <Example title="Directly join services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} />'}><DirectJoinServiceExample /></Example>
           <Example title="Rotating duration" source="src/components/RotatingDurationField.tsx · shared/rotating-duration.mjs" code={'{pool === "rotating" ? <RotatingDurationField value={days} onChange={setDays} disabled={creating} /> : null}\n// Render inside community-category-choice is-expanded, directly after the Rotating service-option.\n// Reuses the Members category amount drawer and stock-duration-filter.\n// Four adjacent boxes: 7 / 14 / 30 / Custom. The fourth box is the numeric Input itself. Default 30.'}><RotatingDurationExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>

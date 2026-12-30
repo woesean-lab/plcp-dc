@@ -19,6 +19,7 @@ import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client, extractBoostStockToken, extractSalta7AccountToken, extractLegacySalta7AccountToken, maskBoostStockToken } from "./salta7.mjs";
 import { runBoostsPanelBoost } from "./boostspanel.mjs";
 import { createSolarixService, registerSolarixRoutes } from "./solarix-aio.mjs";
+import { createMacBoostsService, registerMacBoostsRoutes } from "./macboosts.mjs";
 import { getBoostProviderName } from "../shared/boost-providers.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
@@ -5776,7 +5777,7 @@ async function loadSalta7ApiKey() {
 }
 
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
-const solarixService = createSolarixService({
+const externalBoostStorage = {
   load: loadEncryptedSetting,
   save: saveEncryptedSetting,
   claim: async (key, value) => (await pool.query(
@@ -5784,7 +5785,9 @@ const solarixService = createSolarixService({
     [key, encryptCredential(value)]
   )).rowCount > 0,
   remove: async key => { await pool.query("DELETE FROM app_settings WHERE setting_key = $1", [key]); }
-});
+};
+const solarixService = createSolarixService(externalBoostStorage);
+const macBoostsService = createMacBoostsService({ ...externalBoostStorage, extractInvite: extractDiscordInviteCode });
 const communityDirectJoin = createCommunityDirectJoin({ pool, client: salta7Client, decrypt: decryptCredential,
   dcordClient: createCommunityDcordJoinClient({ run: runDcordBoostToken, loadKey: loadDcordApiKey }), loadDcordProxy: loadCommunityDcordJoinProxy });
 const salta7Humanizer = createSalta7Humanizer({
@@ -15500,7 +15503,7 @@ app.get("/api/admin/config", requireSession, async (_req, res, next) => {
   }
 });
 
-registerSolarixRoutes(app, { requireSession, service: solarixService, authorizeDelivery: async (req, res, input) => {
+async function authorizeExternalBoostDelivery(req, res, input) {
   const config = await inviteVerificationBotSettings.resolve();
   if (!await requireDiscordOrderAgeAcknowledgement({ body: { id: input.invite, allowAgeRestricted: req.body.allowAgeRestricted } }, res, config)) return false;
   const server = await resolveDiscordInviteWithBot(input.invite, config.botToken)
@@ -15515,7 +15518,9 @@ registerSolarixRoutes(app, { requireSession, service: solarixService, authorizeD
     return false;
   }
   return true;
-} });
+}
+registerSolarixRoutes(app, { requireSession, service: solarixService, authorizeDelivery: authorizeExternalBoostDelivery });
+registerMacBoostsRoutes(app, { requireSession, service: macBoostsService, authorizeDelivery: authorizeExternalBoostDelivery });
 registerRocketRoutes(app, { requireSession, service: rocketService });
 
 app.put("/api/salta7/config", requireSession, async (req, res, next) => {
@@ -16171,6 +16176,12 @@ async function validateEldoradoIntegrationInvite(input) {
     throw error;
   }
   if (input.kind === "boosts") {
+    if (input.checkAgeRestriction === true) {
+      const age = await checkDiscordOrderAgeRestriction(input.invite, config);
+      if (age.ageRestricted === true || (age.ageRestricted == null && info?.ageRestricted === true)) {
+        throw Object.assign(new Error(DISCORD_AGE_RESTRICTION_MESSAGE), { statusCode: 409, code: "age_restricted" });
+      }
+    }
     const screening = await checkDcordBoostMembershipScreening(extractDiscordInviteCode(input.invite), info, config);
     if (screening.status === "open") throw Object.assign(new Error("Create a new invite with Bypass Join Application enabled and send us that new invite link."), { statusCode: 409, code: "join_application" });
     if (screening.status === "unknown") throw Object.assign(new Error("Could not verify this invite's join application settings. No order was created. Please try again."), { statusCode: 503, code: "screening_unavailable" });
@@ -16179,7 +16190,7 @@ async function validateEldoradoIntegrationInvite(input) {
 }
 registerEldoradoIntegrationSettings(app, { pool, requireSession });
 registerEldoradoIntegration(app, { pool, validateInvite: validateEldoradoIntegrationInvite,
-  createMembers: createCommunityOrder, createBoosts: createBoostOrder, recoverBoost: recoverStaleDcordBoostOrder,
+  createMembers: createCommunityOrder, createBoosts: createBoostOrder, recoverBoost: recoverStaleDcordBoostOrder, solarix: solarixService,
   getCatalog: async () => { const config = await getCommunityOAuthConfig(); const categories = await pool.query("SELECT id,name,join_methods,is_periodic,reaction_use_enabled FROM community_stock_categories WHERE guild_id=$1 ORDER BY name", [config.guildId]); return { categories: categories.rows, services: ["COMMUNITY-ONLINE", "COMMUNITY-OFFLINE", "DCORD-BOOSTS"] }; }
 });
 

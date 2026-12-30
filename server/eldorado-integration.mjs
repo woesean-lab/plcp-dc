@@ -1,12 +1,13 @@
 import { blockedMemberStock, readBlockedStock } from "./eldorado-stock-failure.mjs";
 import { BOOST_ORDER_SERVICES } from "../shared/boost-providers.mjs";
+import { SOLARIX_ELDORADO_PROVIDER, solarixIntegrationStatus } from "./eldorado-integration-solarix.mjs";
+import { normalizeSolarixDelivery } from "./solarix-aio.mjs";
 import { getCommunitySpeedDescription } from "../shared/community-speed.mjs";
 import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays } from "../shared/rotating-duration.mjs";
 import crypto from "node:crypto";
 import { ensureEldoradoIntegrationSettings, readEldoradoIntegrationSettings, integrationKeyMatches } from "./eldorado-integration-settings.mjs";
 
 const prefix = "/api/integrations/eldorado";
-const boostProviderIds = BOOST_ORDER_SERVICES.map(service => service.id);
 export async function ensureEldoradoIntegrationStorage(pool) {
   await ensureEldoradoIntegrationSettings(pool);
   await pool.query(`CREATE TABLE IF NOT EXISTS eldorado_integration_orders (external_id TEXT PRIMARY KEY, uniqid TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, amount INTEGER NOT NULL, request_hash TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'creating', error TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
@@ -28,7 +29,9 @@ export function integrationRequestHash(body) {
   const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
   return crypto.createHash("sha256").update(JSON.stringify(canonical(body))).digest("hex");
 }
-export function registerEldoradoIntegration(app, { pool, readSettings = () => readEldoradoIntegrationSettings(pool), validateInvite, createMembers, createBoosts, recoverBoost, getCatalog }) {
+export function registerEldoradoIntegration(app, { pool, readSettings = () => readEldoradoIntegrationSettings(pool), validateInvite, createMembers, createBoosts, recoverBoost, getCatalog, solarix }) {
+  const boostProviders = solarix ? [...BOOST_ORDER_SERVICES, SOLARIX_ELDORADO_PROVIDER] : BOOST_ORDER_SERVICES;
+  const boostProviderIds = boostProviders.map(service => service.id);
   const authenticate = async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     const supplied = String(req.headers.authorization || "").replace(/^Bearer /, "");
@@ -41,6 +44,9 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     } catch (error) { next(error); }
   };
   const serialize = async (record, publicBase) => {
+    if (record.kind === "boosts" && (record.state === SOLARIX_ELDORADO_PROVIDER.id || record.state === "solarix")) {
+      return solarixIntegrationStatus(record, solarix);
+    }
     const stored = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [record.uniqid]);
     let order = stored.rows[0]?.payload;
     if (order?.provider === "dcord") order = await recoverBoost(order);
@@ -54,17 +60,24 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
   };
   app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => {
     try {
+      const solarixConfigured = solarix ? Boolean((await solarix.config().catch(() => null))?.configured) : false;
       res.json({
         ...(await getCatalog()),
         integration: "eldorado-v1",
         capabilities: { categoryAllocations: true, rotatingDurationDays: true, boostProviders: boostProviderIds },
-        boostProviders: BOOST_ORDER_SERVICES,
+        boostProviders: boostProviders.map(service => service.id === SOLARIX_ELDORADO_PROVIDER.id
+          ? { ...service, configured: solarixConfigured } : service),
         publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base)
       });
     } catch (error) { next(error); }
   });
   app.post(`${prefix}/validate`, authenticate, async (req, res, next) => {
-    try { const validation = await validateInvite(req.body); res.json({ ok: true, ...(["closed", "unknown"].includes(validation?.screening) ? { screening: validation.screening } : {}) }); }
+    try {
+      const { kind, invite, boostProvider } = req.body || {};
+      const checkAgeRestriction = kind === "boosts" && boostProvider === SOLARIX_ELDORADO_PROVIDER.id;
+      const validation = await validateInvite({ kind, invite, ...(checkAgeRestriction ? { checkAgeRestriction } : {}) });
+      res.json({ ok: true, ...(["closed", "unknown"].includes(validation?.screening) ? { screening: validation.screening } : {}) });
+    }
     catch (error) { if (error.code) return res.status(error.statusCode || 400).json({ code: error.code, message: error.message }); next(error); }
   });
   app.get(`${prefix}/orders/:externalId`, authenticate, async (req, res, next) => {
@@ -79,6 +92,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       const { externalId, kind, invite, amount, settings = {} } = req.body || {};
       if (!/^[a-z0-9-]{8,100}$/i.test(String(externalId)) || !["members", "boosts"].includes(kind) || !Number.isSafeInteger(amount) || amount < 1 || amount > 100000) return res.status(400).json({ message: "A valid external order, service and amount are required." });
       if (kind === "boosts" && settings.boostProvider !== undefined && !boostProviderIds.includes(settings.boostProvider)) return res.status(400).json({ message: "Choose a supported boost provider." });
+      const isSolarix = kind === "boosts" && settings.boostProvider === SOLARIX_ELDORADO_PROVIDER.id;
       const rotating = kind === "boosts" && settings.boostStockPool === "rotating";
       if (rotating && (Number(settings.duration) !== 1 || settings.boostProvider !== undefined && settings.boostProvider !== "salta7")) return res.status(400).json({ message: "Rotating stock requires Salta7 with a duration in days." });
       const rotatingDurationDays = settings.rotatingDurationDays ?? ROTATING_DEFAULT_DAYS;
@@ -100,15 +114,32 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
         // Unknown results and already-persisted orders remain read-only.
         if (previous.status !== "INSUFFICIENT_STOCK" || !readBlockedStock(existing.rows[0])) return res.json(previous);
       }
-      await validateInvite({ kind, invite });
+      let solarixDelivery;
+      if (isSolarix) {
+        const duration = Number(settings.duration);
+        try {
+          solarixDelivery = normalizeSolarixDelivery({ invite, amount, duration: [1, 3].includes(duration) ? `${duration}m` : null });
+        } catch (error) {
+          if (error.statusCode !== 400) throw error;
+          return res.status(400).json({ message: error.message });
+        }
+        if (!(await solarix.config()).configured) return res.status(409).json({ message: "Configure SolarixAIO in PLCP-DC Settings before submitting an order." });
+      }
+      await validateInvite({ kind, invite, ...(isSolarix ? { checkAgeRestriction: true } : {}) });
       const uniqid = existing.rows[0]?.uniqid || crypto.randomUUID();
       const inserted = existing.rows.length
         ? await pool.query("UPDATE eldorado_integration_orders SET state='creating', error='' WHERE external_id=$1 AND state='blocked_stock' AND request_hash=$2 RETURNING *", [externalId, hash])
-        : await pool.query("INSERT INTO eldorado_integration_orders (external_id, uniqid, kind, amount, request_hash, state) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (external_id) DO NOTHING RETURNING *", [externalId, uniqid, kind, amount, hash, "creating"]);
+        : await pool.query("INSERT INTO eldorado_integration_orders (external_id, uniqid, kind, amount, request_hash, state) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (external_id) DO NOTHING RETURNING *", [externalId, uniqid, kind, amount, hash, isSolarix ? SOLARIX_ELDORADO_PROVIDER.id : "creating"]);
       if (!inserted.rows.length) {
         const concurrent = await pool.query("SELECT * FROM eldorado_integration_orders WHERE external_id=$1", [externalId]);
         if (concurrent.rows[0].request_hash !== hash) return res.status(409).json({ message: "Concurrent request differs from the existing order." });
         return res.json(await serialize(concurrent.rows[0], publicBase));
+      }
+      if (isSolarix) {
+        // Only the process that saved the Eldorado claim can start delivery.
+        // If the receipt write was interrupted, the existing claim stays reviewable.
+        try { await solarix.start({ ...solarixDelivery, requestId: uniqid }); } catch { /* The receipt is the source of delivery status. */ }
+        return res.json(await serialize(inserted.rows[0], publicBase));
       }
       // The durable claim is written before stock reservation. A crash cannot
       // submit another paid order; the deterministic uniqid reconciles saves.
