@@ -1,10 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { CheckCircle2, Copy, Gem, History, LoaderCircle, RefreshCw, Server, TriangleAlert } from "lucide-react";
+import { Copy, Gem, History, RefreshCw } from "lucide-react";
 import toast from "react-hot-toast";
 import { BotSettingsDialog } from "./BotSettingsDialog";
+import { BoostDeliveryResult, type BoostDeliveryStatus } from "./BoostDeliveryResult";
 import { OrderConfirmationDialog } from "./OrderConfirmationDialog";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
 import { SolarixSetupLink } from "./SolarixSettings";
@@ -123,12 +123,11 @@ export function SolarixProvider({ children, preview = false, previewOutcome = "p
   function newOrder() { if (running) return; setReceipt(null); setSubmittedInput(null); setRequestId(null); setReceiptError(""); if (!preview) remember(null); goToCreate(); }
   const result = receipt?.result;
   const fullyDelivered = Boolean(result && receipt?.status === "completed" && result.boosted === receipt.input.amount);
-  const undelivered = receipt && result ? Math.max(0, receipt.input.amount - result.boosted) : 0;
   const showInviteHelp = receipt?.status === "failed" && !result && /invite|join application/i.test(receipt.message);
-  const outcome = result ? fullyDelivered ? "Completed" : result.boosted > 0 ? "Partially delivered" : "Delivery failed" : receipt?.status === "uncertain" ? "Result not confirmed" : receipt?.status === "failed" ? "Request rejected" : "Delivering boosts";
+  const status: BoostDeliveryStatus = submitting ? "sending" : !receipt ? "restoring" : running ? "running"
+    : result ? fullyDelivered ? "completed" : result.boosted > 0 ? "partial" : "failed"
+    : receipt.status === "uncertain" ? "uncertain" : receipt.status === "failed" ? "rejected" : "running";
   const deliveryInput = receipt?.input || submittedInput;
-  const visualState = running || !receipt ? "pending" : fullyDelivered ? "success" : "warning";
-  async function copyOrderId() { if (!result) return; try { await navigator.clipboard.writeText(result.orderId); toast.success("SolarixAIO order ID copied."); } catch { toast.error("Could not copy. Select the order ID manually."); } }
   return <SolarixContext.Provider value={{ openOrder, openStock: () => setMode("stock"), startOrder, submitOrder: submit, config, stock, loading, error, refreshStock }}>{children}
     {confirmation ? <OrderConfirmationDialog service="SolarixAIO · Boosts" amount={confirmation.amount} invite={confirmation.invite} description="Sends this boost order to SolarixAIO using its available stock." onClose={() => setConfirmation(null)} onConfirm={() => { const input = confirmation; setConfirmation(null); void submit(input, {}).catch(error => toast.error(error.message)); }}><div className="order-confirm-meta"><span><History className="h-3.5 w-3.5" />{confirmation.duration === "3m" ? "3 months" : "1 month"}</span><span><Gem className="h-3.5 w-3.5" />{confirmation.amount} boosts</span></div></OrderConfirmationDialog> : null}
     {mode ? <BotSettingsDialog title={mode === "stock" ? "SolarixAIO · Boost stock" : "SolarixAIO · Delivery"} onClose={() => setMode(null)} headerActions={mode === "stock" ? <Button type="button" variant="secondary" size="icon-sm" aria-label="Refresh SolarixAIO stock" title="Refresh stock" disabled={loading} onClick={refreshStock}><RefreshCw className={`h-3.5 w-3.5${loading ? " animate-spin" : ""}`} /></Button> : null}>
@@ -137,23 +136,12 @@ export function SolarixProvider({ children, preview = false, previewOutcome = "p
         {mode === "stock" ? loading && !stock ? <div className="solarix-stock-grid" role="status" aria-label="Loading SolarixAIO stock"><Skeleton className="h-28 w-full" /><Skeleton className="h-28 w-full" /></div> : stock ? <><SolarixStockSummary stock={stock} /><p className="settings-field-note">Stock checked at {new Date(stock.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p></> : null : null}
         {config && !config.configured ? <div className="stock-empty-state"><Gem className="h-5 w-5" /><strong>Connect SolarixAIO</strong><span>Add your integration slug and secret in Settings.</span><SolarixSetupLink onClick={() => setMode(null)} /></div> : null}
         {error ? <div className="settings-load-error app-panel-soft" role="alert"><span>{error}</span><Button type="button" size="xs" variant="secondary" disabled={loading} onClick={() => setRevision(value => value + 1)}>Retry</Button></div> : null}
-        {mode === "order" && requestId ? <section key={requestId} className="solarix-result" data-outcome={visualState} aria-live="polite" aria-label="SolarixAIO delivery result">
-          <div className="solarix-result-heading"><span className="solarix-result-icon" aria-hidden="true">
-            <span className="solarix-status-spinner"><LoaderCircle className="h-6 w-6" /></span>
-            <svg className="solarix-status-check" width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="14" cy="14" r="11" pathLength="1" /><path d="m9 14 3.5 3.5L19 11" pathLength="1" /></svg>
-            <span className="solarix-status-warning"><TriangleAlert className="h-6 w-6" /></span>
-          </span><div className="solarix-result-copy" key={visualState}><span className="app-kicker">SolarixAIO delivery</span><h4>{!receipt && !submitting ? "Restoring saved result" : running ? "Delivering your boosts" : fullyDelivered ? "All boosts delivered" : outcome}</h4><p>{result ? `${result.boosted} of ${receipt!.input.amount} requested boosts delivered.` : receipt?.message || (submitting ? "Sending your confirmed order." : "Checking the saved request.")}</p></div><Badge key={`${visualState}-badge`} className="solarix-result-badge" variant={visualState === "pending" ? "secondary" : fullyDelivered ? "success" : "destructive"}>{fullyDelivered ? <CheckCircle2 className="h-3 w-3" aria-hidden="true" /> : null}{visualState === "pending" ? "Pending" : outcome}</Badge></div>
-          {deliveryInput ? <div className="app-panel-soft solarix-result-server"><span className="solarix-server-icon" aria-hidden="true"><Server className="h-5 w-5" /></span><div><strong>{result?.guildName || "Discord server"}</strong><span>{deliveryInput.invite.includes("/") ? deliveryInput.invite : `discord.gg/${deliveryInput.invite}`}</span>{result ? <small>Server ID · {result.guildId}</small> : null}</div><Badge variant="secondary"><History className="h-3 w-3" />{deliveryInput.duration === "3m" ? "3 Months" : "1 Month"}</Badge></div> : null}
-          {showInviteHelp ? <div className="app-panel-soft solarix-invite-help" role="group" aria-label="Invite help"><div><strong>Need a bypass invite?</strong><p>If the server uses a join application, request a new invite with <b>Bypass Join Application</b> enabled.</p></div><Button type="button" variant="secondary" size="sm" onClick={() => void copyBoostBypassInviteMessage()}><Copy className="h-3.5 w-3.5" aria-hidden="true" />Copy message</Button></div> : null}
-          {deliveryInput && (result || visualState === "pending") ? <>
-            <dl className="solarix-result-counts"><div className="app-panel-soft"><dt>Requested</dt><dd><span className="solarix-metric-value">{deliveryInput.amount}</span><small>boosts</small></dd></div><div className="app-panel-soft" data-delivered="true"><dt>Delivered</dt><dd><span className="solarix-metric-value" key={result ? "result" : "waiting"}>{result ? result.boosted : "—"}</span><small>{result ? "boosts" : "Awaiting result"}</small></dd></div><div className="app-panel-soft"><dt>Remaining</dt><dd><span className="solarix-metric-value" key={result ? "result" : "waiting"}>{result ? undelivered : "—"}</span><small>{result ? "boosts" : "Awaiting result"}</small></dd></div></dl>
-            <div className="solarix-delivery-total" data-pending={!result}><div><span>{result ? "Delivery result" : "Delivery in progress"}</span><strong>{result ? `${Math.round(result.boosted / deliveryInput.amount * 100)}%` : "Awaiting result"}</strong></div><div className="monitor-live-progress-track" role="progressbar" aria-label={result ? "Delivered boosts" : "Waiting for SolarixAIO delivery result"} aria-valuenow={result ? result.boosted : undefined} aria-valuemin={0} aria-valuemax={deliveryInput.amount}><span style={result ? { width: `${Math.min(100, result.boosted / deliveryInput.amount * 100)}%` } : undefined} /></div></div>
-          </> : null}
-          {result ? <>
-            {result.failed > 0 ? <div className="solarix-result-note"><TriangleAlert className="h-4 w-4" aria-hidden="true" /><p>SolarixAIO reported {result.failedAccounts ?? result.failed / 2} unsuccessful accounts.{fullyDelivered ? " All requested boosts were delivered." : " These are separate from remaining boosts."}</p></div> : null}
-            <div className="solarix-result-identity"><div><small>Order ID</small><code>{result.orderId}</code></div><span className="community-member-row-actions"><Button type="button" variant="secondary" size="icon-sm" aria-label="Copy SolarixAIO order ID" title="Copy order ID" onClick={() => void copyOrderId()}><Copy className="h-3.5 w-3.5" /></Button></span></div>
-          </> : running ? <p className="settings-field-note">You can close this window. Your delivery continues in the background.</p> : null}
-        </section> : null}
+        {mode === "order" && requestId ? <BoostDeliveryResult key={requestId} provider="SolarixAIO" status={status}
+          target={deliveryInput ? { invite: deliveryInput.invite, amount: deliveryInput.amount, packageLabel: deliveryInput.duration === "3m" ? "3 Months" : "1 Month", guildName: result?.guildName, guildId: result?.guildId } : undefined}
+          delivered={result?.boosted} orderId={result?.orderId} message={result ? undefined : receipt?.message}
+          warning={result && result.failed > 0 ? `SolarixAIO reported ${result.failedAccounts ?? result.failed / 2} unsuccessful accounts.${fullyDelivered ? " All requested boosts were delivered." : " These are separate from remaining boosts."}` : undefined}>
+          {showInviteHelp ? <div className="app-panel-soft boost-delivery-invite-help" role="group" aria-label="Invite help"><div><strong>Need a bypass invite?</strong><p>If the server uses a join application, request a new invite with <b>Bypass Join Application</b> enabled.</p></div><Button type="button" variant="secondary" size="sm" onClick={() => void copyBoostBypassInviteMessage()}><Copy className="h-3.5 w-3.5" aria-hidden="true" />Copy message</Button></div> : null}
+        </BoostDeliveryResult> : null}
         {receiptError && mode === "order" ? <div className="settings-load-error app-panel-soft" role="alert"><span>{receiptError}</span>{requestId ? <Button type="button" variant="secondary" size="xs" disabled={submitting} onClick={() => setPollRevision(value => value + 1)}>Check result</Button> : null}</div> : null}
       </div>
       <footer className="settings-card-footer"><Button type="button" variant="secondary" size="sm" onClick={() => setMode(null)}>Close</Button><div>

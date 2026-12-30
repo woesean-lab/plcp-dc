@@ -3288,7 +3288,9 @@ export default function HomePage() {
       if (!payload.macBoostsProduct) throw new Error("Choose a MacBoosts package.");
       await macBoosts.submit({
         invite: targetId, amount: payload.amount, boostType: payload.macBoostsProduct.id, pricePerBoost: payload.macBoostsProduct.pricePerBoost
-      }, { allowAgeRestricted: payload.allowAgeRestricted, allowMembershipScreening: payload.allowMembershipScreening });
+      }, { allowAgeRestricted: payload.allowAgeRestricted, allowMembershipScreening: payload.allowMembershipScreening }, {
+        packageLabel: payload.macBoostsProduct.label, guildName: resolvedBeforeCreate.guildName, guildId: resolvedBeforeCreate.guildId
+      });
       return;
     }
     if (boostProvider === "solarix") {
@@ -5498,7 +5500,8 @@ export default function HomePage() {
         </div>
       ) : null}
 
-      {macBoosts.receiptOpen ? <MacBoostsDeliveryDialog receipt={macBoosts.receipt} error={macBoosts.receiptError}
+      {macBoosts.receiptOpen && !boostScreeningPendingPayload && !ageRestrictionPending ? <MacBoostsDeliveryDialog key={macBoosts.requestId}
+        receipt={macBoosts.receipt} submittedTarget={macBoosts.submittedTarget} submitting={macBoosts.submitting} error={macBoosts.receiptError}
         onClose={() => macBoosts.setReceiptOpen(false)} onCheck={macBoosts.recheckReceipt} /> : null}
 
       {orderConfirmationPayload ? <OrderConfirmationDialog service={isCommunityService(orderConfirmationPayload.service)

@@ -34,7 +34,10 @@ export function MacBoostsStockField({ stock, loading, error, selected, disabled,
     </div> : stock?.configured && !loading ? <p className="settings-field-note">No MacBoosts packages are available.</p> : null}
     {stock?.configured ? <>
       {stock.blocked ? <p className="settings-field-note" role="alert">The MacBoosts reseller account is blocked.</p> : null}
-      {!error ? <p className="settings-field-note"><Button type="button" variant="link" size="xs" disabled={loading} onClick={onRefresh}>Refresh stock</Button></p> : null}
+      {!error ? <p className="settings-field-note">
+        Stock checked at <time dateTime={stock.checkedAt}>{new Date(stock.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>.{" "}
+        <Button type="button" variant="link" size="xs" disabled={loading} onClick={onRefresh}>Refresh stock</Button>
+      </p> : null}
     </> : null}
     {error ? <div className="settings-load-error app-panel-soft mt-3" role="alert"><span>{error}</span><Button type="button" variant="secondary" size="xs" disabled={loading} onClick={onRefresh}>Retry stock</Button></div> : null}
     {onOpenReceipt ? <Button type="button" variant="link" size="xs" onClick={onOpenReceipt}>View latest MacBoosts order</Button> : null}

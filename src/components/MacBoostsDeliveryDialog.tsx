@@ -1,22 +1,22 @@
 import { BotSettingsDialog } from "./BotSettingsDialog";
-import { Badge } from "./ui/badge";
+import { BoostDeliveryResult, type BoostDeliveryStatus, type BoostDeliveryTarget } from "./BoostDeliveryResult";
 import { Button } from "./ui/button";
 import type { MacBoostsReceipt } from "../lib/macboosts";
 
-const labels = { running: "Processing", completed: "Completed", partial: "Partially delivered", failed: "Failed", uncertain: "Needs review" };
-
-export function MacBoostsDeliveryDialog({ receipt, error, onClose, onCheck }: {
-  receipt: MacBoostsReceipt | null; error: string; onClose: () => void; onCheck: () => void;
+export function MacBoostsDeliveryDialog({ receipt, submittedTarget, submitting = false, error, onClose, onCheck }: {
+  receipt: MacBoostsReceipt | null; submittedTarget?: BoostDeliveryTarget; submitting?: boolean;
+  error: string; onClose: () => void; onCheck: () => void;
 }) {
+  const status: BoostDeliveryStatus = submitting ? "sending" : !receipt ? error ? "uncertain" : "restoring"
+    : receipt.status === "failed" && !receipt.orderId ? "rejected" : receipt.status;
+  const target = receipt ? { ...submittedTarget, invite: receipt.input.invite, amount: receipt.input.amount, packageLabel: receipt.itemLabel } : submittedTarget;
+  const confirmed = receipt && (status === "completed" || status === "partial" || status === "failed" || (status === "running" && receipt.added > 0));
+
   return <BotSettingsDialog title="MacBoosts · Delivery" onClose={onClose}>
-    <div className="settings-card-body" aria-live="polite">
-      {receipt ? <>
-        <div className="flex flex-wrap items-center gap-2"><strong>{receipt.itemLabel}</strong><Badge variant={receipt.status === "completed" ? "success" : "secondary"}>{labels[receipt.status]}</Badge></div>
-        <p className="settings-field-note">{receipt.message}</p>
-        <p className="settings-field-note">{receipt.added} of {receipt.input.amount} boosts delivered</p>
-        {receipt.orderId ? <p className="settings-field-note break-all">Order ID <code>{receipt.orderId}</code></p> : null}
-      </> : !error ? <p role="status" className="settings-field-note">Checking the saved MacBoosts order…</p> : null}
-      {error ? <p role="alert" className="settings-field-note">{error}</p> : null}
+    <div className="settings-card-body grid min-w-0 gap-4">
+      <BoostDeliveryResult provider="MacBoosts" status={status} target={target} delivered={confirmed ? receipt.added : undefined}
+        orderId={receipt?.orderId} message={confirmed ? undefined : receipt?.message} />
+      {error ? <div role="alert" className="settings-load-error app-panel-soft m-0">{error}</div> : null}
     </div>
     <footer className="settings-card-footer"><Button type="button" variant="secondary" size="sm" onClick={onClose}>Close</Button>
       {error || (receipt?.orderId && receipt.status === "uncertain") ? <Button type="button" variant="secondary" size="sm" onClick={onCheck}>Check result</Button> : null}
