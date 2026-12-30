@@ -82,7 +82,10 @@ test("reported failures are independent of delivered boosts, including a fully d
 
 test("a fully delivered order with extra reported failures is saved as completed and never resubmitted", async () => {
   const store = storage(); let calls = 0;
-  const service = createSolarixService({ ...store, now: () => timestamp, fetch: async () => { calls++; return signed({ ...result, boosted: 8, failed: 12 }); } });
+  const service = createSolarixService({ ...store, now: () => timestamp, fetch: async (_url, { method }) => {
+    if (method === "GET") return signed(stock);
+    calls++; return signed({ ...result, boosted: 8, failed: 12 });
+  } });
   await service.start({ ...input, amount: 16, requestId: id });
   await service.executions.get(id);
   const receipt = await service.read(id);
@@ -123,7 +126,10 @@ test("an integration may expose one duration without inventing counts for the ot
 
 test("concurrent submissions share one atomic receipt and make only one upstream order", async () => {
   const gate = deferred(), store = storage(), calls = [];
-  const service = createSolarixService({ ...store, now: () => timestamp, fetch: async (url, options) => { calls.push(options); await gate.promise; return signed(result); } });
+  const service = createSolarixService({ ...store, now: () => timestamp, fetch: async (_url, options) => {
+    if (options.method === "GET") return signed(stock);
+    calls.push(options); await gate.promise; return signed(result);
+  } });
   const [first, second] = await Promise.all([service.start({ ...input, requestId: id }), service.start({ ...input, requestId: id })]);
   assert.equal(first.id, second.id); assert.equal(first.status, "running"); assert.equal(calls.length, 1);
   assert.equal((await service.read(id)).status, "running");
@@ -137,7 +143,10 @@ test("concurrent submissions share one atomic receipt and make only one upstream
 
 test("a lost upstream response is saved as uncertain, and a restart never repeats it", async () => {
   const store = storage(); let calls = 0;
-  const service = createSolarixService({ ...store, now: () => timestamp, fetch: async () => { calls++; throw Error("socket closed"); } });
+  const service = createSolarixService({ ...store, now: () => timestamp, fetch: async (_url, { method }) => {
+    if (method === "GET") return signed(stock);
+    calls++; throw Error("socket closed");
+  } });
   await service.start({ ...input, requestId: id }); await service.executions.get(id);
   assert.equal((await service.read(id)).status, "uncertain");
   const restarted = createSolarixService({ ...store, now: () => timestamp, fetch: async () => { calls++; return signed(result); } });
@@ -165,19 +174,33 @@ test("stock is briefly cached, configuration removal disables access, receipts s
 
 test("Solarix delivery checks authorization before claiming and replays a saved receipt read-only", async () => {
   const db = storage();
-  let submissions = 0;
-  const svc = createSolarixService({ ...db, now: () => timestamp, fetch: async () => {
-    submissions += 1;
-    return signed(result);
+  const calls = [];
+  const svc = createSolarixService({ ...db, now: () => timestamp, fetch: async (_url, { method }) => {
+    calls.push(method);
+    return signed(method === "GET" ? stock : result);
   } });
   const request = { ...input, requestId: id };
   assert.equal(await svc.start(request, () => false), null);
   assert.equal(db.values.size, 1);
-  assert.equal(submissions, 0);
+  assert.deepEqual(calls, []);
   assert.equal((await svc.start(request, () => true)).id, id);
   await svc.executions.get(id);
   assert.equal((await svc.start(request, () => assert.fail("A saved receipt must not run authorization again"))).id, id);
-  assert.equal(submissions, 1);
+  assert.deepEqual(calls, ["GET", "POST"]);
+});
+
+test("Solarix rechecks the selected tier before reserving a receipt or claiming the integration order", async () => {
+  const store = storage();
+  let checks = 0;
+  const service = createSolarixService({ ...store, now: () => timestamp, fetch: async (_url, { method }) => {
+    assert.equal(method, "GET");
+    return signed(++checks === 1 ? stock : { tiers: [{ duration: "1m", tokens: 2, boosts: 4 }] });
+  } });
+  assert.equal((await service.stock()).tiers[0].boosts, 120);
+  await assert.rejects(service.startIntegration({ ...input, requestId: id }, () => assert.fail("No external claim before stock validation")), { statusCode: 409, code: "solarix_insufficient_stock" });
+  assert.equal(checks, 2);
+  assert.equal(service.executions.size, 0);
+  assert.equal(store.values.size, 1);
 });
 
 test("every Solarix route requires the existing authenticated session", () => {

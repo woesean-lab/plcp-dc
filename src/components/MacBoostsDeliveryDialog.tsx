@@ -3,11 +3,11 @@ import { BoostDeliveryResult, type BoostDeliveryStatus, type BoostDeliveryTarget
 import { Button } from "./ui/button";
 import type { MacBoostsReceipt } from "../lib/macboosts";
 
-export function MacBoostsDeliveryDialog({ receipt, submittedTarget, submitting = false, error, onClose, onCheck }: {
-  receipt: MacBoostsReceipt | null; submittedTarget?: BoostDeliveryTarget; submitting?: boolean;
+export function MacBoostsDeliveryDialog({ receipt, submittedTarget, error, onClose, onCheck }: {
+  receipt: MacBoostsReceipt | null; submittedTarget?: BoostDeliveryTarget;
   error: string; onClose: () => void; onCheck: () => void;
 }) {
-  const status: BoostDeliveryStatus = submitting ? "sending" : !receipt ? error ? "uncertain" : "restoring"
+  const status: BoostDeliveryStatus = !receipt ? error ? "uncertain" : "restoring"
     : receipt.status === "failed" && !receipt.orderId ? "rejected" : receipt.status;
   const target = receipt ? { ...submittedTarget, invite: receipt.input.invite, amount: receipt.input.amount, packageLabel: receipt.itemLabel } : submittedTarget;
   const confirmed = receipt && (status === "completed" || status === "partial" || status === "failed" || (status === "running" && receipt.added > 0));

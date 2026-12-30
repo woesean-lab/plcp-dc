@@ -272,6 +272,10 @@ test("configured SolarixAIO is advertised without connection credentials and shi
   const secret = "test-only-solarix-secret";
   const storage = new Map([["solarix_aio_config", JSON.stringify({ slug: "mock-integration", secret })]]);
   const requests = [];
+  const signed = payload => {
+    const body = JSON.stringify(payload), timestamp = String(now / 1000);
+    return new Response(body, { headers: { "X-Timestamp": timestamp, "X-Signature": solarixSignature(secret, timestamp, body) } });
+  };
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   const solarix = createSolarixService({
@@ -284,12 +288,11 @@ test("configured SolarixAIO is advertised without connection credentials and shi
       return true;
     },
     fetch: async (_url, request) => {
+      if (request.method === "GET") return signed({ tiers: [{ duration: "3m", tokens: 20, boosts: 40 }] });
       const data = JSON.parse(request.body);
       requests.push(data);
       await pending;
-      const body = JSON.stringify({ orderId: "private-provider-receipt", orderRef: data.order_ref, boosted: data.amount / 2, failed: 0, guildId: "123456789012345678" });
-      const timestamp = String(now / 1000);
-      return new Response(body, { headers: { "X-Timestamp": timestamp, "X-Signature": solarixSignature(secret, timestamp, body) } });
+      return signed({ orderId: "private-provider-receipt", orderRef: data.order_ref, boosted: data.amount / 2, failed: 0, guildId: "123456789012345678" });
     }
   });
   const f = fixture({ solarix });
@@ -331,7 +334,11 @@ test("unconfigured SolarixAIO and invalid Solarix orders cannot claim an externa
 
 test("Solarix age validation and unknown delivery results never create duplicate orders", async () => {
   let starts = 0;
-  const solarix = { config: async () => ({ configured: true }), start: async () => { starts++; throw new Error("Interrupted"); }, read: async () => { throw new Error("Receipt unavailable"); } };
+  const solarix = { config: async () => ({ configured: true }), startIntegration: async (_payload, claim) => {
+    assert.equal(await claim(), true);
+    starts++;
+    throw new Error("Interrupted");
+  }, read: async () => { throw new Error("Receipt unavailable"); } };
   const blocked = fixture({ solarix, validationError: Object.assign(new Error("Age restricted"), { code: "age_restricted", statusCode: 409 }) });
   assert.equal((await blocked.call("POST", "/validate", { kind: "boosts", invite: payload.invite, boostProvider: "solarix-aio" })).body.code, "age_restricted");
   assert.equal((await blocked.call("POST", "/orders", solarixOrder)).statusCode, 409);

@@ -23,7 +23,7 @@ function fixture(replies = []) {
     normalizeCommunityJoinMethod: value => value ?? "create_invite", normalizeCommunitySpeedProfile: () => "custom", isCommunityServiceType: () => true,
     createCommunityOrderId: () => "sample-order", loadBoostTokenStock: async () => assert.fail("No stock may be read or reserved before acknowledgement"),
     communityBotPool: { acquire: async () => assert.fail("No bot reservation before acknowledgement") } };
-  vm.runInNewContext(["isDiscordGuildId", "extractDiscordInviteCode", "readDiscordOrderGuild", "checkDiscordOrderAgeRestriction", "requireDiscordOrderAgeAcknowledgement", "createBoostOrder", "createCommunityOrder"].map(code).join("\n"), scope);
+  vm.runInNewContext(["isDiscordGuildId", "extractDiscordInviteCode", "readDiscordOrderGuild", "checkDiscordOrderAgeRestriction", "requireDiscordOrderAgeAcknowledgement", "authorizeExternalBoostDelivery", "createBoostOrder", "createCommunityOrder"].map(code).join("\n"), scope);
   return { scope, calls };
 }
 function response() { return { statusCode: 200, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } }; }
@@ -91,6 +91,24 @@ test("age acknowledgement is explicit and does not treat unknown/clear states as
   for (const reply of [ok({ guild: { id: guildId, nsfw_level: 0 } }), new Error("Unavailable")]) {
     const f = fixture([reply]);
     assert.equal(await f.scope.requireDiscordOrderAgeAcknowledgement({ body: { id: "sample" } }, response()), true);
+  }
+});
+
+test("external Boost providers stop on unreadable age or join checks before authorizing a paid delivery", async () => {
+  const unknown = fixture([new Error("Age check unavailable")]);
+  const req = { body: {} };
+  const rejected = response();
+  assert.equal(await unknown.scope.authorizeExternalBoostDelivery(req, rejected, { invite: "sample" }), false);
+  assert.equal(rejected.body.code, "age_restriction_unknown");
+  assert.equal(rejected.body.message, age.DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE);
+
+  for (const status of ["unknown", "open", "closed"]) {
+    const f = fixture([ok({ guild: { id: guildId, nsfw_level: 0 } })]);
+    f.scope.resolveDiscordInviteWithBot = async () => ({ guildId, ageRestricted: false });
+    f.scope.checkDcordBoostMembershipScreening = async () => ({ status });
+    const res = response();
+    assert.equal(await f.scope.authorizeExternalBoostDelivery(req, res, { invite: "sample" }), status === "closed");
+    assert.equal(res.statusCode, { unknown: 503, open: 409, closed: 200 }[status]);
   }
 });
 

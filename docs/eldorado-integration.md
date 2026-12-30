@@ -52,7 +52,8 @@ Integration routes require Authorization: Bearer <generated API key>:
   checks the selected package, reseller balance, stock and odd-quantity setting
   before claiming the order. Set `boostProvider` to `macboosts` in `/validate`
   to include the age restriction check. Both providers repeat invite validation
-  on order submission.
+  and read live stock before creating the order record. An unknown age or join
+  application check blocks automated submission.
   Rotating duration is an integer from 7 to 87 days (default 30 for legacy
   requests); Regular orders keep their 1/3-month duration. The catalog advertises
   `capabilities.rotatingDurationDays: true`; deploy this integration update with

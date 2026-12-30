@@ -57,7 +57,7 @@ import { getActiveStockHumanizerJob, getLatestStockHumanizerJob, pruneHumanizerJ
 import { createCommunityOrderCategoryTransferHandler } from "./community-order-category-transfer.mjs";
 import { communityBotAccessWaitingCodes, createCommunityServerQueue, COMMUNITY_SERVER_QUEUE_SQL } from "./community-server-queue.mjs";
 import { canRecoverBotOrderFromStoredGuild, COMMUNITY_INVITE_CHECK_RATE_LIMITED_CODE, COMMUNITY_SERVER_QUEUE_MESSAGE } from "../shared/community-server-queue.mjs";
-import { describeDiscordAgeRestriction, DISCORD_AGE_RESTRICTION_MESSAGE } from "../shared/discord-age-restriction.mjs";
+import { describeDiscordAgeRestriction, DISCORD_AGE_RESTRICTION_MESSAGE, DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE } from "../shared/discord-age-restriction.mjs";
 import { createCommunityDeliveryTransferHandler, createCommunityDeliveryTransferPreviewHandler, hydrateCommunityTransferOrigin, COMMUNITY_DELIVERY_TRANSFER_GUARD_SQL } from "./community-delivery-transfer.mjs";
 import { registerDeliveryTransferSettings } from "./community-delivery-transfer-settings.mjs";
 import { BOOST_CONCURRENCY_MAX, registerBoostConcurrencySettings } from "./boost-concurrency-settings.mjs";
@@ -4828,7 +4828,7 @@ async function checkDiscordOrderAgeRestriction(target, config = null) {
   } catch { return unknown; }
 }
 
-async function requireDiscordOrderAgeAcknowledgement(req, res, config = null, verifiedServer = null) {
+async function requireDiscordOrderAgeAcknowledgement(req, res, config = null, verifiedServer = null, { requireKnownAge = false } = {}) {
   if (req.body?.allowAgeRestricted !== undefined && typeof req.body.allowAgeRestricted !== "boolean") {
     res.status(400).json({ message: "Choose whether to continue with an age-restricted server." }); return false;
   }
@@ -4837,6 +4837,9 @@ async function requireDiscordOrderAgeAcknowledgement(req, res, config = null, ve
   const age = await checkDiscordOrderAgeRestriction(verifiedServer?.guildId ?? req.body?.id, config);
   if (age.ageRestricted === true || (age.ageRestricted == null && verifiedServer?.ageRestricted === true)) {
     res.status(409).json({ code: "age_restricted", message: DISCORD_AGE_RESTRICTION_MESSAGE }); return false;
+  }
+  if (requireKnownAge && age.ageRestricted == null && verifiedServer?.ageRestricted !== false) {
+    res.status(409).json({ code: "age_restriction_unknown", message: DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE }); return false;
   }
   return true;
 }
@@ -15505,7 +15508,7 @@ app.get("/api/admin/config", requireSession, async (_req, res, next) => {
 
 async function authorizeExternalBoostDelivery(req, res, input) {
   const config = await inviteVerificationBotSettings.resolve();
-  if (!await requireDiscordOrderAgeAcknowledgement({ body: { id: input.invite, allowAgeRestricted: req.body.allowAgeRestricted } }, res, config)) return false;
+  if (!await requireDiscordOrderAgeAcknowledgement({ body: { id: input.invite, allowAgeRestricted: req.body.allowAgeRestricted } }, res, config, null, { requireKnownAge: true })) return false;
   const server = await resolveDiscordInviteWithBot(input.invite, config.botToken)
     ?? await resolveDiscordInvite(input.invite, { allowWebFallback: true });
   const screening = await checkDcordBoostMembershipScreening(input.invite, server, config);
@@ -16180,6 +16183,9 @@ async function validateEldoradoIntegrationInvite(input) {
       const age = await checkDiscordOrderAgeRestriction(input.invite, config);
       if (age.ageRestricted === true || (age.ageRestricted == null && info?.ageRestricted === true)) {
         throw Object.assign(new Error(DISCORD_AGE_RESTRICTION_MESSAGE), { statusCode: 409, code: "age_restricted" });
+      }
+      if (age.ageRestricted == null && info?.ageRestricted !== false) {
+        throw Object.assign(new Error(DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE), { statusCode: 409, code: "age_restriction_unknown" });
       }
     }
     const screening = await checkDcordBoostMembershipScreening(extractDiscordInviteCode(input.invite), info, config);

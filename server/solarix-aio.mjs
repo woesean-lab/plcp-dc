@@ -118,7 +118,7 @@ export function createSolarixService({ load, save, claim, remove, fetch: transpo
     if (value.status === "running" && now() - Date.parse(value.startedAt) > 240000) return { ...value, status: "uncertain", message: "The SolarixAIO result was interrupted. Check its panel before placing another order." };
     return value;
   }
-  async function start(value, authorize = () => true) {
+  async function start(value, authorize = () => true, claimIntegrationOrder) {
     if (!validId(value?.requestId)) throw fail("A valid submission ID is required.");
     const input = normalizeSolarixDelivery(value);
     const key = receiptKey(value.requestId);
@@ -128,13 +128,17 @@ export function createSolarixService({ load, save, claim, remove, fetch: transpo
       if (JSON.stringify(saved.input) !== JSON.stringify(input)) throw fail("This submission ID already belongs to another request.", 409);
       return read(value.requestId);
     }
-    const config = await credentials();
     if (!await authorize(input)) return null;
+    const provider = client(await credentials().catch(reason => { throw Object.assign(reason, { code: "solarix_stock_unavailable" }); }));
+    const availability = await provider.stock().catch(reason => { throw Object.assign(reason, { code: "solarix_stock_unavailable" }); });
+    const available = availability.tiers.find(tier => tier.duration === input.duration)?.boosts ?? 0;
+    if (available < input.amount) throw Object.assign(fail("The selected quantity is unavailable in SolarixAIO stock. Refresh stock and try again.", 409), { code: "solarix_insufficient_stock" });
+    if (claimIntegrationOrder && !await claimIntegrationOrder()) return null;
     const receipt = { id: value.requestId, input, status: "running", startedAt: new Date(now()).toISOString(), message: "Waiting for SolarixAIO to return the delivery result." };
-    if (!await claim(key, JSON.stringify(receipt))) return start(value, authorize);
+    if (!await claim(key, JSON.stringify(receipt))) return start(value, authorize, claimIntegrationOrder);
     const work = (async () => {
       let result;
-      try { result = { ...receipt, status: "completed", result: await client(config).submit(input, receipt.id), message: "SolarixAIO returned the delivery result." }; }
+      try { result = { ...receipt, status: "completed", result: await provider.submit(input, receipt.id), message: "SolarixAIO returned the delivery result." }; }
       catch (error) { result = { ...receipt, status: error?.uncertain ? "uncertain" : "failed", message: error?.expose ? error.message : "The SolarixAIO result could not be saved. Check its panel before placing another order." }; }
       result.finishedAt = new Date(now()).toISOString();
       cachedStock = null;
@@ -144,14 +148,19 @@ export function createSolarixService({ load, save, claim, remove, fetch: transpo
     void work.catch(() => {}).finally(() => executions.delete(receipt.id));
     return receipt;
   }
-  return { config, saveConfig, clearConfig, stock, start, read, executions };
+  return { config, saveConfig, clearConfig, stock, start, read, executions,
+    startIntegration: (value, claimOrder) => start(value, undefined, claimOrder) };
 }
 
 export function registerSolarixRoutes(app, { requireSession, service, authorizeDelivery }) {
   const endpoint = "/api/solarix-aio";
   const route = fn => async (req, res, next) => {
     res.set("Cache-Control", "no-store");
-    try { await fn(req, res); } catch (error) { next(error); }
+    try { await fn(req, res); } catch (error) {
+      if (["solarix_stock_unavailable", "solarix_insufficient_stock"].includes(error?.code)) {
+        res.status(error.statusCode).json({ message: error.message, code: error.code });
+      } else next(error);
+    }
   };
   app.get(`${endpoint}/config`, requireSession, route(async (_req, res) => res.json(await service.config())));
   app.put(`${endpoint}/config`, requireSession, route(async (req, res) => res.json(await service.saveConfig(req.body))));

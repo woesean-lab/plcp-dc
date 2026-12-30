@@ -60,31 +60,33 @@ export function useMacBoosts(active: boolean) {
     const previousInput = receipt?.input;
     const originalInvite = extractDiscordInviteCode(input.invite);
     const sameOrder = previousInput?.invite === originalInvite && previousInput?.boostType === input.boostType && previousInput.amount === input.amount;
-    if (pending.current || (requestId && !receipt) || receipt?.status === "running" || (receipt?.status === "uncertain" && sameOrder)) {
+    if (pending.current) return;
+    if ((requestId && !receipt) || receipt?.status === "running" || (receipt?.status === "uncertain" && sameOrder)) {
       setReceiptOpen(true);
       return;
     }
     pending.current = true;
     setSubmitting(true); setReceiptError("");
     const id = crypto.randomUUID();
-    remember(id); setRequestId(id); setReceipt(null);
-    setSubmittedTarget({ invite: input.invite, amount: input.amount, ...details });
-    setReceiptOpen(true);
+    const target = { invite: input.invite, amount: input.amount, ...details };
+    remember(id);
     try {
-      setReceipt(await submitMacBoostsDelivery(input, id, acknowledgements));
+      const accepted = await submitMacBoostsDelivery(input, id, acknowledgements);
+      if (accepted?.id !== id) throw new Error("The MacBoosts order result could not be confirmed.");
+      setRequestId(id); setSubmittedTarget(target); setReceipt(accepted); setReceiptOpen(true);
       refreshStock();
     } catch (reason) {
       const failure = reason as { status?: number; payload?: { code?: string }; message?: string };
-      if ([400, 401, 403, 409].includes(failure.status ?? 0) || ["screening_unavailable", "macboosts_stock_unavailable"].includes(failure.payload?.code ?? "")) {
-        remember(requestId); setRequestId(requestId); setReceipt(receipt);
-        setSubmittedTarget(submittedTarget); setReceiptOpen(false);
+      if ([400, 401, 403, 404, 409, 429].includes(failure.status ?? 0) || ["screening_unavailable", "macboosts_stock_unavailable"].includes(failure.payload?.code ?? "")) {
+        remember(requestId);
         if (failure.status === 409 || failure.payload?.code === "macboosts_stock_unavailable") refreshStock();
         throw reason;
       }
+      setRequestId(id); setSubmittedTarget(target); setReceipt(null); setReceiptOpen(true);
       setReceiptError(failure.message || "The MacBoosts order result could not be confirmed.");
     } finally { pending.current = false; setSubmitting(false); }
   }
 
-  return { stock, stockError, loading, refreshStock, submit, requestId, receipt, submittedTarget, submitting, receiptOpen, setReceiptOpen, receiptError,
+  return { stock, stockError, loading, refreshStock, submit, requestId, receipt, submittedTarget, receiptOpen, setReceiptOpen, receiptError,
     recheckReceipt: () => setPollRevision(current => current + 1) };
 }

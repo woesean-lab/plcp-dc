@@ -23,7 +23,7 @@ export const getSolarixConfig = (signal?: AbortSignal) => request<SolarixConfig>
 export const saveSolarixConfig = (slug: string, secret: string) => request<SolarixConfig>("/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug, secret }) });
 export const removeSolarixConfig = () => request<void>("/config", { method: "DELETE" });
 export const getSolarixStock = (signal?: AbortSignal) => request<SolarixStock>("/stock", { signal });
-export const submitSolarixDelivery = (input: SolarixInput, requestId: string, acknowledgements: SolarixAcknowledgements) => request<SolarixReceipt>("/deliveries", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...input, ...acknowledgements, requestId }) });
+export const submitSolarixDelivery = (input: SolarixInput, requestId: string, acknowledgements: SolarixAcknowledgements) => request<SolarixReceipt>("/deliveries", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...input, ...acknowledgements, requestId }), signal: AbortSignal.timeout(60_000) });
 export const getSolarixDelivery = (id: string, signal?: AbortSignal) => request<SolarixReceipt>(`/deliveries/${encodeURIComponent(id)}`, { signal });
 
 export const SOLARIX_PREVIEW_STOCK: SolarixStock = { checkedAt: "2026-11-26T09:00:00Z", tiers: [{ duration: "1m", label: "1 Month", tokens: 60, boosts: 120 }, { duration: "3m", label: "3 Months", tokens: 20, boosts: 40 }] };

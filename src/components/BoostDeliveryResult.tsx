@@ -7,7 +7,6 @@ import "./BoostDeliveryResult.css";
 
 const statusCopy = {
   restoring: { title: "Restoring saved result", badge: "Pending", message: "Checking the saved request." },
-  sending: { title: "Delivering your boosts", badge: "Pending", message: "Sending your confirmed order." },
   running: { title: "Delivering your boosts", badge: "Pending", message: "Waiting for the delivery result." },
   completed: { title: "All boosts delivered", badge: "Completed" },
   partial: { title: "Partially delivered", badge: "Partially delivered" },
@@ -23,7 +22,7 @@ export function BoostDeliveryResult({ provider, status, target, delivered, order
   provider: string; status: BoostDeliveryStatus; target?: BoostDeliveryTarget; delivered?: number;
   orderId?: string; message?: string; warning?: string; children?: ReactNode;
 }) {
-  const pending = status === "restoring" || status === "sending" || status === "running";
+  const pending = status === "restoring" || status === "running";
   const complete = status === "completed";
   const outcome = pending ? "pending" : complete ? "success" : "warning";
   const confirmed = delivered !== undefined;
@@ -77,6 +76,6 @@ export function BoostDeliveryResult({ provider, status, target, delivered, order
     {orderId ? <div className="boost-delivery-result-identity"><div><small>Order ID</small><code>{orderId}</code></div>
       <span className="community-member-row-actions"><Button type="button" variant="secondary" size="icon-sm" aria-label={`Copy ${provider} order ID`} title="Copy order ID" onClick={() => void copyOrderId()}><Copy className="h-3.5 w-3.5" /></Button></span>
     </div> : null}
-    {status === "sending" || status === "running" ? <p className="settings-field-note">You can close this window. Your delivery continues in the background.</p> : null}
+    {status === "running" ? <p className="settings-field-note">You can close this window. Your delivery continues in the background.</p> : null}
   </section>;
 }

@@ -144,24 +144,26 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
         if (concurrent.rows[0].request_hash !== hash) return res.status(409).json({ message: "Concurrent request differs from the existing order." });
         return res.json(await serialize(concurrent.rows[0], publicBase));
       };
-      if (isMacBoosts) {
+      if (isMacBoosts || isSolarix) {
         let claimed;
-        await macBoosts.startIntegration({ invite, amount, boostType: settings.boostType, requestId: uniqid }, async () => {
-          claimed = (await insertClaim(MACBOOSTS_ELDORADO_PROVIDER.id)).rows[0];
-          return Boolean(claimed);
-        });
+        const service = isMacBoosts ? macBoosts : solarix;
+        const provider = isMacBoosts ? MACBOOSTS_ELDORADO_PROVIDER : SOLARIX_ELDORADO_PROVIDER;
+        const delivery = isMacBoosts ? { invite, amount, boostType: settings.boostType } : solarixDelivery;
+        try {
+          await service.startIntegration({ ...delivery, requestId: uniqid }, async () => {
+            claimed = (await insertClaim(provider.id)).rows[0];
+            return Boolean(claimed);
+          });
+        } catch (error) {
+          // After the durable claim, reconcile the saved receipt instead of resubmitting.
+          if (!claimed) throw error;
+        }
         return claimed ? res.json(await serialize(claimed, publicBase)) : respondToConcurrentOrder();
       }
       const inserted = existing.rows.length
         ? await pool.query("UPDATE eldorado_integration_orders SET state='creating', error='' WHERE external_id=$1 AND state='blocked_stock' AND request_hash=$2 RETURNING *", [externalId, hash])
-        : await insertClaim(isSolarix ? SOLARIX_ELDORADO_PROVIDER.id : "creating");
+        : await insertClaim("creating");
       if (!inserted.rows.length) return respondToConcurrentOrder();
-      if (isSolarix) {
-        // Only the process that saved the Eldorado claim can start delivery.
-        // If the receipt write was interrupted, the existing claim stays reviewable.
-        try { await solarix.start({ ...solarixDelivery, requestId: uniqid }); } catch { /* The receipt is the source of delivery status. */ }
-        return res.json(await serialize(inserted.rows[0], publicBase));
-      }
       // The durable claim is written before stock reservation. A crash cannot
       // submit another paid order; the deterministic uniqid reconciles saves.
       const body = kind === "members" ? {

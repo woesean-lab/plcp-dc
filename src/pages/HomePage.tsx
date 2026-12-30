@@ -4402,7 +4402,7 @@ export default function HomePage() {
                 <div className="flex flex-wrap gap-3">
                   <Button className="min-w-[150px] px-4 py-2.5 max-sm:w-full" type="submit" disabled={creating || !selectedCanCreate}>
                     {creating ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
-                    {creating ? "Creating..." : "Create order"}
+                    {creating ? usesProviderStock ? "Checking order..." : "Creating..." : "Create order"}
                   </Button>
                   {!selectedApiConfigured && !solarixLoading && !macBoostsLoading ? (
                     <Button asChild variant="secondary" className="max-sm:w-full">
@@ -5501,7 +5501,7 @@ export default function HomePage() {
       ) : null}
 
       {macBoosts.receiptOpen && !boostScreeningPendingPayload && !ageRestrictionPending ? <MacBoostsDeliveryDialog key={macBoosts.requestId}
-        receipt={macBoosts.receipt} submittedTarget={macBoosts.submittedTarget} submitting={macBoosts.submitting} error={macBoosts.receiptError}
+        receipt={macBoosts.receipt} submittedTarget={macBoosts.submittedTarget} error={macBoosts.receiptError}
         onClose={() => macBoosts.setReceiptOpen(false)} onCheck={macBoosts.recheckReceipt} /> : null}
 
       {orderConfirmationPayload ? <OrderConfirmationDialog service={isCommunityService(orderConfirmationPayload.service)

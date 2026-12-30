@@ -26,6 +26,7 @@ function fixture(replies = [invite()], { botToken = "test-bot", info = serverInf
     requireDiscordOrderAgeAcknowledgement: async (_req, _res, config) => { ageChecks.push(config.botToken); return true; },
     checkDiscordOrderAgeRestriction: async (_invite, config) => { ageChecks.push(config.botToken); return { ageRestricted }; },
     DISCORD_AGE_RESTRICTION_MESSAGE: "The Discord server is age restricted.",
+    DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE: "The Discord server age could not be verified.",
     ...rotatingDuration,
     URL,
     getCommunityOAuthConfig: async () => ({ botToken }),
@@ -234,6 +235,9 @@ test("the SolarixAIO integration checks age restrictions and then applies normal
     assert.deepEqual(api.ageChecks, ["integration-verifier"]);
     assert.equal(api.calls.length, 0);
   }
+  const unknown = fixture([], { ageRestricted: null });
+  await assert.rejects(unknown.validate({ checkAgeRestriction: true }), { code: "age_restriction_unknown", statusCode: 409 });
+  assert.equal(unknown.calls.length, 0);
   const open = fixture([invite(), invite(1)], { ageRestricted: false });
   await assert.rejects(open.validate({ checkAgeRestriction: true }), { code: "join_application" });
   assert.equal((await fixture([invite(8)]).validate({ checkAgeRestriction: true })).screening, "closed");

@@ -91,40 +91,43 @@ export function SolarixProvider({ children, preview = false, previewOutcome = "p
   function openOrder() { if (requestId) setMode("order"); else goToCreate(); }
   const running = submitting || receipt?.status === "running";
   function startOrder(next: SolarixInput) {
-    if (pending.current || running || (requestId && !receipt)) { setMode("order"); return; }
+    if (pending.current) return;
+    if (running || (requestId && !receipt)) { setMode("order"); return; }
     setMode(null); setConfirmation({ ...next });
   }
   async function submit(nextInput: SolarixInput, acknowledgements: SolarixAcknowledgements) {
-    if (pending.current || running || (requestId && !receipt)) { setMode("order"); return; }
+    if (pending.current) return;
+    if (running || (requestId && !receipt)) { setMode("order"); return; }
     const capacity = stock?.tiers.find(tier => tier.duration === nextInput.duration)?.boosts;
     if (loading || error || !config?.configured || !nextInput.invite.trim() || !Number.isInteger(nextInput.amount) || nextInput.amount < 2 || nextInput.amount % 2 || nextInput.amount > Math.min(1000, capacity ?? 0)) throw new Error("Check the invite, amount and SolarixAIO stock in the order form.");
-    pending.current = true; setSubmitting(true); setReceiptError(""); setMode("order");
-    setSubmittedInput({ ...nextInput });
-    setReceipt(null);
+    pending.current = true; setSubmitting(true); setReceiptError("");
     const nextId = crypto.randomUUID();
-    setRequestId(nextId); if (!preview) remember(nextId);
+    if (!preview) remember(nextId);
     try {
       const initial: SolarixReceipt = preview ? { id: nextId, input: nextInput, status: "running", startedAt: new Date().toISOString(), message: "Waiting for SolarixAIO to return the delivery result." } : await submitSolarixDelivery(nextInput, nextId, acknowledgements);
       if (!mounted.current) return;
-      setReceipt(initial);
+      if (initial?.id !== nextId) throw new Error("The SolarixAIO order result could not be confirmed.");
+      setRequestId(nextId); setSubmittedInput(nextInput); setReceipt(initial); setMode("order");
       if (preview && previewOutcome !== "running") previewTimer.current = setTimeout(() => {
         if (!mounted.current) return;
         setReceipt({ ...initial, status: previewOutcome === "uncertain" ? "uncertain" : previewOutcome === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString(), message: previewOutcome === "uncertain" ? "SolarixAIO did not confirm the result. Check its panel before placing another order." : previewOutcome === "failed" ? "SolarixAIO rejected the invite or available stock." : "SolarixAIO returned the delivery result.", ...(previewOutcome === "success" || previewOutcome === "success_with_failures" || previewOutcome === "partial" ? { result: { orderId: "solarix-preview-123", guildName: "Sample server", guildId: "123456789012345678", boosted: previewOutcome !== "partial" ? nextInput.amount : Math.max(0, nextInput.amount - 2), failed: previewOutcome === "success_with_failures" ? 24 : previewOutcome === "success" ? 0 : 2 } } : {}) });
       }, 2400);
     } catch (reason) {
       if (!mounted.current) return;
-      setReceiptError(reason instanceof Error ? reason.message : "Could not confirm the submission. Check the saved result.");
-      if (reason instanceof SolarixRequestError && ([400, 401, 403, 409].includes(reason.status || 0) || reason.code === "screening_unavailable")) {
-        setRequestId(null); remember(null); setMode(null);
+      if (reason instanceof SolarixRequestError && ([400, 401, 403, 404, 409, 429].includes(reason.status ?? 0) || ["screening_unavailable", "solarix_stock_unavailable"].includes(reason.code ?? ""))) {
+        if (!preview) remember(requestId);
+        if (reason.status === 409 || reason.code === "solarix_stock_unavailable") refreshStock();
         throw reason;
       }
+      setRequestId(nextId); setSubmittedInput(nextInput); setReceipt(null); setMode("order");
+      setReceiptError(reason instanceof Error ? reason.message : "Could not confirm the submission. Check the saved result.");
     } finally { pending.current = false; if (mounted.current) setSubmitting(false); }
   }
   function newOrder() { if (running) return; setReceipt(null); setSubmittedInput(null); setRequestId(null); setReceiptError(""); if (!preview) remember(null); goToCreate(); }
   const result = receipt?.result;
   const fullyDelivered = Boolean(result && receipt?.status === "completed" && result.boosted === receipt.input.amount);
   const showInviteHelp = receipt?.status === "failed" && !result && /invite|join application/i.test(receipt.message);
-  const status: BoostDeliveryStatus = submitting ? "sending" : !receipt ? "restoring" : running ? "running"
+  const status: BoostDeliveryStatus = !receipt ? receiptError ? "uncertain" : "restoring" : receipt.status === "running" ? "running"
     : result ? fullyDelivered ? "completed" : result.boosted > 0 ? "partial" : "failed"
     : receipt.status === "uncertain" ? "uncertain" : receipt.status === "failed" ? "rejected" : "running";
   const deliveryInput = receipt?.input || submittedInput;
