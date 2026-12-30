@@ -1,4 +1,5 @@
-import type { TrackedOrder } from "../types";
+import type { ExternalBoostOrder, TrackedOrder } from "../types";
+import { getBoostProviderName } from "../../shared/boost-providers.mjs";
 import { isBoostService } from "./services";
 import { getOrderPeriod } from "./order-period";
 import { getCommunityResultAllocation } from "../../shared/community-order-allocations.mjs";
@@ -8,8 +9,12 @@ import { getCommunitySpeedRange, getCommunitySpeedLabel } from "../../shared/com
 export type OrdersFilters = { search: string; service: string; status: string; period: string; sort: string };
 export const EMPTY_ORDERS_FILTERS: OrdersFilters = { search: "", service: "all", status: "all", period: "all", sort: "newest" };
 
+export function isExternalBoostOrder(order: TrackedOrder | ExternalBoostOrder): order is ExternalBoostOrder {
+  return "externalBoost" in order;
+}
+
 export function orderIsBoost(order: TrackedOrder) {
-  return order.provider === "dcord" || isBoostService(order.service);
+  return isExternalBoostOrder(order) || order.provider === "dcord" || isBoostService(order.service);
 }
 
 export function orderStatus(status?: string) {
@@ -20,6 +25,7 @@ export function orderStatus(status?: string) {
   if (["ERROR", "INVALID", "TERMINATED", "FAILED"].includes(value)) return { label: value.charAt(0) + value.slice(1).toLowerCase(), tone: "danger" };
   if (["CANCELLED", "CANCELED"].includes(value)) return { label: "Cancelled", tone: "muted" };
   if (value === "PARTIAL") return { label: "Partial delivery", tone: "warning" };
+  if (value === "REVIEW") return { label: "Unconfirmed", tone: "warning" };
   if (value === "PAUSED") return { label: "Paused", tone: "warning" };
   return { label: value === "NEW" ? "New order" : value.charAt(0) + value.slice(1).toLowerCase().replace(/[_-]/g, " "), tone: "muted" };
 }
@@ -55,12 +61,16 @@ export function canStartOrderLeave(order: TrackedOrder, now: number) {
   });
 }
 
-export function filterWorkspaceOrders(orders: TrackedOrder[], filters: OrdersFilters, now: number) {
+export function filterWorkspaceOrders<T extends TrackedOrder>(orders: T[], filters: OrdersFilters, now: number) {
   const query = filters.search.trim().toLowerCase();
   return orders.filter((order) => {
     const status = String(order.status ?? "NEW").trim().toUpperCase();
     const period = getOrderPeriod(order, now).state;
-    const matchesQuery = !query || [order.uniqid, order.serverName, order.serverId, order.service, order.categoryName, order.status, order.details]
+    const providerTerms = isExternalBoostOrder(order) ? [
+      "Server boosts", getBoostProviderName(order.externalBoost.provider), order.externalBoost.externalId, order.serverInvite,
+      order.externalBoost.externalId ? "Pilot Eldorado" : "Panel"
+    ] : [];
+    const matchesQuery = !query || [order.uniqid, order.serverName, order.serverId, order.service, order.categoryName, order.status, order.details, ...providerTerms]
       .some((value) => String(value ?? "").toLowerCase().includes(query));
     const matchesService = filters.service === "all" || (orderIsBoost(order) ? "boosts" : "members") === filters.service;
     const matchesStatus = filters.status === "all" || (filters.status === "live" ? ["PROCESS", "RECOVERING"].includes(status) : filters.status === "attention"

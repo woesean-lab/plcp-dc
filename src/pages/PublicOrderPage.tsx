@@ -281,7 +281,8 @@ export default function PublicOrderPage() {
   );
   const refreshStatusService = typeof status?.service === "string" ? status.service : undefined;
   const refreshServiceType = seed.service ?? refreshStatusService ?? status?.type;
-  const isBoostRefresh = status?.provider === "dcord" || isBoostService(refreshServiceType);
+  const externalBoost = status?.externalBoost;
+  const isBoostRefresh = !externalBoost && (status?.provider === "dcord" || isBoostService(refreshServiceType));
   const refreshSeconds = isBoostRefresh || (status?.provider === "community" && !liveStreamConnected)
     ? 2
     : AUTO_REFRESH_SECONDS;
@@ -396,13 +397,13 @@ export default function PublicOrderPage() {
   const isInitialLoading = loading && !status && !error;
   const statusService = typeof status?.service === "string" ? status.service : undefined;
   const serviceType = seed.service ?? statusService ?? status?.type;
-  const isBoostOrder = status?.provider === "dcord" || isBoostService(serviceType);
+  const isBoostOrder = Boolean(externalBoost) || status?.provider === "dcord" || isBoostService(serviceType);
   const isCommunityOrder = status?.provider === "community";
   const showEldoradoPromotion = status
     ? status.isEldoradoSale !== false
     : seed.isEldoradoSale === true;
   const serverName = status?.serverName ?? seed.serverName ?? "Order monitor";
-  const serviceName = isCommunityOrder && typeof status?.categoryName === "string"
+  const serviceName = externalBoost ? "Boosts" : isCommunityOrder && typeof status?.categoryName === "string"
     ? status.categoryName
     : serviceType ? getServiceTitle(serviceType) : "Service unavailable";
   const statusLabel = status?.status ?? (error ? "UNAVAILABLE" : "PENDING");
@@ -436,9 +437,10 @@ export default function PublicOrderPage() {
   const isDcordDeliveryPaused = isBoostOrder && normalizedStatus === "PAUSED";
   const isGuildAccessRestricted = isCommunityOrder && status?.waitingCode === "discord_guild_invites_limited";
   const isInvitesPaused = normalizedStatus.includes("INVITE") && normalizedStatus.includes("PAUSED");
-  const isErrorStatus = ["ERROR", "INVALID", "TERMINATED"].includes(normalizedStatus);
+  const isUnconfirmedExternalBoost = Boolean(externalBoost) && normalizedStatus === "REVIEW";
+  const isErrorStatus = ["ERROR", "INVALID", "TERMINATED", "FAILED"].includes(normalizedStatus);
   const isResumableCommunityError = isCommunityOrder && !isInviteReplacementRequired && normalizedStatus === "ERROR" && (membersRemaining ?? 0) > 0;
-  const isTerminalStatus = ["COMPLETED", "PARTIAL", "CANCELED", "CANCELLED", "TERMINATED", "INVALID", "ERROR"].some(
+  const isTerminalStatus = ["COMPLETED", "PARTIAL", "CANCELED", "CANCELLED", "TERMINATED", "INVALID", "ERROR", "FAILED"].some(
     (value) => normalizedStatus.includes(value)
   );
   const botInvite = useMemo(() => extractBotInvite(status), [status]);
@@ -485,7 +487,7 @@ export default function PublicOrderPage() {
   const communityReplacementStatusAllowed = !isInviteReplacementRequired && ["PARTIAL", "COMPLETED", "ERROR"].includes(normalizedStatus);
   const canManageDcordTokens = status?.canManageDcordTokens === true;
   const canManageCommunityMembers = status?.canManageCommunityMembers === true && !supportExpired;
-  const boostDuration = status?.boostStockPool === "rotating" ? `${getRotatingDurationDays(status)} Days` : status?.duration === 1 || status?.duration === 3
+  const boostDuration = externalBoost ? externalBoost.packageLabel : status?.boostStockPool === "rotating" ? `${getRotatingDurationDays(status)} Days` : status?.duration === 1 || status?.duration === 3
     ? `${status.duration} ${status.duration === 1 ? "Month" : "Months"}`
     : "-";
   useEffect(() => {
@@ -888,7 +890,7 @@ export default function PublicOrderPage() {
             <div className="monitor-server-copy">
               <h1>{isInitialLoading ? <Skeleton className="h-9 w-64 max-w-[70vw]" /> : serverName}</h1>
               <div className="monitor-order-labels">
-                <OrderStatusIndicator status={statusLabel} loading={isInitialLoading} />
+                <OrderStatusIndicator status={isUnconfirmedExternalBoost ? "waiting" : statusLabel} label={isUnconfirmedExternalBoost ? "Unconfirmed" : undefined} loading={isInitialLoading} />
                 <span className="lookup-service-name">
                   <small>Service</small>
                   {isInitialLoading ? <Skeleton className="h-3 w-14" /> : <strong>{serviceName}{isBoostOrder ? " · ***" : ""}</strong>}
@@ -989,9 +991,9 @@ export default function PublicOrderPage() {
                 <div className="monitor-live-progress-heading">
                   <div>
                     <p className="app-kicker">Live delivery</p>
-                    <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isInviteReplacementRequired || isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
+                    <h2>{status?.remainingTransfer ? "Waiting members transferred" : isCompleted ? "Order completed" : isUnconfirmedExternalBoost ? "Delivery unconfirmed" : isInviteReplacementRequired || isErrorStatus ? "Delivery stopped" : normalizedStatus === "PARTIAL" ? "Delivery incomplete" : isRecoveringDelivery ? "Restoring delivery" : isDeliveryPaused || isDcordDeliveryPaused || isInvitesPaused ? "Delivery paused" : isServerQueued ? "Waiting for another order" : isWaiting ? "Waiting to start" : "Delivery in progress"}</h2>
                     {isServerQueued ? <CommunityServerQueueNotice activeOrderId={status?.queuedBehindOrderId} /> : !isInviteReplacementRequired && (!resumeFromJoinFailureAlert || status?.remainingTransfer) ? <p className="monitor-progress-summary">
-                      {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isErrorStatus ? "Delivery failed." : "Delivery status updates automatically."}
+                      {status?.remainingTransfer ? `${status.remainingTransfer.amount} members moved to another order. Support end dates are unchanged.` : isCompleted ? "Order completed." : isUnconfirmedExternalBoost ? "The final result has not been confirmed yet." : isErrorStatus ? "Delivery failed." : "Delivery status updates automatically."}
                     </p> : null}
                     {transferMonitorPath ? <Button asChild variant="link" size="sm"><Link to={transferMonitorPath} target="_blank" rel="noopener noreferrer">Open new monitor<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /></Link></Button> : null}
                   </div>

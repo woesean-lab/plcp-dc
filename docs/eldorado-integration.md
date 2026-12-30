@@ -71,6 +71,8 @@ Integration routes require Authorization: Bearer <generated API key>:
   mBoosts status includes `boostType` once the receipt is available. Only a
   matched receipt with the full confirmed boost count returns `COMPLETED` and a
   delivery message. Partial, failed and unconfirmed mBoosts results return `REVIEW`.
+  The returned `uniqid` opens the read-only `/monitor/:uniqid` page for either
+  provider after its receipt is saved. The monitor shows the package and delivery counts.
 
 externalId is the Eldorado order ID. It is unique and durable. The remote uniqid
 is reserved before the existing creation handler can touch stock. Retries reuse

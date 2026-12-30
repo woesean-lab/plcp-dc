@@ -3,7 +3,8 @@ import { MACBOOSTS_MAX_AMOUNT, MACBOOSTS_TYPES, isMacBoostsInviteCode, macBoosts
 const baseUrl = "https://autodeliver.app";
 const trackingOrigins = new Set([baseUrl, "http://142.248.80.127:5968"]);
 const configKey = "macboosts_api_key";
-const receiptKey = id => `macboosts_delivery_${id}`;
+export const MACBOOSTS_RECEIPT_PREFIX = "macboosts_delivery_";
+const receiptKey = id => MACBOOSTS_RECEIPT_PREFIX + id;
 const validReceiptId = id => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 const validOrderId = id => typeof id === "string" && /^[a-z0-9_-]{1,200}$/i.test(id);
 const number = value => typeof value === "number" || (typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value)) ? Number(value) : NaN;
@@ -89,8 +90,11 @@ function deliveryResult(receipt, remote, extractInvite, now) {
   return { ...result, status: "uncertain", message: "mBoosts has not confirmed the full delivery result." };
 }
 
-export function createMacBoostsService({ load, save, claim, remove, extractInvite, fetch: transport = globalThis.fetch, now = Date.now }) {
+export function createMacBoostsService({ load, save, claim, remove, replace = async (key, previous, next) => {
+  if (await load(key) === previous) await save(key, next);
+}, extractInvite, fetch: transport = globalThis.fetch, now = Date.now }) {
   const executions = new Map();
+  const statusChecks = new Map();
   async function config() { return { configured: Boolean(await load(configKey)) }; }
   async function saveConfig(input) {
     const key = typeof input?.apiKey === "string" ? input.apiKey.trim() : "";
@@ -104,19 +108,37 @@ export function createMacBoostsService({ load, save, claim, remove, extractInvit
     if (!key) return { configured: false, products: [] };
     return { ...(await createClient(key, transport).account()), checkedAt: new Date(now()).toISOString() };
   }
+  function snapshot({ observation, ...receipt }) {
+    if (receipt.status === "running" && !receipt.orderId && now() - Date.parse(receipt.startedAt) > 60_000) {
+      return { ...receipt, status: "uncertain", message: "mBoosts did not confirm an order reference. Check the provider before placing another order." };
+    }
+    return observation ? { ...receipt, ...observation } : receipt;
+  }
   async function read(id) {
     if (!validReceiptId(id)) throw error("Invalid mBoosts receipt.");
     const raw = await load(receiptKey(id));
     if (!raw) throw error("mBoosts receipt could not be found.", 404);
-    const receipt = JSON.parse(raw);
-    if (receipt.status !== "running") return receipt;
-    if (!receipt.orderId) return now() - Date.parse(receipt.startedAt) > 60_000
-      ? { ...receipt, status: "uncertain", message: "mBoosts did not confirm an order reference. Check the provider before placing another order." }
-      : receipt;
-    try {
-      const remote = await createClient(null, transport).order(receipt.orderId);
-      return deliveryResult(receipt, remote, extractInvite, now());
-    } catch { return { ...receipt, message: "The mBoosts status check did not finish. Checking the same order again." }; }
+    const { observation, ...receipt } = JSON.parse(raw);
+    const saved = snapshot({ ...receipt, observation });
+    if (receipt.status !== "running" || !receipt.orderId) return saved;
+    if (statusChecks.has(id)) return statusChecks.get(id);
+
+    const check = (async () => {
+      let result;
+      try {
+        const remote = await createClient(null, transport).order(receipt.orderId);
+        result = deliveryResult(receipt, remote, extractInvite, now());
+      } catch { return { ...saved, message: "The mBoosts status check did not finish. Checking the same order again." }; }
+      const observed = { status: result.status, added: result.added, failed: result.failed, message: result.message };
+      if (["running", "partial", "failed", "completed"].includes(result.status) && JSON.stringify(observed) !== JSON.stringify(observation)) {
+        // Reseller results can still move from partial to completed.
+        const next = result.status === "completed" ? result : { ...receipt, observation: observed };
+        await replace(receiptKey(id), raw, JSON.stringify(next));
+      }
+      return result;
+    })().finally(() => statusChecks.delete(id));
+    statusChecks.set(id, check);
+    return check;
   }
   async function startDelivery(value, authorize, claimIntegrationOrder) {
     const id = value?.requestId, amount = value?.amount, boostType = value?.boostType;
@@ -166,7 +188,7 @@ export function createMacBoostsService({ load, save, claim, remove, extractInvit
     void execution.catch(() => {}).finally(() => executions.delete(id));
     return receipt;
   }
-  return { config, saveConfig, clearConfig: () => remove(configKey), stock, read, executions,
+  return { config, saveConfig, clearConfig: () => remove(configKey), stock, read, snapshot, executions,
     start: (value, authorize) => startDelivery(value, authorize),
     startIntegration: (value, claimOrder) => startDelivery(value, null, claimOrder) };
 }

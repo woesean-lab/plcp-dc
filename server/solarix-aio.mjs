@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 
+export const SOLARIX_RECEIPT_PREFIX = "solarix_aio_delivery_";
 const fail = (message, statusCode = 400, uncertain = false) => Object.assign(new Error(message), { statusCode, uncertain, expose: true });
 export const solarixSignature = (secret, timestamp, body = "") => crypto.createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
 
@@ -76,7 +77,7 @@ export function createSolarixClient({ credentials, fetch: transport = globalThis
 // submissions across HTTP retries and web processes; restarts never resubmit.
 export function createSolarixService({ load, save, claim, remove, fetch: transport, now = Date.now }) {
   const configKey = "solarix_aio_config";
-  const receiptKey = id => `solarix_aio_delivery_${id}`;
+  const receiptKey = id => SOLARIX_RECEIPT_PREFIX + id;
   const validId = id => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
   const executions = new Map();
   let cachedStock = null;
@@ -106,17 +107,19 @@ export function createSolarixService({ load, save, claim, remove, fetch: transpo
     cachedStock = { fingerprint, value, time: now() };
     return value;
   }
-  async function read(id) {
-    if (!validId(id)) throw fail("Invalid SolarixAIO receipt.");
-    const raw = await load(receiptKey(id));
-    if (!raw) throw fail("This SolarixAIO request has not been found. Check its panel before placing another order.", 404);
-    const value = JSON.parse(raw);
+  function snapshot(value) {
     if (value.status === "completed" && value.result && value.result.countUnit !== "boosts") {
       try { return { ...value, result: normalizeSolarixResult(value.result, value.input) }; }
       catch { return { ...value, status: "uncertain", result: undefined, message: "The saved SolarixAIO result counts could not be verified. Check its panel before placing another order." }; }
     }
     if (value.status === "running" && now() - Date.parse(value.startedAt) > 240000) return { ...value, status: "uncertain", message: "The SolarixAIO result was interrupted. Check its panel before placing another order." };
     return value;
+  }
+  async function read(id) {
+    if (!validId(id)) throw fail("Invalid SolarixAIO receipt.");
+    const raw = await load(receiptKey(id));
+    if (!raw) throw fail("This SolarixAIO request has not been found. Check its panel before placing another order.", 404);
+    return snapshot(JSON.parse(raw));
   }
   async function start(value, authorize = () => true, claimIntegrationOrder) {
     if (!validId(value?.requestId)) throw fail("A valid submission ID is required.");
@@ -148,7 +151,7 @@ export function createSolarixService({ load, save, claim, remove, fetch: transpo
     void work.catch(() => {}).finally(() => executions.delete(receipt.id));
     return receipt;
   }
-  return { config, saveConfig, clearConfig, stock, start, read, executions,
+  return { config, saveConfig, clearConfig, stock, start, read, snapshot, executions,
     startIntegration: (value, claimOrder) => start(value, undefined, claimOrder) };
 }
 

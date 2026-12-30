@@ -7,6 +7,7 @@ export type OrderProvider = "community" | "dcord";
 export type BoostDuration = 1 | 3;
 export type BoostStockPool = "regular" | "rotating";
 export type BoostProvider = "dcord" | "salta7" | "boostspanel";
+export type ExternalBoostDelivery = { provider: "solarix" | "macboosts"; packageLabel: string };
 export type CommunityJoinMethod = "create_invite" | "experimental_join" | "directly";
 export type CommunityDirectProvider = "salta7" | "dcord";
 
@@ -215,6 +216,7 @@ export interface CommunityJoinFailureDiagnostics {
 }
 
 export interface OrderStatusResponse {
+  externalBoost?: Pick<ExternalBoostDelivery, "packageLabel">;
   waitingCode?: string | null;
   joinFailureDiagnostics?: CommunityJoinFailureDiagnostics | null;
   queuedBehindOrderId?: string | null;
@@ -377,6 +379,10 @@ export interface TrackedOrder {
   reactionCapacity?: number;
   reactionRequests?: OrderStatusResponse["reactionRequests"];
   communityResults?: Array<Record<string, unknown>>;
+}
+
+export interface ExternalBoostOrder extends TrackedOrder {
+  externalBoost: ExternalBoostDelivery & { externalId?: string };
 }
 
 export interface ReactionWorkspaceAssignment {

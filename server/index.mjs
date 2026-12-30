@@ -20,6 +20,7 @@ import { createSalta7Client, extractBoostStockToken, extractSalta7AccountToken, 
 import { runBoostsPanelBoost } from "./boostspanel.mjs";
 import { createSolarixService, registerSolarixRoutes } from "./solarix-aio.mjs";
 import { createMacBoostsService, registerMacBoostsRoutes } from "./macboosts.mjs";
+import { createExternalBoostOrders } from "./external-boost-orders.mjs";
 import { getBoostProviderName } from "../shared/boost-providers.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
@@ -5787,10 +5788,19 @@ const externalBoostStorage = {
     "INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (setting_key) DO NOTHING",
     [key, encryptCredential(value)]
   )).rowCount > 0,
+  replace: async (key, previous, value) => {
+    const { rows: [stored] } = await pool.query("SELECT encrypted_value FROM app_settings WHERE setting_key = $1", [key]);
+    if (!stored || decryptCredential(stored.encrypted_value) !== previous) return;
+    await pool.query("UPDATE app_settings SET encrypted_value = $2, updated_at = NOW() WHERE setting_key = $1 AND encrypted_value = $3",
+      [key, encryptCredential(value), stored.encrypted_value]);
+  },
   remove: async key => { await pool.query("DELETE FROM app_settings WHERE setting_key = $1", [key]); }
 };
 const solarixService = createSolarixService(externalBoostStorage);
 const macBoostsService = createMacBoostsService({ ...externalBoostStorage, extractInvite: extractDiscordInviteCode });
+const externalBoostOrders = createExternalBoostOrders({
+  pool, decrypt: decryptCredential, solarix: solarixService, macBoosts: macBoostsService, normalizeGuildName: normalizeDiscordGuildName
+});
 const communityDirectJoin = createCommunityDirectJoin({ pool, client: salta7Client, decrypt: decryptCredential,
   dcordClient: createCommunityDcordJoinClient({ run: runDcordBoostToken, loadKey: loadDcordApiKey }), loadDcordProxy: loadCommunityDcordJoinProxy });
 const salta7Humanizer = createSalta7Humanizer({
@@ -15326,14 +15336,19 @@ app.get("/api/public/orders/:uniqid/status", async (req, res, next) => {
       return res.status(400).json({ message: "A valid order ID is required." });
     }
 
+    const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [uniqid]);
+    let trackedPayload = tracked.rows[0]?.payload;
+    if (!trackedPayload) {
+      const external = await externalBoostOrders.readPublic(uniqid);
+      if (external) return res.set("Cache-Control", "no-store").json(external);
+    }
+
     const boostTokenStock = summarizeBoostTokenStock(await loadBoostTokenStock());
     const liveBoostStock = {
       oneMonth: boostTokenStock.oneMonth * 2,
       threeMonth: boostTokenStock.threeMonth * 2
     };
 
-    const tracked = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1 LIMIT 1", [uniqid]);
-    let trackedPayload = tracked.rows[0]?.payload;
     if (trackedPayload && typeof trackedPayload === "object" && !Array.isArray(trackedPayload) && trackedPayload.provider === "community") {
       trackedPayload = await recoverCommunityGuildRestrictionOrder(trackedPayload);
       trackedPayload = await activateWaitingCommunityOrder(trackedPayload, { statusRead: true });
@@ -16718,6 +16733,11 @@ app.post("/api/dcord/boost-orders/:uniqid/replace-token", requireSession, async 
   try {
     await withOrderReplacementLock(pool, String(req.params.uniqid ?? ""), () => replaceDcordBoostTokenHandler(req, res, next));
   } catch (error) { next(error); }
+});
+
+app.get("/api/external-boost-orders", requireSession, async (_req, res, next) => {
+  try { res.set("Cache-Control", "no-store").json(await externalBoostOrders.list()); }
+  catch (error) { next(error); }
 });
 
 app.get("/api/orders", requireSession, async (_req, res, next) => {
