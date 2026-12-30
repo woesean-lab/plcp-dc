@@ -11,6 +11,7 @@ import { Switch } from "./ui/switch";
 import type { CommunityBotGuild, CommunityConfig, CommunityConfigInput, CommunityGuildLeaveProgress } from "../lib/community";
 import "./SettingsWorkspace.css";
 import EldoradoIntegrationSettings from "./EldoradoIntegrationSettings";
+import SolarixSettings from "./SolarixSettings";
 import AutoReplaceSettings from "./AutoReplaceSettings";
 import BoostConcurrencySettings from "./BoostConcurrencySettings";
 import DeliveryTransferSettings from "./DeliveryTransferSettings";
@@ -76,6 +77,7 @@ export function SettingsWorkspaceSkeleton() {
 export default function SettingsWorkspace({ loading, error, onRefresh, inviteConversion, members, dcord, salta7, guilds, integrationPreview = false }: SettingsWorkspaceProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [integrationConfigured, setIntegrationConfigured] = useState(false);
+  const [solarixConfigured, setSolarixConfigured] = useState(false);
   const [boostsPanelStatus, setBoostsPanelStatus] = useState<keyof typeof boostsPanelStatusLabels>("unchecked");
   const requestedSection = searchParams.get("settings");
   const section: Section = requestedSection === "servers" ? "bot-pool" : SECTIONS.some(item => item.id === requestedSection) ? requestedSection as Section : "connections";
@@ -87,8 +89,8 @@ export default function SettingsWorkspace({ loading, error, onRefresh, inviteCon
   const membersBusy = loading || members.saving || guilds.leaving;
   const dcordBusy = loading || dcord.saving;
   const membersDirty = members.draft.clientId !== (config?.clientId ?? "") || members.draft.guildId !== (config?.guildId ?? "") || Boolean(members.draft.clientSecret || members.draft.botToken);
-  const connectedCount = Number(Boolean(config?.configured)) + Number(dcord.configured) + Number(Boolean(salta7?.configured)) + Number(integrationConfigured);
-  const connectionCount = salta7 ? 4 : 3;
+  const connectedCount = Number(Boolean(config?.configured)) + Number(dcord.configured) + Number(Boolean(salta7?.configured)) + Number(integrationConfigured) + Number(solarixConfigured);
+  const connectionCount = salta7 ? 5 : 4;
   const canSaveMembers = !membersBusy && Boolean(members.draft.clientId.trim())
     && Boolean(config?.hasClientSecret || members.draft.clientSecret.trim()) && Boolean(config?.hasBotToken || members.draft.botToken.trim());
   useEffect(() => {
@@ -191,6 +193,7 @@ export default function SettingsWorkspace({ loading, error, onRefresh, inviteCon
                 </Button>
               </div>
             </section>
+            <SolarixSettings preview={integrationPreview} onConfigured={setSolarixConfigured} />
             <EldoradoIntegrationSettings preview={integrationPreview} onConfigured={setIntegrationConfigured} />
             <AutoReplaceSettings preview={integrationPreview} />
             <BoostConcurrencySettings preview={integrationPreview} />

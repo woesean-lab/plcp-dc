@@ -129,4 +129,8 @@ The reference is an HTML page rendered by the app's existing React/Vite setup, r
 
 ### Boost service names
 
-`shared/boost-providers.mjs` owns the provider IDs and names. The console Boost selector and Eldorado integration `/catalog` offer Dcord, Salta7 and BoostsPanel. The Join selector offers Dcord and Salta7. Icons, proxy hints, selection and disabled states use the shared selector.
+`shared/boost-providers.mjs` owns the provider IDs and names. The console Boost selector offers Dcord, Salta7, BoostsPanel and SolarixAIO. Use four columns at 960px and up, two below that and one under 760px. Eldorado integration `/catalog` offers Dcord, Salta7 and BoostsPanel. The Join selector offers Dcord and Salta7. Icons, stock and proxy hints, selection and disabled states use the shared selector.
+
+### SolarixAIO boosts
+
+The console uses the provider's 1- and 3-month stock counts in the existing Boost stock cards. Configure the Integration slug and Secret in Settings Connections, using shared fields and a read-only stock check. The form uses the shared order confirmation and Discord age and join-application checks. Delivery sends the invite, amount, duration and a stable reference to SolarixAIO. The result dialog shows the saved receipt and confirmed counts. The header stock action also opens the latest receipt. Pending or unconfirmed results never trigger an automatic repeat order. UI Kit Fields previews stock and sample results with no provider requests.

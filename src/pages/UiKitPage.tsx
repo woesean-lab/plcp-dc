@@ -20,7 +20,8 @@ import { RotatingStockRemoveDialog } from "../components/RotatingStockRemoveDial
 import { OrderAgeRestrictionWarning } from "../components/OrderAgeRestrictionWarning";
 import { DiscordGuildChecks } from "../components/DiscordGuildChecks";
 import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
-import { BoostServiceField } from "../components/BoostServiceField";
+import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
+import { SolarixProvider, SolarixStockButton, SolarixStockSummary, useSolarix, type SolarixPreviewOutcome } from "../components/SolarixWorkspace";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { CommunityServerQueueNotice } from "../components/CommunityServerQueueNotice";
 import { CommunityInvalidInviteNotice } from "../components/CommunityInvalidInviteNotice";
@@ -30,7 +31,7 @@ import { getCommunityInviteRestrictionCopy, type CommunityInviteRestriction } fr
 import { BoostStockShuffleButton } from "../components/BoostStockShuffleButton";
 import { BoostStockStatus, BoostTokenSubmissionBadge } from "../components/BoostStockStatus";
 import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton } from "../components/BoostTokenCheckControls";
-import type { BoostProvider, BoostTokenCheck, CommunityDirectProvider } from "../types";
+import type { BoostTokenCheck, CommunityDirectProvider } from "../types";
 import { RotatingDurationField } from "../components/RotatingDurationField";
 import { CommunitySpeedProfileOptions } from "../components/CommunitySpeedProfileOptions";
 import type { CommunitySpeedProfile } from "../../shared/community-speed.mjs";
@@ -507,10 +508,28 @@ function ConsoleLoginExample() {
 }
 
 function BoostServiceExample() {
-  const [provider, setProvider] = useState<BoostProvider>("salta7");
+  const [provider, setProvider] = useState<BoostServiceChoice>("salta7");
   const [disabled, setDisabled] = useState(false);
   const [rotating, setRotating] = useState(false);
   return <div className="ui-ref-stack"><div className="ui-ref-row"><Switch checked={disabled} onCheckedChange={setDisabled} aria-label="Preview disabled boost services" /><label className="ui-ref-row"><Switch checked={rotating} onCheckedChange={checked => { setRotating(checked); if (checked) setProvider("salta7"); }} aria-label="Preview Rotating boost services" /><span>Rotating stock</span></label></div><BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} useProxy={!rotating} /></div>;
+}
+
+function SolarixDeliveryExample() {
+  const solarix = useSolarix();
+  const refreshStock = solarix?.refreshStock;
+  useEffect(() => { refreshStock?.(); }, [refreshStock]);
+  return <div className="ui-ref-stack">
+    {solarix?.stock ? <SolarixStockSummary stock={solarix.stock} /> : <Skeleton className="h-24 w-full" />}
+    <div className="ui-ref-row"><SolarixStockButton /><Button type="button" size="sm" disabled={!solarix?.stock || solarix.loading}
+      onClick={() => solarix?.startOrder({ invite: "discord.gg/sample", amount: 14, duration: "1m" })}>Create sample order</Button></div>
+  </div>;
+}
+
+function SolarixExample() {
+  const [outcome, setOutcome] = useState<SolarixPreviewOutcome>("success");
+  return <div className="ui-ref-stack"><FilterDropdown label="Sample result" value={outcome} onChange={value => setOutcome(value as SolarixPreviewOutcome)}
+    options={[{ value: "success", label: "Completed" }, { value: "partial", label: "Partial delivery" }, { value: "uncertain", label: "Unconfirmed result" }]} />
+    <SolarixProvider key={outcome} preview previewOutcome={outcome}><SolarixDeliveryExample /></SolarixProvider></div>;
 }
 
 function DirectJoinServiceExample() {
@@ -804,6 +823,7 @@ export default function UiKitPage() {
         {visible("fields") ? <Section id="fields">
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
           <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} />\n// BoostsPanel uses regular stock without a proxy or API key.'}><BoostServiceExample /></Example>
+          <Example title="SolarixAIO stock and delivery" source="src/components/SolarixWorkspace.tsx" code={'// SolarixAIO uses provider stock and shows an order receipt.\n// Stock, confirmation and delivery results are simulated in this preview.'}><SolarixExample /></Example>
           <Example title="Directly join services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} />'}><DirectJoinServiceExample /></Example>
           <Example title="Rotating duration" source="src/components/RotatingDurationField.tsx · shared/rotating-duration.mjs" code={'{pool === "rotating" ? <RotatingDurationField value={days} onChange={setDays} disabled={creating} /> : null}\n// Render inside community-category-choice is-expanded, directly after the Rotating service-option.\n// Reuses the Members category amount drawer and stock-duration-filter.\n// Four adjacent boxes: 7 / 14 / 30 / Custom. The fourth box is the numeric Input itself. Default 30.'}><RotatingDurationExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>

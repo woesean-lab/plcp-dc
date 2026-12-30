@@ -18,6 +18,7 @@ import { registerEldoradoIntegrationSettings } from "./eldorado-integration-sett
 import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client, extractBoostStockToken, extractSalta7AccountToken, extractLegacySalta7AccountToken, maskBoostStockToken } from "./salta7.mjs";
 import { runBoostsPanelBoost } from "./boostspanel.mjs";
+import { createSolarixService, registerSolarixRoutes } from "./solarix-aio.mjs";
 import { getBoostProviderName } from "../shared/boost-providers.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
@@ -5775,6 +5776,15 @@ async function loadSalta7ApiKey() {
 }
 
 const salta7Client = createSalta7Client({ loadKey: loadSalta7ApiKey });
+const solarixService = createSolarixService({
+  load: loadEncryptedSetting,
+  save: saveEncryptedSetting,
+  claim: async (key, value) => (await pool.query(
+    "INSERT INTO app_settings (setting_key, encrypted_value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (setting_key) DO NOTHING",
+    [key, encryptCredential(value)]
+  )).rowCount > 0,
+  remove: async key => { await pool.query("DELETE FROM app_settings WHERE setting_key = $1", [key]); }
+});
 const communityDirectJoin = createCommunityDirectJoin({ pool, client: salta7Client, decrypt: decryptCredential,
   dcordClient: createCommunityDcordJoinClient({ run: runDcordBoostToken, loadKey: loadDcordApiKey }), loadDcordProxy: loadCommunityDcordJoinProxy });
 const salta7Humanizer = createSalta7Humanizer({
@@ -15490,6 +15500,22 @@ app.get("/api/admin/config", requireSession, async (_req, res, next) => {
   }
 });
 
+registerSolarixRoutes(app, { requireSession, service: solarixService, authorizeDelivery: async (req, res, input) => {
+  const config = await inviteVerificationBotSettings.resolve();
+  if (!await requireDiscordOrderAgeAcknowledgement({ body: { id: input.invite, allowAgeRestricted: req.body.allowAgeRestricted } }, res, config)) return false;
+  const server = await resolveDiscordInviteWithBot(input.invite, config.botToken)
+    ?? await resolveDiscordInvite(input.invite, { allowWebFallback: true });
+  const screening = await checkDcordBoostMembershipScreening(input.invite, server, config);
+  if (screening.status === "open" && req.body.allowMembershipScreening !== true) {
+    res.status(409).json({ message: "Membership screening is enabled on this server. Disable the join form before boosting." });
+    return false;
+  }
+  if (screening.status === "unknown") {
+    res.status(503).json({ code: "screening_unavailable", message: "Could not verify this invite's join application settings. No order was created. Please try again." });
+    return false;
+  }
+  return true;
+} });
 registerRocketRoutes(app, { requireSession, service: rocketService });
 
 app.put("/api/salta7/config", requireSession, async (req, res, next) => {

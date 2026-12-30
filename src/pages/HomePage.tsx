@@ -172,12 +172,13 @@ import {
   saveDcordProxies,
   getRotatingBoostStock,
 } from "../lib/integration";
-import type { BoostProvider, BoostStock, BoostTokenCheck, BoostTokenStockInput, BoostTokenStockSnapshot, BoostUsedToken, CommunityDirectProvider, CommunityJoinMethod, CreateOrderPayload, OrderStatusResponse, ServiceType, TrackedOrder, RotatingBoostAccount } from "../types";
+import type { BoostStock, BoostTokenCheck, BoostTokenStockInput, BoostTokenStockSnapshot, BoostUsedToken, CommunityDirectProvider, CommunityJoinMethod, CreateOrderPayload, OrderStatusResponse, ServiceType, TrackedOrder, RotatingBoostAccount } from "../types";
 import { BoostTokenCheckBadge, BoostTokenCheckSelectedButton, isBoostTokenCheckPending } from "../components/BoostTokenCheckControls";
 import { RotatingBoostStockPanel } from "../components/RotatingBoostStockPanel";
 import { ProxyRoutingEditor } from "../components/ProxyRoutingEditor";
 import { OrderReactionOption } from "../components/OrderReactionOption";
-import { BoostServiceField } from "../components/BoostServiceField";
+import { BoostServiceField, type BoostServiceChoice } from "../components/BoostServiceField";
+import { useSolarix } from "../components/SolarixWorkspace";
 import { getBoostProviderName } from "../../shared/boost-providers.mjs";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
@@ -188,6 +189,8 @@ import { BoostStockStatus, boostStockOrderLink } from "../components/BoostStockS
 const ORDER_INVITE_CONVERSION_KEY = "plcp-dc-order-invite-conversion";
 const ORDER_INVITE_CONVERSION_END = Date.parse("2026-12-14T00:00:00+03:00");
 
+type OrderDraft = Omit<CreateOrderPayload, "boostProvider"> & { boostProvider?: BoostServiceChoice };
+
 const EMPTY_FORM = {
   service: "COMMUNITY-OFFLINE" as ServiceType,
   serverId: "",
@@ -196,7 +199,7 @@ const EMPTY_FORM = {
   duration: 1 as 1 | 3,
   boostStockPool: "regular" as "regular" | "rotating",
   rotatingDurationDays: String(ROTATING_DEFAULT_DAYS),
-  boostProvider: "salta7" as BoostProvider,
+  boostProvider: "salta7" as BoostServiceChoice,
   useProxy: true,
   communityCategoryId: "offline",
   communityMultiCategory: false,
@@ -579,6 +582,7 @@ function HomePageSkeleton({ tab }: { tab: AdminTab }) {
 }
 
 export default function HomePage() {
+  const solarix = useSolarix();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const activeTab = normalizeAdminTab(searchParams.get("tab"));
@@ -761,9 +765,9 @@ export default function HomePage() {
   const [communityBulkAction, setCommunityBulkAction] = useState<"top" | "up" | "down" | "bottom" | "delete" | "transfer" | "onliner_connect" | "onliner_reconnect" | "onliner_disconnect" | null>(null);
   const [exportingCommunityTokens, setExportingCommunityTokens] = useState<"access" | "account" | null>(null);
   const [communityTransferCategoryId, setCommunityTransferCategoryId] = useState("");
-  const [orderConfirmationPayload, setOrderConfirmationPayload] = useState<CreateOrderPayload | null>(null);
-  const [boostScreeningPendingPayload, setBoostScreeningPendingPayload] = useState<CreateOrderPayload | null>(null);
-  const [ageRestrictionPending, setAgeRestrictionPending] = useState<{ payload: CreateOrderPayload; unknown: boolean } | null>(null);
+  const [orderConfirmationPayload, setOrderConfirmationPayload] = useState<OrderDraft | null>(null);
+  const [boostScreeningPendingPayload, setBoostScreeningPendingPayload] = useState<OrderDraft | null>(null);
+  const [ageRestrictionPending, setAgeRestrictionPending] = useState<{ payload: OrderDraft; unknown: boolean } | null>(null);
   const [deletingTrackedOrder, setDeletingTrackedOrder] = useState(false);
   const [availability, setAvailability] = useState("");
   const [availabilityMaximum, setAvailabilityMaximum] = useState<number | null>(null);
@@ -837,7 +841,16 @@ export default function HomePage() {
   const canConvertBoostInvite = inviteConversionEnabled && selectedIsBoost;
   const orderInvite = form.serverId.trim();
   const isOrderTargetCommitted = orderInvite !== "" && (orderInvite === committedOrderTarget || isGuildId(orderInvite));
-  const canCheckOrderAvailability = !selectedIsCommunity || isOrderTargetCommitted;
+  const selectedIsSolarix = selectedIsBoost && form.boostProvider === "solarix";
+  const solarixLoading = selectedIsSolarix && Boolean(solarix?.loading || (!solarix?.config && !solarix?.error));
+  const solarixCapacity = Math.min(1000, solarix?.stock?.tiers.find(tier => tier.duration === (form.duration === 3 ? "3m" : "1m"))?.boosts ?? 0);
+  const refreshSolarixStock = solarix?.refreshStock;
+  useEffect(() => { if (activeTab === "create" && selectedIsSolarix) refreshSolarixStock?.(); }, [activeTab, selectedIsSolarix, refreshSolarixStock]);
+  useEffect(() => {
+    if (activeTab !== "create" || searchParams.get("boostService") !== "solarix") return;
+    setForm(current => ({ ...current, service: "DCORD-BOOSTS", boostProvider: "solarix", boostStockPool: "regular" }));
+  }, [activeTab, searchParams]);
+  const canCheckOrderAvailability = !selectedIsSolarix && (!selectedIsCommunity || isOrderTargetCommitted);
   const matchedInviteResolution = resolvedOrderInvite?.invite === orderInvite ? resolvedOrderInvite.resolution : undefined;
   const convertedMembersInvite = canConvertOrderInvite ? matchedInviteResolution : undefined;
   const convertedOrderServerId = convertedMembersInvite?.guildId;
@@ -847,10 +860,12 @@ export default function HomePage() {
   const selectedCommunityAmount = selectedCommunityAllocations.reduce((total, allocation) => total + allocation.amount, 0);
   const selectedCommunityReady = selectedCommunityCategory?.summary.ready ?? 0;
   const selectedCommunityOrderLimit = availabilityMaximum ?? selectedCommunityReady;
-  const selectedApiConfigured = selectedIsBoost ? (form.boostProvider === "boostspanel" || (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured))
+  const selectedApiConfigured = selectedIsSolarix ? Boolean(solarix?.config?.configured)
+    : selectedIsBoost ? (form.boostProvider === "boostspanel" || (form.boostProvider === "salta7" ? salta7Configured : dcordConfigured))
     : Boolean(communityStatus?.configured) && (effectiveCommunityJoinMethod !== "directly" || (form.directJoinProvider === "dcord" ? dcordConfigured : salta7Configured));
   const selectedCanCreate = selectedApiConfigured && (
-    !selectedIsCommunity || (
+    selectedIsSolarix ? !solarixLoading && !solarix?.error && Boolean(orderInvite) && form.amount >= 2 && form.amount % 2 === 0 && form.amount <= solarixCapacity
+    : !selectedIsCommunity || (
       isOrderTargetCommitted &&
       !checkingAvailability &&
       availabilityMaximum !== null &&
@@ -867,7 +882,8 @@ export default function HomePage() {
   }, [form.communityJoinMethod, selectedCommunityJoinMethods.join("|"), selectedIsCommunity]);
   const rotatingCapacity = rotatingAccounts.filter((row) => row.status === "available").length * 2;
   const rotatingOrderCapacity = rotatingAccounts.filter(row => isRotatingAccountAvailable(row, Number(form.rotatingDurationDays))).length * 2;
-  const selectedBoostCapacity = form.boostStockPool === "rotating" ? rotatingOrderCapacity : form.duration === 3 ? boostStock.threeMonth * 2 : boostStock.oneMonth * 2;
+  const selectedBoostCapacity = selectedIsSolarix ? solarixCapacity
+    : form.boostStockPool === "rotating" ? rotatingOrderCapacity : form.duration === 3 ? boostStock.threeMonth * 2 : boostStock.oneMonth * 2;
 
   const regularUsedBoostTokens = useMemo(() => usedBoostTokens.filter((item) => item.boostStockPool !== "rotating"), [usedBoostTokens]);
   const rotatingUsedBoostTokens = useMemo(() => usedBoostTokens.filter((item) => item.boostStockPool === "rotating"), [usedBoostTokens]);
@@ -3227,7 +3243,7 @@ export default function HomePage() {
     }
   }
 
-  async function submitCreateOrder(payload: CreateOrderPayload) {
+  async function submitCreateOrder(payload: OrderDraft) {
     const targetId = String(payload.id ?? "").trim();
     const payloadIsBoost = isBoostService(payload.service);
     const payloadIsCommunity = isCommunityService(payload.service);
@@ -3238,8 +3254,17 @@ export default function HomePage() {
     if (!payload.allowAgeRestricted && resolvedBeforeCreate.ageRestricted !== false) {
       throw new Error(resolvedBeforeCreate.ageRestricted === true ? DISCORD_AGE_RESTRICTION_MESSAGE : DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE);
     }
+    const boostProvider = payload.boostProvider;
+    if (boostProvider === "solarix") {
+      if (!solarix) throw new Error("SolarixAIO is unavailable.");
+      await solarix.submitOrder({ invite: targetId, amount: payload.amount, duration: payload.duration === 3 ? "3m" : "1m" }, {
+        allowAgeRestricted: payload.allowAgeRestricted, allowMembershipScreening: payload.allowMembershipScreening
+      });
+      return;
+    }
     const created = await createOrder({
       ...payload,
+      boostProvider,
       id: targetId,
       resolvedGuildId: resolvedBeforeCreate.guildId,
       resolvedGuildName: resolvedBeforeCreate.guildName,
@@ -3258,7 +3283,7 @@ export default function HomePage() {
     const nextOrder: TrackedOrder = {
       uniqid: created.uniqid,
       provider: payloadIsBoost ? "dcord" : "community",
-      boostProvider: payloadIsBoost ? payload.boostProvider : undefined,
+      boostProvider: payloadIsBoost ? boostProvider : undefined,
       service: payload.service,
       serverId,
       serverName,
@@ -3301,6 +3326,7 @@ export default function HomePage() {
 
   function handleCreateOrder(event: FormEvent) {
     event.preventDefault();
+    if (selectedIsSolarix && !selectedCanCreate) return;
     const boostProvider = form.boostProvider;
     if (selectedIsBoost && form.boostStockPool === "rotating" && !isValidRotatingDurationDays(Number(form.rotatingDurationDays))) {
       notifyError(`Choose a Rotating duration between ${ROTATING_MIN_DAYS} and ${ROTATING_MAX_DAYS} whole days.`);
@@ -3320,7 +3346,7 @@ export default function HomePage() {
     }
 
     const convertedTarget = Date.now() < ORDER_INVITE_CONVERSION_END ? convertedOrderServerId : undefined;
-    const payload: CreateOrderPayload = {
+    const payload: OrderDraft = {
       service: form.service,
       id: convertedTarget ?? form.serverId.trim(),
       amount: form.amount,
@@ -3347,7 +3373,7 @@ export default function HomePage() {
     setOrderConfirmationPayload(payload);
   }
 
-  function presentCreateOrderWarning(error: unknown, payload: CreateOrderPayload) {
+  function presentCreateOrderWarning(error: unknown, payload: OrderDraft) {
     if (!(error instanceof Error)) return false;
     if ([DISCORD_AGE_RESTRICTION_MESSAGE, DISCORD_AGE_RESTRICTION_UNKNOWN_MESSAGE].includes(error.message)) {
       setBoostScreeningPendingPayload(null);
@@ -3991,15 +4017,17 @@ export default function HomePage() {
                       <div className="service-selector-heading">
                         <div>
                           <span className={fieldLabelClass}>Boost stock source</span>
-                          <p className="service-selector-copy">Stock pool for this order.</p>
+                          <p className="service-selector-copy">{selectedIsSolarix ? "SolarixAIO stock for this order." : "Stock pool for this order."}</p>
                         </div>
-                        <span className="service-selector-count">3 stock options</span>
+                        <span className="service-selector-count">{selectedIsSolarix ? 2 : 3} stock options</span>
                       </div>
-                      <div className="service-grid boost-duration-grid">
-                        {([{ duration: 1, pool: "regular" }, { duration: 3, pool: "regular" }, { duration: 1, pool: "rotating" }] as const).map(({ duration, pool }, index) => {
+                      <div className="service-grid boost-duration-grid" data-provider={selectedIsSolarix ? "solarix" : undefined}>
+                        {([{ duration: 1, pool: "regular" }, { duration: 3, pool: "regular" }, { duration: 1, pool: "rotating" }] as const)
+                          .filter(({ pool }) => !selectedIsSolarix || pool === "regular").map(({ duration, pool }, index) => {
                           const selected = form.duration === duration && form.boostStockPool === pool;
-                          const tokenStock = pool === "rotating" ? rotatingOrderCapacity / 2 : duration === 3 ? boostStock.threeMonth : boostStock.oneMonth;
-                          const boostCapacity = tokenStock * 2;
+                          const solarixTier = selectedIsSolarix ? solarix?.stock?.tiers.find(tier => tier.duration === (duration === 3 ? "3m" : "1m")) : undefined;
+                          const tokenStock = selectedIsSolarix ? solarixTier?.tokens : pool === "rotating" ? rotatingOrderCapacity / 2 : duration === 3 ? boostStock.threeMonth : boostStock.oneMonth;
+                          const boostCapacity = selectedIsSolarix ? solarixTier?.boosts : (tokenStock ?? 0) * 2;
                           const requiredTokens = Math.max(1, Math.ceil((Number(form.amount) || 0) / 2));
 
                           return (
@@ -4014,6 +4042,7 @@ export default function HomePage() {
                                 name="boostDuration"
                                 value={`${pool}-${duration}`}
                                 checked={selected}
+                                disabled={selectedIsSolarix && (solarixLoading || Boolean(solarix?.error) || !solarixTier)}
                                 onChange={() =>
                                   setForm((current) => {
                                     const nextCapacity = boostCapacity ?? 0;
@@ -4044,7 +4073,7 @@ export default function HomePage() {
                                 </span>
                               </span>
                               <span className="service-option-title">{pool === "rotating" ? "Rotating" : `${duration} Month`}</span>
-                              <BoostStockCounts tokens={tokenStock} boosts={boostCapacity} requiredTokens={requiredTokens} />
+                              <BoostStockCounts loading={solarixLoading} tokens={tokenStock} boosts={boostCapacity} requiredTokens={requiredTokens} />
                             </label>
                             {selected && pool === "rotating" ? <RotatingDurationField value={form.rotatingDurationDays} disabled={creating} onChange={rotatingDurationDays => {
                               availabilityRequestRef.current += 1;
@@ -4056,6 +4085,8 @@ export default function HomePage() {
                           );
                         })}
                       </div>
+                      {selectedIsSolarix && solarix?.error ? <div className="settings-load-error app-panel-soft mt-3" role="alert"><span>{solarix.error}</span><Button type="button" variant="secondary" size="xs" onClick={refreshSolarixStock}>Retry stock</Button></div> : null}
+                      {selectedIsSolarix && !solarixLoading && solarix?.stock && !solarix.error ? <p className="settings-field-note">Stock checked at {new Date(solarix.stock.checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. <Button type="button" variant="link" size="xs" onClick={refreshSolarixStock}>Refresh stock</Button></p> : null}
                     </fieldset>
                   ) : null}
 
@@ -4138,12 +4169,12 @@ export default function HomePage() {
                             <small>{dcordProxyCount ? `${dcordProxyCount} available; one is consumed per token` : "No proxies saved"}</small>
                           </label> : null}
 
-                          <label className={`boost-proxy-toggle ${form.isEldoradoSale ? "is-enabled" : ""}`}>
+                          {!selectedIsSolarix ? <label className={`boost-proxy-toggle ${form.isEldoradoSale ? "is-enabled" : ""}`}>
                             <input type="checkbox" checked={form.isEldoradoSale} onChange={(event) => setForm((current) => ({ ...current, isEldoradoSale: event.target.checked }))} />
                             <span><Star className="h-4 w-4" aria-hidden="true" /></span>
                             <strong>Eldorado sale?</strong>
                             <small>Show Eldorado promotion on the customer monitor.</small>
-                          </label>
+                          </label> : null}
                         </div>
                       </div>
                     </div>
@@ -4327,11 +4358,11 @@ export default function HomePage() {
                     {creating ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
                     {creating ? "Creating..." : "Create order"}
                   </Button>
-                  {!selectedApiConfigured ? (
+                  {!selectedApiConfigured && !solarixLoading ? (
                     <Button asChild variant="secondary" className="max-sm:w-full">
                       <Link to="/console?tab=settings">
                         <Settings2 className="h-4 w-4" aria-hidden="true" />
-                        Configure {selectedIsBoost ? form.boostProvider === "salta7" ? "Salta7" : "Dcord"
+                        Configure {selectedIsBoost ? getBoostProviderName(form.boostProvider)
                           : communityStatus?.configured && effectiveCommunityJoinMethod === "directly" ? form.directJoinProvider === "dcord" ? "Dcord" : "Salta7" : "Members bot"}
                       </Link>
                     </Button>
