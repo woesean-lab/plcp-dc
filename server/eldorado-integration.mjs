@@ -1,6 +1,7 @@
 import { blockedMemberStock, readBlockedStock } from "./eldorado-stock-failure.mjs";
 import { BOOST_ORDER_SERVICES } from "../shared/boost-providers.mjs";
 import { SOLARIX_ELDORADO_PROVIDER, solarixIntegrationStatus } from "./eldorado-integration-solarix.mjs";
+import { MACBOOSTS_ELDORADO_PROVIDER, macBoostsIntegrationStatus } from "./eldorado-integration-macboosts.mjs";
 import { normalizeSolarixDelivery } from "./solarix-aio.mjs";
 import { getCommunitySpeedDescription } from "../shared/community-speed.mjs";
 import { ROTATING_DEFAULT_DAYS, ROTATING_MIN_DAYS, ROTATING_MAX_DAYS, getRotatingDurationDays, isValidRotatingDurationDays } from "../shared/rotating-duration.mjs";
@@ -29,9 +30,11 @@ export function integrationRequestHash(body) {
   const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
   return crypto.createHash("sha256").update(JSON.stringify(canonical(body))).digest("hex");
 }
-export function registerEldoradoIntegration(app, { pool, readSettings = () => readEldoradoIntegrationSettings(pool), validateInvite, createMembers, createBoosts, recoverBoost, getCatalog, solarix }) {
-  const boostProviders = solarix ? [...BOOST_ORDER_SERVICES, SOLARIX_ELDORADO_PROVIDER] : BOOST_ORDER_SERVICES;
+export function registerEldoradoIntegration(app, { pool, readSettings = () => readEldoradoIntegrationSettings(pool), validateInvite, createMembers, createBoosts, recoverBoost, getCatalog, solarix, macBoosts }) {
+  const providerServices = new Map([[SOLARIX_ELDORADO_PROVIDER, solarix], [MACBOOSTS_ELDORADO_PROVIDER, macBoosts]]);
+  const boostProviders = [...BOOST_ORDER_SERVICES, ...[...providerServices].filter(([, service]) => service).map(([provider]) => provider)];
   const boostProviderIds = boostProviders.map(service => service.id);
+  const checksBoostAge = id => [SOLARIX_ELDORADO_PROVIDER.id, MACBOOSTS_ELDORADO_PROVIDER.id].includes(id);
   const authenticate = async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     const supplied = String(req.headers.authorization || "").replace(/^Bearer /, "");
@@ -47,6 +50,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
     if (record.kind === "boosts" && (record.state === SOLARIX_ELDORADO_PROVIDER.id || record.state === "solarix")) {
       return solarixIntegrationStatus(record, solarix);
     }
+    if (record.kind === "boosts" && record.state === MACBOOSTS_ELDORADO_PROVIDER.id) return macBoostsIntegrationStatus(record, macBoosts);
     const stored = await pool.query("SELECT payload FROM tracked_orders WHERE uniqid = $1", [record.uniqid]);
     let order = stored.rows[0]?.payload;
     if (order?.provider === "dcord") order = await recoverBoost(order);
@@ -60,13 +64,15 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
   };
   app.get(`${prefix}/catalog`, authenticate, async (req, res, next) => {
     try {
-      const solarixConfigured = solarix ? Boolean((await solarix.config().catch(() => null))?.configured) : false;
+      const advertisedProviders = await Promise.all(boostProviders.map(async provider => {
+        const service = providerServices.get(provider);
+        return service ? { ...provider, configured: Boolean((await service.config().catch(() => null))?.configured) } : provider;
+      }));
       res.json({
         ...(await getCatalog()),
         integration: "eldorado-v1",
         capabilities: { categoryAllocations: true, rotatingDurationDays: true, boostProviders: boostProviderIds },
-        boostProviders: boostProviders.map(service => service.id === SOLARIX_ELDORADO_PROVIDER.id
-          ? { ...service, configured: solarixConfigured } : service),
+        boostProviders: advertisedProviders,
         publicUrlConfigured: Boolean(req.eldoradoIntegrationSettings.public_base)
       });
     } catch (error) { next(error); }
@@ -74,7 +80,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
   app.post(`${prefix}/validate`, authenticate, async (req, res, next) => {
     try {
       const { kind, invite, boostProvider } = req.body || {};
-      const checkAgeRestriction = kind === "boosts" && boostProvider === SOLARIX_ELDORADO_PROVIDER.id;
+      const checkAgeRestriction = kind === "boosts" && checksBoostAge(boostProvider);
       const validation = await validateInvite({ kind, invite, ...(checkAgeRestriction ? { checkAgeRestriction } : {}) });
       res.json({ ok: true, ...(["closed", "unknown"].includes(validation?.screening) ? { screening: validation.screening } : {}) });
     }
@@ -93,6 +99,11 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       if (!/^[a-z0-9-]{8,100}$/i.test(String(externalId)) || !["members", "boosts"].includes(kind) || !Number.isSafeInteger(amount) || amount < 1 || amount > 100000) return res.status(400).json({ message: "A valid external order, service and amount are required." });
       if (kind === "boosts" && settings.boostProvider !== undefined && !boostProviderIds.includes(settings.boostProvider)) return res.status(400).json({ message: "Choose a supported boost provider." });
       const isSolarix = kind === "boosts" && settings.boostProvider === SOLARIX_ELDORADO_PROVIDER.id;
+      const isMacBoosts = kind === "boosts" && settings.boostProvider === MACBOOSTS_ELDORADO_PROVIDER.id;
+      if (isMacBoosts && (amount > MACBOOSTS_ELDORADO_PROVIDER.maxAmount || !MACBOOSTS_ELDORADO_PROVIDER.boostTypes.includes(settings.boostType)
+        || (settings.boostStockPool !== undefined && settings.boostStockPool !== "regular"))) {
+        return res.status(400).json({ message: `Choose a MacBoosts package and an amount from 1 to ${MACBOOSTS_ELDORADO_PROVIDER.maxAmount} boosts.` });
+      }
       const rotating = kind === "boosts" && settings.boostStockPool === "rotating";
       if (rotating && (Number(settings.duration) !== 1 || settings.boostProvider !== undefined && settings.boostProvider !== "salta7")) return res.status(400).json({ message: "Rotating stock requires Salta7 with a duration in days." });
       const rotatingDurationDays = settings.rotatingDurationDays ?? ROTATING_DEFAULT_DAYS;
@@ -125,16 +136,26 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
         }
         if (!(await solarix.config()).configured) return res.status(409).json({ message: "Configure SolarixAIO in PLCP-DC Settings before submitting an order." });
       }
-      await validateInvite({ kind, invite, ...(isSolarix ? { checkAgeRestriction: true } : {}) });
+      await validateInvite({ kind, invite, ...(isSolarix || isMacBoosts ? { checkAgeRestriction: true } : {}) });
       const uniqid = existing.rows[0]?.uniqid || crypto.randomUUID();
-      const inserted = existing.rows.length
-        ? await pool.query("UPDATE eldorado_integration_orders SET state='creating', error='' WHERE external_id=$1 AND state='blocked_stock' AND request_hash=$2 RETURNING *", [externalId, hash])
-        : await pool.query("INSERT INTO eldorado_integration_orders (external_id, uniqid, kind, amount, request_hash, state) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (external_id) DO NOTHING RETURNING *", [externalId, uniqid, kind, amount, hash, isSolarix ? SOLARIX_ELDORADO_PROVIDER.id : "creating"]);
-      if (!inserted.rows.length) {
+      const insertClaim = state => pool.query("INSERT INTO eldorado_integration_orders (external_id, uniqid, kind, amount, request_hash, state) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (external_id) DO NOTHING RETURNING *", [externalId, uniqid, kind, amount, hash, state]);
+      const respondToConcurrentOrder = async () => {
         const concurrent = await pool.query("SELECT * FROM eldorado_integration_orders WHERE external_id=$1", [externalId]);
         if (concurrent.rows[0].request_hash !== hash) return res.status(409).json({ message: "Concurrent request differs from the existing order." });
         return res.json(await serialize(concurrent.rows[0], publicBase));
+      };
+      if (isMacBoosts) {
+        let claimed;
+        await macBoosts.startIntegration({ invite, amount, boostType: settings.boostType, requestId: uniqid }, async () => {
+          claimed = (await insertClaim(MACBOOSTS_ELDORADO_PROVIDER.id)).rows[0];
+          return Boolean(claimed);
+        });
+        return claimed ? res.json(await serialize(claimed, publicBase)) : respondToConcurrentOrder();
       }
+      const inserted = existing.rows.length
+        ? await pool.query("UPDATE eldorado_integration_orders SET state='creating', error='' WHERE external_id=$1 AND state='blocked_stock' AND request_hash=$2 RETURNING *", [externalId, hash])
+        : await insertClaim(isSolarix ? SOLARIX_ELDORADO_PROVIDER.id : "creating");
+      if (!inserted.rows.length) return respondToConcurrentOrder();
       if (isSolarix) {
         // Only the process that saved the Eldorado claim can start delivery.
         // If the receipt write was interrupted, the existing claim stays reviewable.

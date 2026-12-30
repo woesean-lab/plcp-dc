@@ -29,9 +29,10 @@ Provider credentials are separate from this integration key.
 Integration routes require Authorization: Bearer <generated API key>:
 
 - GET /api/integrations/eldorado/catalog: category IDs, names and allowed methods.
-  `boostProviders` lists Dcord, Salta7, BoostsPanel and SolarixAIO. The same
-  provider IDs appear in `capabilities.boostProviders`. The SolarixAIO entry
-  includes `configured` from PLCP-DC Settings Connections.
+  `boostProviders` lists Dcord, Salta7, BoostsPanel, SolarixAIO and MacBoosts. The same
+  provider IDs appear in `capabilities.boostProviders`. SolarixAIO and MacBoosts
+  include `configured` from PLCP-DC Settings Connections. MacBoosts also reports
+  `maxAmount` and the supported `boostTypes`.
 - POST /api/integrations/eldorado/validate: { kind, invite }. Boost join forms
   return code join_application; unknown verification results fail closed.
 - POST /api/integrations/eldorado/orders: { externalId, kind, invite, amount,
@@ -45,6 +46,13 @@ Integration routes require Authorization: Bearer <generated API key>:
   SolarixAIO supplies its own 1- or 3-month stock and accepts even amounts from
   2 to 1000 boosts. Set `boostProvider` to `solarix-aio` in `/validate` to check
   age restrictions as well as the invite and join application before submission.
+  For MacBoosts, send `settings: { "boostProvider": "macboosts", "boostType": "1m", "boostStockPool": "regular" }`.
+  The package can be `1m`, `3m`, `2weeks` or `serverboost`. MacBoosts accepts
+  at most 30 boosts per Eldorado order, including all purchased units. The API
+  checks the selected package, reseller balance, stock and odd-quantity setting
+  before claiming the order. Set `boostProvider` to `macboosts` in `/validate`
+  to include the age restriction check. Both providers repeat invite validation
+  on order submission.
   Rotating duration is an integer from 7 to 87 days (default 30 for legacy
   requests); Regular orders keep their 1/3-month duration. The catalog advertises
   `capabilities.rotatingDurationDays: true`; deploy this integration update with
@@ -59,6 +67,9 @@ Integration routes require Authorization: Bearer <generated API key>:
   `COMPLETED` and a delivery message. Partial, failed and unconfirmed results
   return `REVIEW`. The retired `solarix` identifier is reserved for historical
   records and their status can be read by external ID.
+  MacBoosts status includes `boostType` once the receipt is available. Only a
+  matched receipt with the full confirmed boost count returns `COMPLETED` and a
+  delivery message. Partial, failed and unconfirmed MacBoosts results return `REVIEW`.
 
 externalId is the Eldorado order ID. It is unique and durable. The remote uniqid
 is reserved before the existing creation handler can touch stock. Retries reuse

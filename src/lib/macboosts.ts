@@ -15,8 +15,6 @@ export type MacBoostsReceipt = {
 
 const endpoint = "/api/macboosts";
 const json = { "Content-Type": "application/json" };
-const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
-export const formatMacBoostsPrice = (value: number) => usd.format(value);
 export const getMacBoostsConfig = (signal?: AbortSignal) => requestJson<{ configured: boolean }>(`${endpoint}/config`, { signal });
 export const saveMacBoostsConfig = (apiKey: string) => requestJson<{ configured: boolean }>(`${endpoint}/config`, {
   method: "PUT", headers: json, body: JSON.stringify({ apiKey })

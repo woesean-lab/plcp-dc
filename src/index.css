@@ -1822,10 +1822,15 @@
     --service-tone-ink: #ffe9a4;
   }
 
-  .service-option:hover {
+  .service-option:hover:where(:not([data-sold-out])) {
     border-color: var(--app-border-strong);
     background: var(--app-surface-raised);
     transform: translateY(-2px);
+  }
+
+  .service-option[data-sold-out] {
+    cursor: not-allowed;
+    opacity: 0.55;
   }
 
   .service-option:has(input:focus-visible) {
@@ -2346,15 +2351,38 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  @media (min-width: 960px) {
-    .community-speed-profile-options.boost-service-options.is-boost-order {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
+  .boost-service-field {
+    container: boost-services / inline-size;
   }
 
-  @media (min-width: 1200px) {
+  .community-speed-profile-options.boost-service-options.is-boost-order {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .boost-service-group {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .boost-service-group.is-external {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-block-start: 1px solid var(--app-divider);
+    padding-block-start: 8px;
+  }
+
+  @container boost-services (min-width: 790px) {
     .community-speed-profile-options.boost-service-options.is-boost-order {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    }
+
+    .boost-service-group.is-external {
+      border-block-start: 0;
+      border-inline-start: 1px solid var(--app-divider);
+      padding-block-start: 0;
+      padding-inline-start: 8px;
     }
   }
 
@@ -10165,7 +10193,8 @@
   .community-join-method-options,
   .community-speed-profile-options,
   .community-speed-profile-options.boost-service-options,
-  .community-speed-profile-options.boost-service-options.is-boost-order {
+  .boost-service-group,
+  .boost-service-group.is-external {
     grid-template-columns: 1fr;
   }
 

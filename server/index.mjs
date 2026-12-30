@@ -16190,7 +16190,7 @@ async function validateEldoradoIntegrationInvite(input) {
 }
 registerEldoradoIntegrationSettings(app, { pool, requireSession });
 registerEldoradoIntegration(app, { pool, validateInvite: validateEldoradoIntegrationInvite,
-  createMembers: createCommunityOrder, createBoosts: createBoostOrder, recoverBoost: recoverStaleDcordBoostOrder, solarix: solarixService,
+  createMembers: createCommunityOrder, createBoosts: createBoostOrder, recoverBoost: recoverStaleDcordBoostOrder, solarix: solarixService, macBoosts: macBoostsService,
   getCatalog: async () => { const config = await getCommunityOAuthConfig(); const categories = await pool.query("SELECT id,name,join_methods,is_periodic,reaction_use_enabled FROM community_stock_categories WHERE guild_id=$1 ORDER BY name", [config.guildId]); return { categories: categories.rows, services: ["COMMUNITY-ONLINE", "COMMUNITY-OFFLINE", "DCORD-BOOSTS"] }; }
 });
 

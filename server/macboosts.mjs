@@ -118,33 +118,39 @@ export function createMacBoostsService({ load, save, claim, remove, extractInvit
       return deliveryResult(receipt, remote, extractInvite, now());
     } catch { return { ...receipt, message: "The MacBoosts status check did not finish. Checking the same order again." }; }
   }
-  async function start(value, authorize) {
+  async function startDelivery(value, authorize, claimIntegrationOrder) {
     const id = value?.requestId, amount = value?.amount, boostType = value?.boostType;
     const invite = extractInvite(value?.invite), pricePerBoost = value?.pricePerBoost;
     if (!validReceiptId(id) || !MACBOOSTS_TYPES.includes(boostType) || !Number.isSafeInteger(amount) || amount < 1 || amount > MACBOOSTS_MAX_AMOUNT
-      || !isMacBoostsInviteCode(invite) || !money(pricePerBoost) || pricePerBoost <= 0) {
+      || !isMacBoostsInviteCode(invite) || (!claimIntegrationOrder && (!money(pricePerBoost) || pricePerBoost <= 0))) {
       throw error(`Choose a MacBoosts package, a Discord invite and 1 to ${MACBOOSTS_MAX_AMOUNT} boosts.`);
     }
-    const input = { invite, amount, boostType, pricePerBoost };
     const existing = await load(receiptKey(id));
     if (existing) {
-      if (JSON.stringify(JSON.parse(existing).input) !== JSON.stringify(input)) throw error("This MacBoosts request ID belongs to a different order.", 409);
+      const { input } = JSON.parse(existing);
+      if (input.invite !== invite || input.amount !== amount || input.boostType !== boostType || (!claimIntegrationOrder && input.pricePerBoost !== pricePerBoost)) {
+        throw error("This MacBoosts request ID belongs to a different order.", 409);
+      }
       return read(id);
     }
     const key = await load(configKey);
     if (!key) throw error("Configure MacBoosts in Settings → Connections.", 409);
-    if (!await authorize(input)) return null;
+    if (authorize && !await authorize({ invite, amount, boostType, pricePerBoost })) return null;
     const client = createClient(key, transport);
     const account = await client.account().catch(reason => { throw error(reason.message, reason.statusCode, "macboosts_stock_unavailable"); });
     const product = account.products.find(item => item.id === boostType);
     if (account.blocked) throw error("The MacBoosts reseller account is blocked.", 409);
-    if (!product || pricePerBoost !== product.pricePerBoost) throw error("The MacBoosts package or price changed. Refresh stock and check the order again.", 409);
+    if (!product || (!claimIntegrationOrder && pricePerBoost !== product.pricePerBoost)) throw error("The MacBoosts package or price changed. Refresh stock and check the order again.", 409);
     if ((!account.allowOddQuantity && amount % 2) || amount > macBoostsCapacity(product.stockBoosts, account.allowOddQuantity)) throw error("The selected quantity is unavailable in MacBoosts stock.", 409);
     if (amount * product.pricePerBoost > account.balanceUsd + 1e-8) throw error("The MacBoosts balance is too low for this order.", 409);
 
+    // The integration uses the current reseller price and claims the external ID
+    // only after preflight succeeds. The receipt claim guards the provider POST.
+    if (claimIntegrationOrder && !await claimIntegrationOrder()) return null;
+    const input = { invite, amount, boostType, pricePerBoost: product.pricePerBoost };
     const receipt = { id, input, itemLabel: product.label, added: 0, failed: 0, status: "running",
       message: "Waiting for MacBoosts to confirm the order.", startedAt: new Date(now()).toISOString() };
-    if (!await claim(receiptKey(id), JSON.stringify(receipt))) return start(value, authorize);
+    if (!await claim(receiptKey(id), JSON.stringify(receipt))) return startDelivery(value, authorize, claimIntegrationOrder);
     const execution = (async () => {
       let result;
       try {
@@ -160,7 +166,9 @@ export function createMacBoostsService({ load, save, claim, remove, extractInvit
     void execution.catch(() => {}).finally(() => executions.delete(id));
     return receipt;
   }
-  return { config, saveConfig, clearConfig: () => remove(configKey), stock, read, start, executions };
+  return { config, saveConfig, clearConfig: () => remove(configKey), stock, read, executions,
+    start: (value, authorize) => startDelivery(value, authorize),
+    startIntegration: (value, claimOrder) => startDelivery(value, null, claimOrder) };
 }
 
 export function registerMacBoostsRoutes(app, { requireSession, service, authorizeDelivery }) {

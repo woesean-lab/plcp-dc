@@ -3,10 +3,11 @@ import { integrationKeyHash } from "./eldorado-integration-settings.mjs";
 import assert from "node:assert/strict";
 import { registerEldoradoIntegration, integrationRequestHash, buildEldoradoDeliveryMessage } from "./eldorado-integration.mjs";
 import { createSolarixService, solarixSignature } from "./solarix-aio.mjs";
+import { createMacBoostsService } from "./macboosts.mjs";
 const externalId = "eldorado-test-1";
 const key = "a".repeat(40);
 const payload = { externalId, kind: "boosts", amount: 14, invite: "https://discord.gg/customer", settings: { duration: 1 } };
-function fixture({ screening = "closed", validationError, solarix } = {}) {
+function fixture({ screening = "closed", validationError, solarix, macBoosts } = {}) {
   const routes = new Map(), records = new Map(), orders = new Map();
   const validations = [];
   let creates = 0, creationRequest, rejectInvite = false, failCreate = false, shortage = null;
@@ -39,7 +40,7 @@ function fixture({ screening = "closed", validationError, solarix } = {}) {
     const order = { uniqid: req.integrationOrderId, provider: req.body.service ? "community" : "dcord", amount: req.body.amount, categoryAllocations: req.body.categoryAllocations, duration: req.body.duration, boostStockPool: req.body.boostStockPool, rotatingDurationDays: req.body.rotatingDurationDays, added: 0, status: "PROCESS", secretToken: "never-expose", dcordResults: [{ token: "never-expose" }], serverId: "guild" };
     orders.set(order.uniqid, order); res.json({ uniqid: order.uniqid });
   };
-  registerEldoradoIntegration(app, { pool, solarix, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async value => { validations.push(value); if (validationError) throw validationError; if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); return { screening }; } });
+  registerEldoradoIntegration(app, { pool, solarix, macBoosts, readSettings: async () => ({ key_hash: integrationKeyHash(key), public_base: "https://dc.example.test" }), createMembers: create, createBoosts: create, recoverBoost: async value => value, getCatalog: async () => ({ categories: [] }), validateInvite: async value => { validations.push(value); if (validationError) throw validationError; if (rejectInvite) throw Object.assign(new Error("New invite required"), { statusCode: 409, code: "join_application" }); return { screening }; } });
   const call = async (method, path, body = payload, authorization = `Bearer ${key}`) => {
     const req = Object.assign(Object.create({ protocol: "https", get() { return "dc.example.test"; } }), { headers: { authorization }, body, params: { externalId } });
     const res = { statusCode: 200, set() { return this; }, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; return this; } };
@@ -201,6 +202,70 @@ test("BoostsPanel regular orders forward the selected provider and reuse the sam
 });
 
 const solarixOrder = { ...payload, settings: { duration: 3, boostProvider: "solarix-aio", boostStockPool: "regular" } };
+const macBoostsOrder = { ...payload, amount: 30, settings: { boostProvider: "macboosts", boostType: "2weeks", boostStockPool: "regular" } };
+
+test("Eldorado MacBoosts submits at most once and confirms only its own receipt", async () => {
+  const storage = new Map([["macboosts_api_key", "RSL-mock-eldorado"]]);
+  let stockReads = 0, submits = 0;
+  let result = { status: "partial", amount: "10/30", success: 10, failed: 20 };
+  const macBoosts = createMacBoostsService({
+    load: async key => storage.get(key), save: async (key, value) => storage.set(key, value),
+    claim: async (key, value) => { if (storage.has(key)) return false; storage.set(key, value); return true; },
+    extractInvite: value => typeof value === "string" ? value.replace("https://discord.gg/", "") : null,
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/status/mock-reference") {
+        assert.equal(url.search, "");
+        return Response.json({ status: "success", order: { id: "mock-reference", boostType: "2weeks", serverLink: payload.invite, ...result } });
+      }
+      assert.equal(url.pathname, "/api/reseller");
+      if (request.method === "POST") {
+        submits++;
+        assert.deepEqual(JSON.parse(request.body), { boost_amount: 30, boost_type: "2weeks", server_link: "customer" });
+        return Response.json({ status: "success", order_id: "mock-reference" });
+      }
+      stockReads++;
+      return Response.json({ status: "success", blocked: false, allow_odd_quantity: true, credit_balance: 100,
+        available_boost_types: [{ id: "2weeks", label: "2 Weeks", stock_boosts: 83, price_per_boost: 0.25 }] });
+    }
+  });
+  const f = fixture({ macBoosts });
+  const catalog = (await f.call("GET", "/catalog")).body;
+  assert.ok(catalog.capabilities.boostProviders.includes("macboosts"));
+  assert.deepEqual(catalog.boostProviders.at(-1), { id: "macboosts", name: "MacBoosts", configured: true, maxAmount: 30, boostTypes: ["1m", "3m", "2weeks", "serverboost"] });
+  assert.equal((await f.call("POST", "/orders", { ...macBoostsOrder, amount: 31 })).statusCode, 400);
+  assert.equal(stockReads, 0);
+  assert.equal(f.records.size, 0);
+  await f.call("POST", "/validate", { kind: "boosts", invite: payload.invite, boostProvider: "macboosts" });
+  assert.equal(f.validations.at(-1).checkAgeRestriction, true);
+  const branches = await Promise.all([f.call("POST", "/orders", macBoostsOrder), f.call("POST", "/orders", macBoostsOrder)]);
+  assert.equal(branches[0].body.uniqid, branches[1].body.uniqid);
+  await macBoosts.executions.get(branches[0].body.uniqid);
+  const partial = (await f.call("GET", "/orders/:externalId")).body;
+  assert.equal(partial.status, "REVIEW");
+  assert.equal(partial.failureCode, "macboosts_partial");
+  assert.equal(partial.added, 10);
+  assert.equal(partial.deliveryMessage, "");
+  result = { status: "completed", amount: "30/30", success: 30, failed: 0 };
+  const completed = (await f.call("POST", "/orders", macBoostsOrder)).body;
+  assert.equal(completed.status, "COMPLETED");
+  assert.equal(completed.boostType, "2weeks");
+  assert.equal(completed.added, 30);
+  assert.match(completed.deliveryMessage, /30 boosts/);
+  assert.doesNotMatch(JSON.stringify(completed), /customer|RSL-|mock-reference|price|balance/);
+  assert.equal((await f.call("POST", "/orders", { ...macBoostsOrder, settings: { ...macBoostsOrder.settings, boostType: "1m" } })).statusCode, 409);
+  assert.equal(submits, 1);
+  assert.equal(f.creates, 0);
+});
+
+test("Eldorado MacBoosts keeps invalid packages and invite failures out of the purchase path", async () => {
+  const macBoosts = { config: async () => ({ configured: false }), startIntegration: async () => assert.fail("Unexpected order") };
+  const f = fixture({ macBoosts, validationError: Object.assign(new Error("Invite check failed"), { statusCode: 409, code: "join_application" }) });
+  assert.equal((await f.call("GET", "/catalog")).body.boostProviders.at(-1).configured, false);
+  assert.equal((await f.call("POST", "/orders", { ...macBoostsOrder, settings: { boostProvider: "macboosts", boostType: "unknown" } })).statusCode, 400);
+  assert.equal((await f.call("POST", "/orders", macBoostsOrder)).body.code, "join_application");
+  assert.equal(f.validations.at(-1).checkAgeRestriction, true);
+  assert.equal(f.records.size, 0);
+});
 
 test("configured SolarixAIO is advertised without connection credentials and ships from its own receipt", async () => {
   const now = 1795683600000;

@@ -182,7 +182,7 @@ import { useSolarix } from "../components/SolarixWorkspace";
 import { MacBoostsStockField } from "../components/MacBoostsStockField";
 import { MacBoostsDeliveryDialog } from "../components/MacBoostsDeliveryDialog";
 import { useMacBoosts } from "../lib/use-macboosts";
-import { formatMacBoostsPrice, type MacBoostsProduct } from "../lib/macboosts";
+import type { MacBoostsProduct } from "../lib/macboosts";
 import { MACBOOSTS_MAX_AMOUNT, isMacBoostsInviteCode, macBoostsCapacity, type MacBoostsType } from "../../shared/macboosts.mjs";
 import { getBoostProviderName } from "../../shared/boost-providers.mjs";
 import { BoostStockCounts } from "../components/BoostStockCounts";
@@ -853,8 +853,8 @@ export default function HomePage() {
   const macBoosts = useMacBoosts(activeTab === "create" && selectedIsMacBoosts);
   const macBoostsAccount = macBoosts.stock?.configured ? macBoosts.stock : null;
   const macBoostsProducts = macBoostsAccount?.products;
-  const macBoostsProduct = macBoostsProducts?.find(product => product.id === macBoostType)
-    ?? macBoostsProducts?.find(product => product.stockBoosts > 0) ?? macBoostsProducts?.[0];
+  const macBoostsProduct = macBoostsProducts?.find(product => product.id === macBoostType && product.stockBoosts > 0)
+    ?? macBoostsProducts?.find(product => product.stockBoosts > 0);
   const macBoostsLoading = selectedIsMacBoosts && (macBoosts.loading || (!macBoosts.stock && !macBoosts.stockError));
   const boostAmountStep = selectedIsMacBoosts && macBoostsAccount?.allowOddQuantity ? 1 : 2;
   const macBoostsLimit = macBoostsAccount && macBoostsProduct && !macBoostsAccount.blocked
@@ -5510,10 +5510,7 @@ export default function HomePage() {
                 <div className="order-confirm-meta">
                   {orderConfirmationPayload.duration ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.boostStockPool === "rotating" ? `Rotating stock · ${getRotatingDurationDays(orderConfirmationPayload)} days` : `${orderConfirmationPayload.duration} month`}</span> : null}
                   {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{getBoostProviderName(orderConfirmationPayload.boostProvider)}</span> : null}
-                  {orderConfirmationPayload.macBoostsProduct ? <>
-                    <span><Bot className="h-3.5 w-3.5" />MacBoosts · {orderConfirmationPayload.macBoostsProduct.label}</span>
-                    <span>{formatMacBoostsPrice(orderConfirmationPayload.amount * orderConfirmationPayload.macBoostsProduct.pricePerBoost)}</span>
-                  </> : null}
+                  {orderConfirmationPayload.macBoostsProduct ? <span><Bot className="h-3.5 w-3.5" />MacBoosts · {orderConfirmationPayload.macBoostsProduct.label}</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && orderConfirmationPayload.joinMethod !== "directly" ? <span><Bot className="h-3.5 w-3.5" />Automatic bot assignment</span> : null}
                   {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider === "dcord" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) ? <span><ListChecks className="h-3.5 w-3.5" />{orderConfirmationPayload.joinMethod === "experimental_join" ? "Experimental Join" : orderConfirmationPayload.joinMethod === "directly" ? `Directly · ${orderConfirmationPayload.directJoinProvider === "dcord" ? "Dcord" : "Salta7"}` : "Create Invite"}</span> : null}
