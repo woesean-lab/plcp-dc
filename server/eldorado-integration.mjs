@@ -102,7 +102,7 @@ export function registerEldoradoIntegration(app, { pool, readSettings = () => re
       const isMacBoosts = kind === "boosts" && settings.boostProvider === MACBOOSTS_ELDORADO_PROVIDER.id;
       if (isMacBoosts && (amount > MACBOOSTS_ELDORADO_PROVIDER.maxAmount || !MACBOOSTS_ELDORADO_PROVIDER.boostTypes.includes(settings.boostType)
         || (settings.boostStockPool !== undefined && settings.boostStockPool !== "regular"))) {
-        return res.status(400).json({ message: `Choose a MacBoosts package and an amount from 1 to ${MACBOOSTS_ELDORADO_PROVIDER.maxAmount} boosts.` });
+        return res.status(400).json({ message: `Choose an ${MACBOOSTS_ELDORADO_PROVIDER.name} package and an amount from 1 to ${MACBOOSTS_ELDORADO_PROVIDER.maxAmount} boosts.` });
       }
       const rotating = kind === "boosts" && settings.boostStockPool === "rotating";
       if (rotating && (Number(settings.duration) !== 1 || settings.boostProvider !== undefined && settings.boostProvider !== "salta7")) return res.status(400).json({ message: "Rotating stock requires Salta7 with a duration in days." });

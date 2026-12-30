@@ -14,17 +14,17 @@ const error = (message, statusCode = 400, code) => Object.assign(new Error(messa
 function readAccount(data) {
   const balanceUsd = number(data?.credit_balance);
   if (data?.status !== "success" || typeof data.blocked !== "boolean" || typeof data.allow_odd_quantity !== "boolean" || !money(balanceUsd) || !Array.isArray(data.available_boost_types)) {
-    throw error("MacBoosts did not return valid stock data.", 502);
+    throw error("mBoosts did not return valid stock data.", 502);
   }
   const products = data.available_boost_types.filter(row => MACBOOSTS_TYPES.includes(row?.id)).map(row => {
     const pricePerBoost = number(row.price_per_boost), stockBoosts = number(row.stock_boosts);
     const label = typeof row.label === "string" ? row.label.trim() : "";
     if (!label || label.length > 100 || !money(pricePerBoost) || pricePerBoost <= 0 || !Number.isSafeInteger(stockBoosts) || stockBoosts < 0) {
-      throw error("MacBoosts did not return valid stock data.", 502);
+      throw error("mBoosts did not return valid stock data.", 502);
     }
     return { id: row.id, label, stockBoosts, pricePerBoost };
   });
-  if (new Set(products.map(product => product.id)).size !== products.length) throw error("MacBoosts returned duplicate stock options.", 502);
+  if (new Set(products.map(product => product.id)).size !== products.length) throw error("mBoosts returned duplicate stock options.", 502);
   return { configured: true, blocked: data.blocked, allowOddQuantity: data.allow_odd_quantity, balanceUsd, products };
 }
 
@@ -36,7 +36,7 @@ function readOrderId(data) {
     const id = url?.searchParams.get("orderid");
     if (trackingOrigins.has(url?.origin) && url.pathname === "/api/status" && !url.username && !url.password && !url.hash && url.searchParams.size === 1 && validOrderId(id)) return id;
   }
-  throw error("MacBoosts did not confirm an order reference.", 502);
+  throw error("mBoosts did not confirm an order reference.", 502);
 }
 
 function createClient(key, transport) {
@@ -49,11 +49,11 @@ function createClient(key, transport) {
         headers: { Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) });
       data = await response.json();
-    } catch { throw error("MacBoosts did not return a readable response.", 502); }
+    } catch { throw error("mBoosts did not return a readable response.", 502); }
     if (!response.ok) {
-      if (body && response.status === 400 && data?.status === "error" && data.message === "Invalid or expired invite link") throw error("MacBoosts rejected the Discord invite.", 400, "invalid_invite");
-      if (!body && [401, 403].includes(response.status)) throw error("MacBoosts rejected the API key.", 400);
-      throw error("MacBoosts is temporarily unavailable.", 502);
+      if (body && response.status === 400 && data?.status === "error" && data.message === "Invalid or expired invite link") throw error("mBoosts rejected the Discord invite.", 400, "invalid_invite");
+      if (!body && [401, 403].includes(response.status)) throw error("mBoosts rejected the API key.", 400);
+      throw error("mBoosts is temporarily unavailable.", 502);
     }
     return data;
   }
@@ -76,7 +76,7 @@ function deliveryResult(receipt, remote, extractInvite, now) {
   if (remote?.id !== orderId || remote?.boostType !== input.boostType || extractInvite(remote?.serverLink) !== input.invite
     || !progress || Number(progress[2]) !== input.amount || Number(progress[1]) !== added
     || !Number.isSafeInteger(added) || added < 0 || !Number.isSafeInteger(failed) || failed < 0 || added + failed > input.amount) {
-    return { ...receipt, status: "uncertain", message: "MacBoosts returned a result that could not be matched to this order." };
+    return { ...receipt, status: "uncertain", message: "mBoosts returned a result that could not be matched to this order." };
   }
   const result = { ...receipt, added, failed };
   const status = typeof remote.status === "string" ? remote.status.trim().toLowerCase() : "";
@@ -86,7 +86,7 @@ function deliveryResult(receipt, remote, extractInvite, now) {
     return { ...result, status: added > 0 ? "partial" : "failed", message: `${added} of ${input.amount} boosts delivered.` };
   }
   if (["completed", "partial"].includes(status) && now - Date.parse(receipt.acceptedAt) < 120_000) return result;
-  return { ...result, status: "uncertain", message: "MacBoosts has not confirmed the full delivery result." };
+  return { ...result, status: "uncertain", message: "mBoosts has not confirmed the full delivery result." };
 }
 
 export function createMacBoostsService({ load, save, claim, remove, extractInvite, fetch: transport = globalThis.fetch, now = Date.now }) {
@@ -94,7 +94,7 @@ export function createMacBoostsService({ load, save, claim, remove, extractInvit
   async function config() { return { configured: Boolean(await load(configKey)) }; }
   async function saveConfig(input) {
     const key = typeof input?.apiKey === "string" ? input.apiKey.trim() : "";
-    if (!/^RSL-[a-z0-9_-]{4,2000}$/i.test(key)) throw error("Enter a valid MacBoosts API key.");
+    if (!/^RSL-[a-z0-9_-]{4,2000}$/i.test(key)) throw error("Enter a valid mBoosts API key.");
     await createClient(key, transport).account();
     await save(configKey, key);
     return { configured: true };
@@ -105,60 +105,60 @@ export function createMacBoostsService({ load, save, claim, remove, extractInvit
     return { ...(await createClient(key, transport).account()), checkedAt: new Date(now()).toISOString() };
   }
   async function read(id) {
-    if (!validReceiptId(id)) throw error("Invalid MacBoosts receipt.");
+    if (!validReceiptId(id)) throw error("Invalid mBoosts receipt.");
     const raw = await load(receiptKey(id));
-    if (!raw) throw error("MacBoosts receipt could not be found.", 404);
+    if (!raw) throw error("mBoosts receipt could not be found.", 404);
     const receipt = JSON.parse(raw);
     if (receipt.status !== "running") return receipt;
     if (!receipt.orderId) return now() - Date.parse(receipt.startedAt) > 60_000
-      ? { ...receipt, status: "uncertain", message: "MacBoosts did not confirm an order reference. Check the provider before placing another order." }
+      ? { ...receipt, status: "uncertain", message: "mBoosts did not confirm an order reference. Check the provider before placing another order." }
       : receipt;
     try {
       const remote = await createClient(null, transport).order(receipt.orderId);
       return deliveryResult(receipt, remote, extractInvite, now());
-    } catch { return { ...receipt, message: "The MacBoosts status check did not finish. Checking the same order again." }; }
+    } catch { return { ...receipt, message: "The mBoosts status check did not finish. Checking the same order again." }; }
   }
   async function startDelivery(value, authorize, claimIntegrationOrder) {
     const id = value?.requestId, amount = value?.amount, boostType = value?.boostType;
     const invite = extractInvite(value?.invite), pricePerBoost = value?.pricePerBoost;
     if (!validReceiptId(id) || !MACBOOSTS_TYPES.includes(boostType) || !Number.isSafeInteger(amount) || amount < 1 || amount > MACBOOSTS_MAX_AMOUNT
       || !isMacBoostsInviteCode(invite) || (!claimIntegrationOrder && (!money(pricePerBoost) || pricePerBoost <= 0))) {
-      throw error(`Choose a MacBoosts package, a Discord invite and 1 to ${MACBOOSTS_MAX_AMOUNT} boosts.`);
+      throw error(`Choose an mBoosts package, a Discord invite and 1 to ${MACBOOSTS_MAX_AMOUNT} boosts.`);
     }
     const existing = await load(receiptKey(id));
     if (existing) {
       const { input } = JSON.parse(existing);
       if (input.invite !== invite || input.amount !== amount || input.boostType !== boostType || (!claimIntegrationOrder && input.pricePerBoost !== pricePerBoost)) {
-        throw error("This MacBoosts request ID belongs to a different order.", 409);
+        throw error("This mBoosts request ID belongs to a different order.", 409);
       }
       return read(id);
     }
     const key = await load(configKey);
-    if (!key) throw error("Configure MacBoosts in Settings → Connections.", 409);
+    if (!key) throw error("Configure mBoosts in Settings → Connections.", 409);
     if (authorize && !await authorize({ invite, amount, boostType, pricePerBoost })) return null;
     const client = createClient(key, transport);
     const account = await client.account().catch(reason => { throw error(reason.message, reason.statusCode, "macboosts_stock_unavailable"); });
     const product = account.products.find(item => item.id === boostType);
-    if (account.blocked) throw error("The MacBoosts reseller account is blocked.", 409);
-    if (!product || (!claimIntegrationOrder && pricePerBoost !== product.pricePerBoost)) throw error("The MacBoosts package or price changed. Refresh stock and check the order again.", 409);
-    if ((!account.allowOddQuantity && amount % 2) || amount > macBoostsCapacity(product.stockBoosts, account.allowOddQuantity)) throw error("The selected quantity is unavailable in MacBoosts stock.", 409);
-    if (amount * product.pricePerBoost > account.balanceUsd + 1e-8) throw error("The MacBoosts balance is too low for this order.", 409);
+    if (account.blocked) throw error("The mBoosts reseller account is blocked.", 409);
+    if (!product || (!claimIntegrationOrder && pricePerBoost !== product.pricePerBoost)) throw error("The mBoosts package or price changed. Refresh stock and check the order again.", 409);
+    if ((!account.allowOddQuantity && amount % 2) || amount > macBoostsCapacity(product.stockBoosts, account.allowOddQuantity)) throw error("The selected quantity is unavailable in mBoosts stock.", 409);
+    if (amount * product.pricePerBoost > account.balanceUsd + 1e-8) throw error("The mBoosts balance is too low for this order.", 409);
 
     // The integration uses the current reseller price and claims the external ID
     // only after preflight succeeds. The receipt claim guards the provider POST.
     if (claimIntegrationOrder && !await claimIntegrationOrder()) return null;
     const input = { invite, amount, boostType, pricePerBoost: product.pricePerBoost };
     const receipt = { id, input, itemLabel: product.label, added: 0, failed: 0, status: "running",
-      message: "Waiting for MacBoosts to confirm the order.", startedAt: new Date(now()).toISOString() };
+      message: "Waiting for mBoosts to confirm the order.", startedAt: new Date(now()).toISOString() };
     if (!await claim(receiptKey(id), JSON.stringify(receipt))) return startDelivery(value, authorize, claimIntegrationOrder);
     const execution = (async () => {
       let result;
       try {
         const orderId = await client.submit(input);
-        result = { ...receipt, orderId, acceptedAt: new Date(now()).toISOString(), message: "MacBoosts accepted the order." };
+        result = { ...receipt, orderId, acceptedAt: new Date(now()).toISOString(), message: "mBoosts accepted the order." };
       } catch (reason) {
-        result = reason?.code === "invalid_invite" ? { ...receipt, status: "failed", message: "MacBoosts rejected the Discord invite." }
-          : { ...receipt, status: "uncertain", message: "MacBoosts did not confirm the purchase. Check its panel before placing another order." };
+        result = reason?.code === "invalid_invite" ? { ...receipt, status: "failed", message: "mBoosts rejected the Discord invite." }
+          : { ...receipt, status: "uncertain", message: "mBoosts did not confirm the purchase. Check its panel before placing another order." };
       }
       await save(receiptKey(id), JSON.stringify(result));
     })();

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Check, Globe2, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
+import { MACBOOSTS_SERVICE } from "../../shared/boost-providers.mjs";
 import toast from "react-hot-toast";
 import { getMacBoostsConfig, getMacBoostsStock, removeMacBoostsConfig, saveMacBoostsConfig } from "../lib/macboosts";
 import { Badge } from "./ui/badge";
@@ -33,9 +34,9 @@ export function MacBoostsSettings({ preview = false, onConfigured }: { preview?:
       if (action === "check") {
         if (!preview) {
           const stock = await getMacBoostsStock();
-          if (!stock.configured || stock.blocked) throw new Error("The MacBoosts connection is unavailable.");
+          if (!stock.configured || stock.blocked) throw new Error(`The ${MACBOOSTS_SERVICE.name} connection is unavailable.`);
         }
-        toast.success("MacBoosts stock is reachable.");
+        toast.success(`${MACBOOSTS_SERVICE.name} stock is reachable.`);
       } else {
         if (!preview) {
           if (action === "save") await saveMacBoostsConfig(draft.trim());
@@ -43,12 +44,12 @@ export function MacBoostsSettings({ preview = false, onConfigured }: { preview?:
         }
         setConfigured(action === "save"); setDraft("");
       }
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "MacBoosts settings could not be updated."); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : `${MACBOOSTS_SERVICE.name} settings could not be updated.`); }
     finally { setBusy(null); pending.current = false; }
   }
 
   return <section className="app-panel settings-card" aria-labelledby={`${id}-title`} aria-busy={Boolean(busy || (configured === null && !error))}>
-    <header className="settings-card-heading"><span className="monitor-panel-icon" aria-hidden="true"><Globe2 className="h-4 w-4" /></span><div className="settings-card-title"><span className="app-kicker">Boost delivery</span><h3 id={`${id}-title`}>MacBoosts</h3></div><Badge variant={configured ? "success" : "secondary"}>{configured === null && !error ? "Loading…" : configured ? "Configured" : "Not configured"}</Badge></header>
+    <header className="settings-card-heading"><span className="monitor-panel-icon" aria-hidden="true"><Globe2 className="h-4 w-4" /></span><div className="settings-card-title"><span className="app-kicker">Boost delivery</span><h3 id={`${id}-title`}>{MACBOOSTS_SERVICE.name}</h3></div><Badge variant={configured ? "success" : "secondary"}>{configured === null && !error ? "Loading…" : configured ? "Configured" : "Not configured"}</Badge></header>
     <form onSubmit={event => void act("save", event)}>
       <div className="settings-card-body">
         {configured === null && !error ? <Skeleton className="h-12 w-full" /> : <SecretField label="API key" value={draft} onChange={event => setDraft(event.target.value)} saved={Boolean(configured)} disabled={Boolean(busy) || configured === null} autoComplete="new-password" />}

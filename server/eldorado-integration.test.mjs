@@ -204,7 +204,7 @@ test("BoostsPanel regular orders forward the selected provider and reuse the sam
 const solarixOrder = { ...payload, settings: { duration: 3, boostProvider: "solarix-aio", boostStockPool: "regular" } };
 const macBoostsOrder = { ...payload, amount: 30, settings: { boostProvider: "macboosts", boostType: "2weeks", boostStockPool: "regular" } };
 
-test("Eldorado MacBoosts submits at most once and confirms only its own receipt", async () => {
+test("Eldorado mBoosts submits at most once and confirms only its own receipt", async () => {
   const storage = new Map([["macboosts_api_key", "RSL-mock-eldorado"]]);
   let stockReads = 0, submits = 0;
   let result = { status: "partial", amount: "10/30", success: 10, failed: 20 };
@@ -231,7 +231,7 @@ test("Eldorado MacBoosts submits at most once and confirms only its own receipt"
   const f = fixture({ macBoosts });
   const catalog = (await f.call("GET", "/catalog")).body;
   assert.ok(catalog.capabilities.boostProviders.includes("macboosts"));
-  assert.deepEqual(catalog.boostProviders.at(-1), { id: "macboosts", name: "MacBoosts", configured: true, maxAmount: 30, boostTypes: ["1m", "3m", "2weeks", "serverboost"] });
+  assert.deepEqual(catalog.boostProviders.at(-1), { id: "macboosts", name: "mBoosts", configured: true, maxAmount: 30, boostTypes: ["1m", "3m", "2weeks", "serverboost"] });
   assert.equal((await f.call("POST", "/orders", { ...macBoostsOrder, amount: 31 })).statusCode, 400);
   assert.equal(stockReads, 0);
   assert.equal(f.records.size, 0);
@@ -257,7 +257,7 @@ test("Eldorado MacBoosts submits at most once and confirms only its own receipt"
   assert.equal(f.creates, 0);
 });
 
-test("Eldorado MacBoosts keeps invalid packages and invite failures out of the purchase path", async () => {
+test("Eldorado mBoosts keeps invalid packages and invite failures out of the purchase path", async () => {
   const macBoosts = { config: async () => ({ configured: false }), startIntegration: async () => assert.fail("Unexpected order") };
   const f = fixture({ macBoosts, validationError: Object.assign(new Error("Invite check failed"), { statusCode: 409, code: "join_application" }) });
   assert.equal((await f.call("GET", "/catalog")).body.boostProviders.at(-1).configured, false);

@@ -47,7 +47,7 @@ export function useMacBoosts(active: boolean) {
         if (value.status !== "running") return;
       } catch (error) {
         if (controller.signal.aborted) return;
-        setReceiptError(error instanceof Error ? error.message : "MacBoosts status could not be checked.");
+        setReceiptError(error instanceof Error ? error.message : "mBoosts status could not be checked.");
         if ((error as { status?: number })?.status === 404) return;
       }
       timer = setTimeout(() => void poll(id), 4_000);
@@ -72,7 +72,7 @@ export function useMacBoosts(active: boolean) {
     remember(id);
     try {
       const accepted = await submitMacBoostsDelivery(input, id, acknowledgements);
-      if (accepted?.id !== id) throw new Error("The MacBoosts order result could not be confirmed.");
+      if (accepted?.id !== id) throw new Error("The mBoosts order result could not be confirmed.");
       setRequestId(id); setSubmittedTarget(target); setReceipt(accepted); setReceiptOpen(true);
       refreshStock();
     } catch (reason) {
@@ -83,7 +83,7 @@ export function useMacBoosts(active: boolean) {
         throw reason;
       }
       setRequestId(id); setSubmittedTarget(target); setReceipt(null); setReceiptOpen(true);
-      setReceiptError(failure.message || "The MacBoosts order result could not be confirmed.");
+      setReceiptError(failure.message || "The mBoosts order result could not be confirmed.");
     } finally { pending.current = false; setSubmitting(false); }
   }
 

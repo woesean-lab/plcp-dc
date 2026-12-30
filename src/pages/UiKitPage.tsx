@@ -541,7 +541,7 @@ function MacBoostsStockExample() {
   const [loading, setLoading] = useState(false);
   const [checkedAt, setCheckedAt] = useState("2026-01-01T00:00:00Z");
   return <div className="ui-ref-stack">
-    <div className="ui-ref-row"><Switch checked={loading} onCheckedChange={setLoading} aria-label="Preview MacBoosts stock loading" /><span>Loading</span></div>
+    <div className="ui-ref-row"><Switch checked={loading} onCheckedChange={setLoading} aria-label="Preview mBoosts stock loading" /><span>Loading</span></div>
     <MacBoostsStockField selected={selected} onSelect={setSelected} loading={loading} error="" onRefresh={() => { setCheckedAt(new Date().toISOString()); toast.success("Sample stock refreshed"); }}
       stock={loading ? null : { configured: true, blocked: false, allowOddQuantity: true, balanceUsd: 20, checkedAt,
         products: [
@@ -562,12 +562,12 @@ function MacBoostsDeliveryExample() {
       itemLabel: target.packageLabel, orderId: "RSL-sample-delivery", status,
       added: status === "completed" ? target.amount : status === "partial" ? 5 : 0,
       failed: status === "failed" ? target.amount : status === "partial" ? 3 : 0,
-      message: status === "uncertain" ? "MacBoosts is still confirming the result. Check the saved order before placing another." : "Waiting for MacBoosts to confirm the order." });
+      message: status === "uncertain" ? "mBoosts is still confirming the result. Check the saved order before placing another." : "Waiting for mBoosts to confirm the order." });
   }
   return <div className="ui-ref-row">
-    <FilterDropdown label="Sample MacBoosts result" value={outcome} onChange={value => setOutcome(value as MacBoostsReceipt["status"])}
+    <FilterDropdown label="Sample mBoosts result" value={outcome} onChange={value => setOutcome(value as MacBoostsReceipt["status"])}
       options={[{ value: "completed", label: "Completed" }, { value: "running", label: "In progress" }, { value: "partial", label: "Partial delivery" }, { value: "failed", label: "Failed" }, { value: "uncertain", label: "Unconfirmed result" }]} />
-    <Button type="button" size="sm" onClick={() => showResult(outcome)}>View sample MacBoosts delivery</Button>
+    <Button type="button" size="sm" onClick={() => showResult(outcome)}>View sample mBoosts delivery</Button>
     {receipt ? <MacBoostsDeliveryDialog receipt={receipt} submittedTarget={target} error="" onClose={() => setReceipt(null)} onCheck={() => showResult("completed")} /> : null}
   </div>;
 }
@@ -864,8 +864,8 @@ export default function UiKitPage() {
           <Example title="Members delivery speed" source="src/components/CommunitySpeedProfileOptions.tsx · shared/community-speed.mjs" code={'<CommunitySpeedProfileOptions value={profile} added={order.added}\n  onChange={(profile, delay) => updateDelay(delay, profile)} disabled={saving} />\n// With Custom, use balanced 3+2 rows; four presets use 4/2/1 columns.\n// Narrow cards wrap to additional rows without horizontal scrolling.\n// creation uses the existing create-order option styles.\n// Balanced Fast progresses by delivered count: members 1–250: 1–6s, 251–400: 30–60s, 401+: 30–300s.'}><MemberSpeedExample /></Example>
           <Example title="Boost services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField value={provider} onChange={setProvider} disabled={disabled} rotating={rotating} />\n// Panel stock and external services share the same option styles and are separated by a thin divider.'}><BoostServiceExample /></Example>
           <Example title="SolarixAIO stock and delivery" source="src/components/SolarixWorkspace.tsx" code={'// SolarixAIO uses provider stock and shows an order receipt.\n// Stock, confirmation and delivery results are simulated in this preview.'}><SolarixExample /></Example>
-          <Example title="MacBoosts stock" source="src/components/MacBoostsStockField.tsx" code={'<MacBoostsStockField stock={stock} loading={loading} error={error}\n  selected={packageId} onSelect={setPackageId} onRefresh={refreshStock} />'}><MacBoostsStockExample /></Example>
-          <Example title="MacBoosts delivery result" source="src/components/BoostDeliveryResult.tsx" code={'<MacBoostsDeliveryDialog receipt={receipt} submittedTarget={target}\n  error={error} onClose={close} onCheck={checkResult} />'}><MacBoostsDeliveryExample /></Example>
+          <Example title="mBoosts stock" source="src/components/MacBoostsStockField.tsx" code={'<MacBoostsStockField stock={stock} loading={loading} error={error}\n  selected={packageId} onSelect={setPackageId} onRefresh={refreshStock} />'}><MacBoostsStockExample /></Example>
+          <Example title="mBoosts delivery result" source="src/components/BoostDeliveryResult.tsx" code={'<MacBoostsDeliveryDialog receipt={receipt} submittedTarget={target}\n  error={error} onClose={close} onCheck={checkResult} />'}><MacBoostsDeliveryExample /></Example>
           <Example title="Directly join services" source="src/components/BoostServiceField.tsx" code={'<BoostServiceField purpose="join" value={provider} onChange={setProvider} disabled={disabled} />'}><DirectJoinServiceExample /></Example>
           <Example title="Rotating duration" source="src/components/RotatingDurationField.tsx · shared/rotating-duration.mjs" code={'{pool === "rotating" ? <RotatingDurationField value={days} onChange={setDays} disabled={creating} /> : null}\n// Render inside community-category-choice is-expanded, directly after the Rotating service-option.\n// Reuses the Members category amount drawer and stock-duration-filter.\n// Four adjacent boxes: 7 / 14 / 30 / Custom. The fourth box is the numeric Input itself. Default 30.'}><RotatingDurationExample /></Example>
           <Example title="Boost stock loading" source="src/components/BoostStockCounts.tsx" code={'<div className="service-grid boost-duration-grid">\n  {/* Keep the standard card widths for every provider. */}\n  <BoostStockCounts loading={loading} tokens={60} boosts={120} requiredTokens={7} />\n</div>'}>

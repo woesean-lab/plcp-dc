@@ -7,7 +7,7 @@ export const BOOST_SERVICES = Object.freeze([
 export const BOOSTS_PANEL_SERVICE = Object.freeze({ id: "boostspanel", name: "BoostsPanel" });
 export const BOOST_ORDER_SERVICES = Object.freeze([...BOOST_SERVICES, BOOSTS_PANEL_SERVICE]);
 export const SOLARIX_SERVICE = Object.freeze({ id: "solarix", name: "SolarixAIO" });
-export const MACBOOSTS_SERVICE = Object.freeze({ id: "macboosts", name: "MacBoosts" });
+export const MACBOOSTS_SERVICE = Object.freeze({ id: "macboosts", name: "mBoosts" });
 
 export function getBoostProviderName(provider) {
   if (provider === SOLARIX_SERVICE.id) return SOLARIX_SERVICE.name;

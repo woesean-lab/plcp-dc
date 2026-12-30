@@ -184,7 +184,7 @@ import { MacBoostsDeliveryDialog } from "../components/MacBoostsDeliveryDialog";
 import { useMacBoosts } from "../lib/use-macboosts";
 import type { MacBoostsProduct } from "../lib/macboosts";
 import { MACBOOSTS_MAX_AMOUNT, isMacBoostsInviteCode, macBoostsCapacity, type MacBoostsType } from "../../shared/macboosts.mjs";
-import { getBoostProviderName } from "../../shared/boost-providers.mjs";
+import { getBoostProviderName, MACBOOSTS_SERVICE } from "../../shared/boost-providers.mjs";
 import { BoostStockCounts } from "../components/BoostStockCounts";
 import { OrderConfirmationDialog } from "../components/OrderConfirmationDialog";
 import { copyBoostBypassInviteMessage } from "../lib/boost-invite-message";
@@ -3285,7 +3285,7 @@ export default function HomePage() {
     }
     const boostProvider = payload.boostProvider;
     if (boostProvider === "macboosts") {
-      if (!payload.macBoostsProduct) throw new Error("Choose a MacBoosts package.");
+      if (!payload.macBoostsProduct) throw new Error(`Choose an ${MACBOOSTS_SERVICE.name} package.`);
       await macBoosts.submit({
         invite: targetId, amount: payload.amount, boostType: payload.macBoostsProduct.id, pricePerBoost: payload.macBoostsProduct.pricePerBoost
       }, { allowAgeRestricted: payload.allowAgeRestricted, allowMembershipScreening: payload.allowMembershipScreening }, {
@@ -5513,7 +5513,7 @@ export default function HomePage() {
                 <div className="order-confirm-meta">
                   {orderConfirmationPayload.duration ? <span><History className="h-3.5 w-3.5" />{orderConfirmationPayload.boostStockPool === "rotating" ? `Rotating stock · ${getRotatingDurationDays(orderConfirmationPayload)} days` : `${orderConfirmationPayload.duration} month`}</span> : null}
                   {orderConfirmationPayload.duration ? <span><Bot className="h-3.5 w-3.5" />{getBoostProviderName(orderConfirmationPayload.boostProvider)}</span> : null}
-                  {orderConfirmationPayload.macBoostsProduct ? <span><Bot className="h-3.5 w-3.5" />MacBoosts · {orderConfirmationPayload.macBoostsProduct.label}</span> : null}
+                  {orderConfirmationPayload.macBoostsProduct ? <span><Bot className="h-3.5 w-3.5" />{MACBOOSTS_SERVICE.name} · {orderConfirmationPayload.macBoostsProduct.label}</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) && orderConfirmationPayload.joinMethod !== "directly" ? <span><Bot className="h-3.5 w-3.5" />Automatic bot assignment</span> : null}
                   {orderConfirmationPayload.duration && orderConfirmationPayload.boostProvider === "dcord" && orderConfirmationPayload.boostStockPool !== "rotating" ? <span><ShieldCheck className="h-3.5 w-3.5" />{orderConfirmationPayload.amount / 2} proxies</span> : null}
                   {isCommunityService(orderConfirmationPayload.service) ? <span><ListChecks className="h-3.5 w-3.5" />{orderConfirmationPayload.joinMethod === "experimental_join" ? "Experimental Join" : orderConfirmationPayload.joinMethod === "directly" ? `Directly · ${orderConfirmationPayload.directJoinProvider === "dcord" ? "Dcord" : "Salta7"}` : "Create Invite"}</span> : null}
