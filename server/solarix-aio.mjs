@@ -23,17 +23,16 @@ export function normalizeSolarixDelivery(value) {
   return { invite: match[1], amount: value.amount, duration: value.duration };
 }
 
-// The synchronous result used account counters. The new status response
-// reports actual boosts, including odd numbers for partial deliveries.
-export function normalizeSolarixResult(value, input, countUnit = "accounts") {
-  const multiplier = countUnit === "boosts" ? 1 : 2;
+// SolarixAIO requests amounts in boosts and returns delivery counts in accounts.
+// Each successful account contributes two boosts to the dashboard's total.
+export function normalizeSolarixResult(value, input) {
   if (typeof value?.orderId !== "string" || !value.orderId.trim() || value.orderId.length > 200) throw unconfirmedResult("a result without a valid order ID");
   if (!/^\d{17,22}$/.test(String(value.guildId ?? ""))) throw unconfirmedResult("a result without a valid Discord server ID");
-  if (!Number.isSafeInteger(value.boosted) || value.boosted < 0 || value.boosted > input.amount / multiplier
-    || !Number.isSafeInteger(value.failed) || value.failed < 0 || value.failed > Math.floor(Number.MAX_SAFE_INTEGER / multiplier)) {
+  if (!Number.isSafeInteger(value.boosted) || value.boosted < 0 || value.boosted > input.amount / 2
+    || !Number.isSafeInteger(value.failed) || value.failed < 0 || value.failed > Math.floor(Number.MAX_SAFE_INTEGER / 2)) {
     throw unconfirmedResult("delivery counts that could not be verified");
   }
-  return { orderId: value.orderId, guildId: String(value.guildId), guildName: String(value.guildName ?? "").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 100), boosted: value.boosted * multiplier, failed: value.failed * multiplier, ...(countUnit === "accounts" ? { successfulAccounts: value.boosted, failedAccounts: value.failed } : {}), countUnit: "boosts" };
+  return { orderId: value.orderId, guildId: String(value.guildId), guildName: String(value.guildName ?? "").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 100), boosted: value.boosted * 2, failed: value.failed * 2, successfulAccounts: value.boosted, failedAccounts: value.failed, countUnit: "boosts" };
 }
 
 export function createSolarixClient({ credentials, fetch: transport = globalThis.fetch, now = Date.now }) {
@@ -97,7 +96,7 @@ export function createSolarixClient({ credentials, fetch: transport = globalThis
     try { invite = normalizeSolarixDelivery({ ...input, invite: value.result?.invite }).invite; }
     catch { throw unconfirmedResult("a delivery result without a valid invite"); }
     if (invite !== input.invite) throw unconfirmedResult("a delivery result for a different invite");
-    return normalizeSolarixResult({ ...value.result, orderId }, input, "boosts");
+    return normalizeSolarixResult({ ...value.result, orderId }, input);
   }
   return { stock, submit, status };
 }
@@ -154,7 +153,10 @@ export function createSolarixService({ load, save, claim, remove, replace = asyn
     const raw = await load(key);
     if (!raw) throw fail("This SolarixAIO request has not been found. Check its panel before placing another order.", 404);
     const receipt = snapshot(JSON.parse(raw));
-    if (!receipt.providerOrderId || !["running", "uncertain"].includes(receipt.status) || now() < (receipt.nextStatusCheckAt ?? 0)) return receipt;
+    const needsCountRefresh = receipt.status === "completed" && receipt.result && receipt.result.orderId === receipt.providerOrderId
+      && !Number.isSafeInteger(receipt.result.successfulAccounts) && receipt.result.boosted < receipt.input.amount;
+    if (!receipt.providerOrderId || (!needsCountRefresh && !["running", "uncertain"].includes(receipt.status))
+      || now() < (receipt.nextStatusCheckAt ?? 0)) return receipt;
     if (statusChecks.has(id)) return statusChecks.get(id);
 
     const check = (async () => {
@@ -162,11 +164,12 @@ export function createSolarixService({ load, save, claim, remove, replace = asyn
       try {
         const result = await client(await credentials()).status(receipt.providerOrderId, receipt.input, receipt.id);
         next = result
-          ? { ...receipt, status: "completed", result, message: "SolarixAIO returned the delivery result.", finishedAt: new Date(now()).toISOString() }
+          ? { ...receipt, status: "completed", result, message: "SolarixAIO returned the delivery result.", finishedAt: receipt.finishedAt ?? new Date(now()).toISOString() }
+          : needsCountRefresh ? { ...receipt, nextStatusCheckAt: now() + statusIntervalMs }
           : { ...receipt, status: "running", message: "SolarixAIO accepted the order and is still processing it.", nextStatusCheckAt: now() + statusIntervalMs };
       } catch (error) {
         const retryable = error?.statusCode === 429 || (error?.statusCode >= 500 && !error?.uncertain);
-        next = {
+        next = needsCountRefresh ? { ...receipt, nextStatusCheckAt: now() + 60_000 } : {
           ...receipt,
           status: retryable ? "running" : "uncertain",
           message: error?.expose ? error.message : "Could not check the saved SolarixAIO order.",

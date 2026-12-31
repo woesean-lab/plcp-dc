@@ -115,7 +115,7 @@ test("pending create replies persist the order ID and a restart retrieves the si
     assert.equal(options.headers["X-Signature"], solarixSignature(credentials.secret, String(clock / 1000), ""));
     const delivery = clock === timestamp
       ? { orderId: providerOrderId, status: "processing", result: null, messages: ["sensitive provider diagnostic"] }
-      : { orderId: providerOrderId, status: "completed", result: { invite: input.invite, guildId: result.guildId, guildName: result.guildName, boosted: 14, failed: 0 } };
+      : { orderId: providerOrderId, status: "completed", result: { invite: input.invite, guildId: result.guildId, guildName: result.guildName, boosted: 7, failed: 0 } };
     return signed(delivery, { at: clock });
   };
   const initial = createSolarixService({ ...store, fetch, now: () => clock, sleep: () => {
@@ -137,22 +137,52 @@ test("pending create replies persist the order ID and a restart retrieves the si
   assert.equal(finished.status, "completed");
   assert.equal(finished.result.boosted, 14);
   assert.equal(finished.result.countUnit, "boosts");
-  assert.equal(finished.result.successfulAccounts, undefined);
+  assert.equal(finished.result.successfulAccounts, 7);
   originalPoll.resolve();
   await work;
   assert.deepEqual(await restarted.start({ ...input, amount: 14, requestId: id }), finished);
   assert.deepEqual(calls.map(call => call.method), ["GET", "POST", "GET", "GET"]);
 });
 
-test("the status endpoint preserves odd partial boost counts and rejects another order or invite", async () => {
+test("the status endpoint converts partial account counts and rejects another order or invite", async () => {
   const value = { orderId: result.orderId, status: "failed", result: { invite: input.invite, guildId: result.guildId, boosted: 3, failed: 7 } };
   const api = createSolarixClient({ credentials, now: () => timestamp, fetch: async () => signed(value) });
   const delivery = await api.status(value.orderId, input);
-  assert.equal(delivery.boosted, 3);
-  assert.equal(delivery.failed, 7);
-  assert.equal(delivery.failedAccounts, undefined);
+  assert.equal(delivery.boosted, 6);
+  assert.equal(delivery.failed, 14);
+  assert.equal(delivery.failedAccounts, 7);
   await assert.rejects(api.status("different-order", input), /different order ID/);
   await assert.rejects(api.status(value.orderId, { ...input, invite: "different-invite" }), /different invite/);
+});
+
+test("an older 2/4 receipt is verified against the same provider order and corrected to 4/4", async () => {
+  const store = storage();
+  const key = `solarix_aio_delivery_${id}`;
+  const startedAt = new Date(timestamp - 60_000).toISOString();
+  const finishedAt = new Date(timestamp - 50_000).toISOString();
+  const receipt = { id, input: { ...input, amount: 4 }, status: "completed", providerOrderId: result.orderId,
+    startedAt, finishedAt, result: { orderId: result.orderId, guildId: result.guildId, boosted: 2, failed: 0, countUnit: "boosts" } };
+  store.values.set(key, JSON.stringify(receipt));
+  const calls = [];
+  let now = timestamp;
+  const service = createSolarixService({ ...store, now: () => now, fetch: async (url, init) => {
+    calls.push({ url, method: init.method });
+    if (calls.length === 1) return signed({ orderId: result.orderId, status: "processing", result: null });
+    return signed({ orderId: result.orderId, status: "completed", result: { invite: input.invite, guildId: result.guildId, boosted: 2, failed: 0 } });
+  } });
+  assert.equal((await service.read(id)).result.boosted, 2);
+  assert.equal((await service.read(id)).result.successfulAccounts, undefined);
+  assert.equal(calls.length, 1);
+  now += 5_000;
+  const corrected = await service.read(id);
+  assert.equal(corrected.result.boosted, 4);
+  assert.equal(corrected.result.successfulAccounts, 2);
+  assert.equal(corrected.startedAt, startedAt);
+  assert.equal(corrected.finishedAt, finishedAt);
+  assert.deepEqual(JSON.parse(store.values.get(key)), corrected);
+  assert.deepEqual(await service.read(id), corrected);
+  assert.ok(calls.every(call => call.method === "GET" && call.url.endsWith(`/status/${result.orderId}`)));
+  assert.equal(calls.length, 2);
 });
 
 test("an old unconfirmed receipt is matched with a signed GET and the complete count is saved", async () => {
@@ -167,7 +197,7 @@ test("an old unconfirmed receipt is matched with a signed GET and the complete c
     fetch: async (url, init) => {
       calls.push({ url, ...init });
       return signed({ orderId: result.orderId, status: "completed",
-        result: { ...result, invite: input.invite, boosted: input.amount, failed: 0 } });
+        result: { ...result, invite: input.invite, boosted: input.amount / 2, failed: 0 } });
     }
   });
   await assert.rejects(service.reconcile(id, { ...details, orderRef: "wrong-reference" }), /must match this receipt/);
@@ -186,8 +216,8 @@ test("an existing receipt stays unconfirmed when the signed status does not veri
   for (const [response, expected] of [
     [{ status: "pending", result: null }, /still processing/],
     [{ orderRef: "other-order" }, /different order reference/],
-    [{ result: { invite: "other-invite", guildId: result.guildId, boosted: input.amount, failed: 0 } }, /different invite/],
-    [{ result: { invite: input.invite, guildId: result.guildId, boosted: 7, failed: 3 } }, /count does not match/]
+    [{ result: { invite: "other-invite", guildId: result.guildId, boosted: input.amount / 2, failed: 0 } }, /different invite/],
+    [{ result: { invite: input.invite, guildId: result.guildId, boosted: 3, failed: 2 } }, /count does not match/]
   ]) {
     const store = storage();
     const key = `solarix_aio_delivery_${id}`;
@@ -197,7 +227,7 @@ test("an existing receipt stays unconfirmed when the signed status does not veri
       ...store, now: () => timestamp, fetch: async (_url, init) => {
         assert.equal(init.method, "GET");
         return signed({ orderId: result.orderId, status: "completed",
-          result: { invite: input.invite, guildId: result.guildId, boosted: input.amount, failed: 0 }, ...response });
+          result: { invite: input.invite, guildId: result.guildId, boosted: input.amount / 2, failed: 0 }, ...response });
       }
     });
     await assert.rejects(service.reconcile(id, { orderRef: id, providerOrderId: result.orderId }), expected);
