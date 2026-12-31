@@ -19,6 +19,7 @@ import { createAdminAuth } from "./admin-auth.mjs";
 import { createSalta7Client, extractBoostStockToken, extractSalta7AccountToken, extractLegacySalta7AccountToken, maskBoostStockToken } from "./salta7.mjs";
 import { runBoostsPanelBoost } from "./boostspanel.mjs";
 import { createSolarixService, registerSolarixRoutes } from "./solarix-aio.mjs";
+import { createSolarixOrderBinding } from "./solarix-order-binding.mjs";
 import { createMacBoostsService, registerMacBoostsRoutes } from "./macboosts.mjs";
 import { createExternalBoostOrders } from "./external-boost-orders.mjs";
 import { getBoostProviderName } from "../shared/boost-providers.mjs";
@@ -5796,7 +5797,9 @@ const externalBoostStorage = {
   },
   remove: async key => { await pool.query("DELETE FROM app_settings WHERE setting_key = $1", [key]); }
 };
-const solarixService = createSolarixService(externalBoostStorage);
+const solarixService = createSolarixService({
+  ...externalBoostStorage, bindOrder: createSolarixOrderBinding({ pool, encrypt: encryptCredential, decrypt: decryptCredential })
+});
 const macBoostsService = createMacBoostsService({ ...externalBoostStorage, extractInvite: extractDiscordInviteCode });
 const externalBoostOrders = createExternalBoostOrders({
   pool, decrypt: decryptCredential, solarix: solarixService, macBoosts: macBoostsService, normalizeGuildName: normalizeDiscordGuildName
@@ -16049,7 +16052,7 @@ async function createBoostOrder(req, res, next) {
     }
 
     const verificationConfig = await inviteVerificationBotSettings.resolve();
-    if (!await requireDiscordOrderAgeAcknowledgement(req, res, verificationConfig)) return;
+    if (!await requireDiscordOrderAgeAcknowledgement(req, res, verificationConfig, null, { requireKnownAge: !req.integrationOrderId })) return;
     let serverInfo = normalizeSubmittedDiscordResolution(req.body)
       ?? await resolveDiscordInviteWithBot(invite, verificationConfig.botToken)
       ?? await resolveDiscordInvite(invite, { allowWebFallback: true });

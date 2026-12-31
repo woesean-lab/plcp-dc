@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createSolarixClient, createSolarixService, normalizeSolarixDelivery, normalizeSolarixResult, registerSolarixRoutes, solarixSignature } from "./solarix-aio.mjs";
+import { createSolarixOrderBinding } from "./solarix-order-binding.mjs";
 
 const timestamp = 1795683600000;
 const credentials = { slug: "my-integration", secret: "test-only-signing-secret-1234" };
@@ -69,6 +70,178 @@ test("unsigned, tampered or expired responses and mismatched results remain unce
     const api = createSolarixClient({ credentials, now: () => timestamp, fetch: async () => signed({ ...result, ...patch }) });
     await assert.rejects(api.submit(input, id), { uncertain: true });
   }
+});
+
+test("saved receipts distinguish a reference mismatch from unverified delivery counts", async () => {
+  for (const [patch, expected] of [
+    [{ orderRef: undefined }, /without an order reference/],
+    [{ orderRef: "different-order" }, /a different order reference/],
+    [{ guildId: undefined }, /without a valid Discord server ID/],
+    [{ orderId: undefined }, /without a valid order ID/],
+    [{ boosted: 10 }, /delivery counts that could not be verified/]
+  ]) {
+    const store = storage();
+    let submissions = 0;
+    const service = createSolarixService({ ...store, now: () => timestamp, fetch: async (_url, { method }) => {
+      if (method === "GET") return signed(stock);
+      submissions++;
+      return signed({ ...result, ...patch });
+    } });
+    await service.start({ ...input, requestId: id });
+    await service.executions.get(id);
+    const receipt = await service.read(id);
+    assert.equal(receipt.id, id);
+    assert.equal(receipt.status, "uncertain");
+    assert.match(receipt.message, expected);
+    assert.equal(receipt.result, undefined);
+    assert.deepEqual(await service.start({ ...input, requestId: id }), receipt);
+    assert.equal(submissions, 1);
+  }
+});
+
+test("pending create replies persist the order ID and a restart retrieves the signed result with GET only", async () => {
+  const store = storage();
+  const accepted = deferred(), originalPoll = deferred();
+  const calls = [];
+  let clock = timestamp;
+  const providerOrderId = "65322812c9fe40a6a66b51a6";
+  const statusPath = `/status/${providerOrderId}`;
+  const fetch = async (url, options) => {
+    calls.push({ url, ...options });
+    if (url.endsWith("/stock")) return signed(stock, { at: clock });
+    if (options.method === "POST") return signed({ orderId: providerOrderId, status: "pending", orderRef: id }, { at: clock });
+    assert.ok(url.endsWith(statusPath));
+    assert.equal(options.body, undefined);
+    assert.equal(options.headers["X-Signature"], solarixSignature(credentials.secret, String(clock / 1000), ""));
+    const delivery = clock === timestamp
+      ? { orderId: providerOrderId, status: "processing", result: null, messages: ["sensitive provider diagnostic"] }
+      : { orderId: providerOrderId, status: "completed", result: { invite: input.invite, guildId: result.guildId, guildName: result.guildName, boosted: 14, failed: 0 } };
+    return signed(delivery, { at: clock });
+  };
+  const initial = createSolarixService({ ...store, fetch, now: () => clock, sleep: () => {
+    accepted.resolve();
+    return originalPoll.promise;
+  } });
+  await initial.start({ ...input, amount: 14, requestId: id });
+  const work = initial.executions.get(id);
+  await accepted.promise;
+  const pending = await initial.read(id);
+  assert.equal(pending.status, "running");
+  assert.equal(pending.providerOrderId, providerOrderId);
+  assert.doesNotMatch(JSON.stringify(pending), /sensitive provider diagnostic/);
+  assert.equal(calls.length, 3, "reads during the polling interval reuse the saved receipt");
+
+  clock += 5_000;
+  const restarted = createSolarixService({ ...store, fetch, now: () => clock });
+  const finished = await restarted.read(id);
+  assert.equal(finished.status, "completed");
+  assert.equal(finished.result.boosted, 14);
+  assert.equal(finished.result.countUnit, "boosts");
+  assert.equal(finished.result.successfulAccounts, undefined);
+  originalPoll.resolve();
+  await work;
+  assert.deepEqual(await restarted.start({ ...input, amount: 14, requestId: id }), finished);
+  assert.deepEqual(calls.map(call => call.method), ["GET", "POST", "GET", "GET"]);
+});
+
+test("the status endpoint preserves odd partial boost counts and rejects another order or invite", async () => {
+  const value = { orderId: result.orderId, status: "failed", result: { invite: input.invite, guildId: result.guildId, boosted: 3, failed: 7 } };
+  const api = createSolarixClient({ credentials, now: () => timestamp, fetch: async () => signed(value) });
+  const delivery = await api.status(value.orderId, input);
+  assert.equal(delivery.boosted, 3);
+  assert.equal(delivery.failed, 7);
+  assert.equal(delivery.failedAccounts, undefined);
+  await assert.rejects(api.status("different-order", input), /different order ID/);
+  await assert.rejects(api.status(value.orderId, { ...input, invite: "different-invite" }), /different invite/);
+});
+
+test("an old unconfirmed receipt is matched with a signed GET and the complete count is saved", async () => {
+  const store = storage();
+  const key = `solarix_aio_delivery_${id}`;
+  const original = { id, input, status: "uncertain", startedAt: new Date(timestamp).toISOString() };
+  const details = { orderRef: id, providerOrderId: result.orderId };
+  store.values.set(key, JSON.stringify(original));
+  const calls = [];
+  const service = createSolarixService({
+    ...store, now: () => timestamp,
+    fetch: async (url, init) => {
+      calls.push({ url, ...init });
+      return signed({ orderId: result.orderId, status: "completed",
+        result: { ...result, invite: input.invite, boosted: input.amount, failed: 0 } });
+    }
+  });
+  await assert.rejects(service.reconcile(id, { ...details, orderRef: "wrong-reference" }), /must match this receipt/);
+  assert.equal(calls.length, 0);
+  const receipt = await service.reconcile(id, details);
+  assert.equal(receipt.status, "completed");
+  assert.equal(receipt.result.boosted, input.amount);
+  assert.equal(receipt.providerOrderId, result.orderId);
+  assert.deepEqual(JSON.parse(store.values.get(key)), receipt);
+  assert.deepEqual(await service.reconcile(id, details), receipt);
+  assert.deepEqual(calls.map(call => call.method), ["GET"]);
+  assert.ok(calls[0].url.endsWith(`/status/${details.providerOrderId}`));
+});
+
+test("an existing receipt stays unconfirmed when the signed status does not verify a full matching delivery", async () => {
+  for (const [response, expected] of [
+    [{ status: "pending", result: null }, /still processing/],
+    [{ orderRef: "other-order" }, /different order reference/],
+    [{ result: { invite: "other-invite", guildId: result.guildId, boosted: input.amount, failed: 0 } }, /different invite/],
+    [{ result: { invite: input.invite, guildId: result.guildId, boosted: 7, failed: 3 } }, /count does not match/]
+  ]) {
+    const store = storage();
+    const key = `solarix_aio_delivery_${id}`;
+    const previous = JSON.stringify({ id, input, status: "uncertain", startedAt: new Date(timestamp).toISOString() });
+    store.values.set(key, previous);
+    const service = createSolarixService({
+      ...store, now: () => timestamp, fetch: async (_url, init) => {
+        assert.equal(init.method, "GET");
+        return signed({ orderId: result.orderId, status: "completed",
+          result: { invite: input.invite, guildId: result.guildId, boosted: input.amount, failed: 0 }, ...response });
+      }
+    });
+    await assert.rejects(service.reconcile(id, { orderRef: id, providerOrderId: result.orderId }), expected);
+    assert.equal(store.values.get(key), previous);
+  }
+});
+
+test("provider order bindings reject duplicate or stale writes and roll back the new link", async () => {
+  const key = `solarix_aio_delivery_${id}`;
+  const previous = JSON.stringify({ id, input, status: "uncertain" });
+  const oldKey = "solarix_aio_delivery_other";
+  const priorOrder = JSON.stringify({ result: { orderId: result.orderId } });
+  const bindingKey = `solarix_aio_link_${result.orderId}`;
+  const values = new Map([[key, previous], [oldKey, priorOrder]]);
+  const pool = { async connect() {
+    const pending = new Map(values);
+    function rows(...items) { return { rows: items, rowCount: items.length }; }
+    return { release() {}, async query(sql, params = []) {
+      if (sql === "COMMIT") for (const [name, value] of pending) values.set(name, value);
+      if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql)) return rows();
+      const [name, value] = params;
+      if (sql.startsWith("INSERT")) {
+        if (pending.has(name)) return rows();
+        pending.set(name, value);
+        return rows({ setting_key: name });
+      }
+      if (sql.includes("starts_with")) return rows(...[...pending].filter(([k]) => k.startsWith(name) && k !== value).map(([, encrypted_value]) => ({ encrypted_value })));
+      if (sql.startsWith("SELECT")) return pending.has(name) ? rows({ encrypted_value: pending.get(name) }) : rows();
+      assert.ok(sql.startsWith("UPDATE"));
+      pending.set(name, value);
+      return rows();
+    } };
+  } };
+  const bind = createSolarixOrderBinding({ pool, encrypt: value => value, decrypt: value => value });
+  const receipt = { id, input, status: "completed", providerOrderId: result.orderId };
+  await assert.rejects(bind({ key, previous, receipt, checkHistory: true }), /already linked/);
+  assert.equal(values.has(bindingKey), false);
+  values.delete(oldKey);
+  await assert.rejects(bind({ key, previous: "stale", receipt, checkHistory: true }), /receipt changed/);
+  assert.equal(values.has(bindingKey), false);
+  await bind({ key, previous, receipt, checkHistory: true });
+  assert.equal(values.get(bindingKey), id);
+  assert.deepEqual(JSON.parse(values.get(key)), receipt);
+  await assert.rejects(bind({ key: oldKey, previous: priorOrder, receipt: { ...receipt, id: "other" } }), /already linked/);
 });
 
 test("reported failures are independent of delivered boosts, including a fully delivered 16/24 result", async () => {
@@ -207,6 +380,6 @@ test("every Solarix route requires the existing authenticated session", () => {
   const routes = [], requireSession = () => {};
   const app = Object.fromEntries(["get", "put", "delete", "post"].map(method => [method, (path, ...handlers) => routes.push({ method, path, handlers })]));
   registerSolarixRoutes(app, { requireSession, service: {} });
-  assert.equal(routes.length, 6);
+  assert.equal(routes.length, 7);
   assert.ok(routes.every(route => route.handlers[0] === requireSession && route.path.startsWith("/api/solarix-aio/")));
 });

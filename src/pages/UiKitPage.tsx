@@ -413,7 +413,7 @@ function OrderOverviewExample() {
 
 const externalOrdersPreview = {
   orders: [
-    { uniqid: "solarix-example", amount: 8, added: 8, createdAt: "2026-11-28T05:12:00Z", status: "COMPLETED", serverName: "Sample server",
+    { uniqid: "50ab9410-9820-432a-9026-1f990d090184", amount: 8, added: 0, createdAt: "2026-11-28T05:12:00Z", status: "REVIEW", serverName: "Sample server",
       externalBoost: { provider: "solarix", packageLabel: "1 Month" } },
     { uniqid: "macboosts-example", amount: 8, added: 5, createdAt: "2026-11-28T06:24:00Z", status: "PARTIAL", serverInvite: "sample",
       externalBoost: { provider: "macboosts", packageLabel: "3 Months", externalId: "pilot-example" } }
@@ -421,18 +421,33 @@ const externalOrdersPreview = {
   async readReceipt(order: ExternalBoostOrder): Promise<ExternalBoostReceipt> {
     const input = { invite: "sample", amount: 8 };
     return order.externalBoost.provider === "solarix"
-      ? { provider: "solarix", receipt: { id: order.uniqid, input: { ...input, duration: "1m" }, status: "completed", startedAt: order.createdAt,
-        message: "All requested boosts were delivered.", result: { orderId: "sample-solarix", guildId: "", guildName: "Sample server", boosted: 8, failed: 0 } } }
+      ? { provider: "solarix", receipt: { id: order.uniqid, input: { ...input, duration: "1m" }, startedAt: order.createdAt,
+        ...(order.status === "COMPLETED" ? { status: "completed", message: "All requested boosts were delivered.",
+          result: { orderId: "sample-solarix", guildId: "", guildName: "Sample server", boosted: 8, failed: 0 } }
+          : { status: "uncertain", message: "Compare the saved reference with SolarixAIO." }) } }
       : { provider: "macboosts", receipt: { id: order.uniqid, input: { ...input, boostType: "3m", pricePerBoost: 0.24 }, status: "partial",
         message: "5 of 8 boosts delivered.", orderId: "RSL-sample-pilot", itemLabel: "3 Months", added: 5, failed: 3 } };
   }
 };
 
 function ExternalBoostOrdersExample() {
+  const [orders, setOrders] = useState<ExternalBoostOrder[]>(externalOrdersPreview.orders);
   const previewAction = () => {};
   return <OrdersWorkspace orders={[]} syncing={false} canSync={false} autoLeavingId={null} resumingId={null}
     onSync={previewAction} onCopyMonitor={previewAction} onCopyInvite={previewAction} onAutoLeave={previewAction}
-    onDelete={previewAction} onResume={previewAction} onReactionUpdated={previewAction} externalPreview={externalOrdersPreview} />;
+    onDelete={previewAction} onResume={previewAction} onReactionUpdated={previewAction} externalPreview={{
+      ...externalOrdersPreview,
+      orders,
+      async matchReceipt(id, details) {
+        const order = orders.find(row => row.uniqid === id && row.externalBoost.provider === "solarix");
+        if (!order || details.orderRef !== id || details.providerOrderId !== "sample-solarix") throw new Error("The sample SolarixAIO order could not be verified.");
+        const completed = { ...order, added: order.amount, status: "COMPLETED" };
+        const verified = await externalOrdersPreview.readReceipt(completed);
+        if (verified.provider !== "solarix") throw new Error("The sample SolarixAIO order could not be verified.");
+        setOrders(current => current.map(row => row.uniqid === id ? completed : row));
+        return verified.receipt;
+      }
+    }} />;
 }
 
 const sampleProfile = async () => ({ username: "admin", role: "Administrator", signedInAt: "2026-11-22T09:00:00Z", expiresAt: "2026-11-22T21:00:00Z", passwordUpdatedAt: null });
@@ -981,7 +996,7 @@ export default function UiKitPage() {
           <Example title="Members Stock workspace" source="src/components/MembersStockWorkspace.tsx · MembersStockWorkspace.css" code={'// Independent pools, summary cards and one member-list surface.\n<MembersStockCategory category={pool} selected={selected} actions={poolActions} />\n<MembersStockSummary total={total} available={ready} active={active} inactive={inactive} />\n<MembersStockRow record={member} open={openId === member.id}\n  actions={rowActions} badges={statuses} onToggle={toggleDetails}>\n  <MembersStockSecret label="Access token" {...tokenControls} />\n</MembersStockRow>\n// Bulk actions appear only with a selection. Tokens load only on reveal.\n// Mobile pools scroll horizontally; all shared action geometry stays unchanged.'}><MembersStockExample /></Example>
           <Example title="Settings workspace" source="src/components/SettingsWorkspace.tsx · SettingsWorkspace.css" code={'<SettingsWorkspace integrationPreview loading={loading} error={error} onRefresh={refresh}\n  members={membersSettings} dcord={dcordSettings}\n  guilds={botServerSettings} inviteConversion={inviteConversion} />\n// Shared tabs, fields, buttons, badges and pagination.\n// Status refresh keeps edits, and server removal has its own confirmation.\n// The BoostsPanel check and invite settings use local sample data.'}><SettingsExample /></Example>
           <Example title="Orders overview cards" source="src/components/OrdersWorkspace.tsx · OrdersWorkspace.css" code={'<div className="orderdesk"><div className="od-metrics">\n  <button className="app-panel" aria-pressed={selected}>\n    <span className="od-metric-title">All orders<Layers3 /></span>\n    <strong>3,359</strong>\n    <span className="od-metric-detail">Your complete order history<ArrowUpRight /></span>\n  </button>\n</div></div>\n// Metric cards isolate their rounded surfaces and do not blur the scrolling backdrop.'}><OrderOverviewExample /></Example>
-          <Example title="External boost orders" source="src/components/OrdersWorkspace.tsx" code={"// Open a SolarixAIO or mBoosts row to see the delivery saved for that request."}><ExternalBoostOrdersExample /></Example>
+          <Example title="External boost orders" source="src/components/OrdersWorkspace.tsx" code={"// Open the unconfirmed SolarixAIO row and copy its Order Ref.\n// Use sample-solarix as its provider Order ID to preview verification."}><ExternalBoostOrdersExample /></Example>
           <Example title="Existing surface styles" source="src/index.css · app-panel / app-panel-soft / payload-panel" code={'<section className="app-panel">Main panel</section>\n<div className="app-panel-soft">Nested group</div>\n<pre className="payload-panel">Code or payload</pre>'}>
             <div className="ui-ref-grid">{["app-panel", "app-panel-soft", "payload-panel"].map((className) => <div className={`${className} ui-ref-surface`} key={className}><strong>{className}</strong><span className="ui-ref-hint">Existing console surface</span></div>)}</div>
           </Example>

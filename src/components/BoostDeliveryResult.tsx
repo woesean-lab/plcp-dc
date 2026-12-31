@@ -18,23 +18,24 @@ const statusCopy = {
 export type BoostDeliveryStatus = keyof typeof statusCopy;
 export type BoostDeliveryTarget = { invite: string; amount: number; packageLabel: string; guildName?: string; guildId?: string };
 
-export function BoostDeliveryResult({ provider, status, target, delivered, orderId, message, warning, children }: {
+export function BoostDeliveryResult({ provider, status, target, delivered, orderId, orderIdLabel = "Order ID", message, warning, children }: {
   provider: string; status: BoostDeliveryStatus; target?: BoostDeliveryTarget; delivered?: number;
-  orderId?: string; message?: string; warning?: string; children?: ReactNode;
+  orderId?: string; orderIdLabel?: "Order ID" | "Order reference"; message?: string; warning?: string; children?: ReactNode;
 }) {
   const pending = status === "restoring" || status === "running";
   const complete = status === "completed";
   const outcome = pending ? "pending" : complete ? "success" : "warning";
   const confirmed = delivered !== undefined;
   const copy = statusCopy[status];
+  const copyLabel = orderIdLabel === "Order ID" ? "order ID" : "order reference";
   const description = message ?? (target && confirmed ? `${delivered} of ${target.amount} requested boosts delivered.` : "message" in copy ? copy.message : undefined);
 
   async function copyOrderId() {
     if (!orderId) return;
     try {
       await navigator.clipboard.writeText(orderId);
-      toast.success(`${provider} order ID copied.`);
-    } catch { toast.error("Could not copy. Select the order ID manually."); }
+      toast.success(`${provider} ${copyLabel} copied.`);
+    } catch { toast.error(`Could not copy. Select the ${copyLabel} manually.`); }
   }
 
   return <section className="boost-delivery-result" data-outcome={outcome} aria-live="polite" aria-label={`${provider} delivery result`}>
@@ -73,8 +74,8 @@ export function BoostDeliveryResult({ provider, status, target, delivered, order
       </div>
     </> : null}
     {warning ? <div className="boost-delivery-result-note"><TriangleAlert className="h-4 w-4" aria-hidden="true" /><p>{warning}</p></div> : null}
-    {orderId ? <div className="boost-delivery-result-identity"><div><small>Order ID</small><code>{orderId}</code></div>
-      <span className="community-member-row-actions"><Button type="button" variant="secondary" size="icon-sm" aria-label={`Copy ${provider} order ID`} title="Copy order ID" onClick={() => void copyOrderId()}><Copy className="h-3.5 w-3.5" /></Button></span>
+    {orderId ? <div className="boost-delivery-result-identity"><div><small>{orderIdLabel}</small><code>{orderId}</code></div>
+      <span className="community-member-row-actions"><Button type="button" variant="secondary" size="icon-sm" aria-label={`Copy ${provider} ${copyLabel}`} title={`Copy ${copyLabel}`} onClick={() => void copyOrderId()}><Copy className="h-3.5 w-3.5" /></Button></span>
     </div> : null}
     {status === "running" ? <p className="settings-field-note">You can close this window. Your delivery continues in the background.</p> : null}
   </section>;

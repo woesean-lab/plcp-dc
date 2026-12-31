@@ -19,6 +19,7 @@ import { CommunityInviteRestrictionAlert } from "./CommunityInviteRestrictionAle
 import { getOrderReactionOverviews, requestJson } from "../lib/integration";
 import { OrderReactionSettingsDialog } from "./OrderReactionSettingsDialog";
 import { ExternalBoostOrderDialog, type readExternalBoostReceipt } from "./ExternalBoostOrderDialog";
+import type { matchSolarixDelivery } from "../lib/solarix-aio";
 import type { ExternalBoostOrder, OrderReactionOverview, OrderStatusResponse, TrackedOrder } from "../types";
 import "./OrdersWorkspace.css";
 
@@ -36,7 +37,7 @@ type Props = {
   onDelete: (order: TrackedOrder) => void;
   onResume: (order: TrackedOrder) => void;
   onReactionUpdated: (order: OrderStatusResponse) => void;
-  externalPreview?: { orders: ExternalBoostOrder[]; readReceipt: typeof readExternalBoostReceipt };
+  externalPreview?: { orders: ExternalBoostOrder[]; readReceipt: typeof readExternalBoostReceipt; matchReceipt: typeof matchSolarixDelivery };
 };
 
 const number = (value: number) => new Intl.NumberFormat("en-US").format(value);
@@ -297,7 +298,7 @@ export default function OrdersWorkspace(props: Props) {
       {!loading && !filtered.length ? <div className="od-empty"><span><Search /></span><h3>{orders.length ? "No orders found" : "Your orders start here"}</h3><p>{orders.length ? "No orders match these filters." : "No orders yet."}</p>{orders.length ? <Button type="button" variant="secondary" size="sm" onClick={reset}>Clear filters</Button> : <Button asChild size="sm"><Link to="/console?tab=create"><Plus />Create an order</Link></Button>}</div> : null}
       {!loading ? <div className="od-board-footer"><ListPagination {...pagination} onChange={setPage} onPageSizeChange={setPageSize} label="Orders pages" showNavigationLabels />{stats.failedLeave > 0 ? <button className="od-failed-shortcut" type="button" onClick={() => { setFilters({ ...EMPTY_ORDERS_FILTERS, period: "leave_failed", sort: "expiry_desc" }); setPage(1); }}><TriangleAlert />{stats.failedLeave} orders need a removal check<ChevronRight /></button> : null}</div> : null}
     </div>
-    {deliveryOrder ? <ExternalBoostOrderDialog key={deliveryOrder.uniqid} order={deliveryOrder} readReceipt={externalPreview?.readReceipt}
+    {deliveryOrder ? <ExternalBoostOrderDialog key={deliveryOrder.uniqid} order={deliveryOrder} readReceipt={externalPreview?.readReceipt} matchReceipt={externalPreview?.matchReceipt} onMatched={refreshExternal}
       onClose={() => { setDeliveryOrder(null); refreshExternal(); }} /> : null}
     {reactionSettingsOrder ? <OrderReactionSettingsDialog key={reactionSettingsOrder} uniqid={reactionSettingsOrder} onClose={() => setReactionSettingsOrder(null)} onSaved={(order) => {
       reactionRevision.current += 1;

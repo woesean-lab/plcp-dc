@@ -65,7 +65,7 @@ export function SolarixProvider({ children, preview = false, previewOutcome = "p
     return () => controller.abort();
   }, [stockRequested, preview, revision]);
   useEffect(() => {
-    if (preview || !requestId || submitting || (receipt && receipt.status !== "running")) return;
+    if (preview || !requestId || submitting || (receipt && receipt.status !== "running" && !(receipt.status === "uncertain" && receipt.providerOrderId))) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -83,7 +83,7 @@ export function SolarixProvider({ children, preview = false, previewOutcome = "p
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [preview, requestId, receipt?.status, submitting, pollRevision]);
+  }, [preview, requestId, receipt?.status, receipt?.providerOrderId, submitting, pollRevision]);
   function goToCreate() { setOrderOpen(false); if (!preview) navigate("/console?tab=create&boostService=solarix"); }
   const running = submitting || receipt?.status === "running";
   function startOrder(next: SolarixInput) {
@@ -126,10 +126,11 @@ export function SolarixProvider({ children, preview = false, previewOutcome = "p
       <div className="settings-card-body solarix-body">
         {config && !config.configured ? <div className="stock-empty-state"><Gem className="h-5 w-5" /><strong>Connect SolarixAIO</strong><span>Add your integration slug and secret in Settings.</span><SolarixSetupLink onClick={() => setOrderOpen(false)} /></div> : null}
         {error ? <div className="settings-load-error app-panel-soft" role="alert"><span>{error}</span><Button type="button" size="xs" variant="secondary" disabled={loading} onClick={() => setRevision(value => value + 1)}>Retry</Button></div> : null}
-        {requestId ? <SolarixDeliveryResult key={requestId} receipt={receipt} submittedInput={submittedInput} error={receiptError} /> : null}
+        {requestId ? <SolarixDeliveryResult key={requestId} receipt={receipt} requestId={requestId} submittedInput={submittedInput} error={receiptError} /> : null}
         {receiptError ? <div className="settings-load-error app-panel-soft" role="alert"><span>{receiptError}</span>{requestId ? <Button type="button" variant="secondary" size="xs" disabled={submitting} onClick={() => setPollRevision(value => value + 1)}>Check result</Button> : null}</div> : null}
       </div>
       <footer className="settings-card-footer"><Button type="button" variant="secondary" size="sm" onClick={() => setOrderOpen(false)}>Close</Button><div>
+        {!receiptError && receipt?.status === "uncertain" && receipt.providerOrderId ? <Button type="button" variant="secondary" size="sm" onClick={() => setPollRevision(value => value + 1)}>Check result</Button> : null}
         {!running ? <Button type="button" variant="secondary" size="sm" onClick={newOrder}>Back to order form</Button> : null}
       </div></footer>
     </BotSettingsDialog> : null}

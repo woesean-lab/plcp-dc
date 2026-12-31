@@ -1,10 +1,11 @@
 export type SolarixConfig = { configured: boolean; slug: string; secretSuffix: string };
 export type SolarixInput = { invite: string; amount: number; duration: "1m" | "3m" };
 export type SolarixAcknowledgements = { allowAgeRestricted?: boolean; allowMembershipScreening?: boolean };
+export type SolarixOrderMatch = { orderRef: string; providerOrderId: string };
 export type SolarixStock = { checkedAt: string; tiers: { duration: "1m" | "3m"; label: string; tokens: number; boosts: number }[] };
 export type SolarixReceipt = {
   id: string; input: SolarixInput; status: "running" | "completed" | "failed" | "uncertain";
-  startedAt: string; finishedAt?: string; message: string;
+  startedAt: string; finishedAt?: string; message: string; providerOrderId?: string;
   result?: { orderId: string; guildId: string; guildName: string; boosted: number; failed: number; countUnit?: "boosts"; successfulAccounts?: number; failedAccounts?: number };
 };
 export class SolarixRequestError extends Error {
@@ -25,5 +26,8 @@ export const removeSolarixConfig = () => request<void>("/config", { method: "DEL
 export const getSolarixStock = (signal?: AbortSignal) => request<SolarixStock>("/stock", { signal });
 export const submitSolarixDelivery = (input: SolarixInput, requestId: string, acknowledgements: SolarixAcknowledgements) => request<SolarixReceipt>("/deliveries", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...input, ...acknowledgements, requestId }), signal: AbortSignal.timeout(60_000) });
 export const getSolarixDelivery = (id: string, signal?: AbortSignal) => request<SolarixReceipt>(`/deliveries/${encodeURIComponent(id)}`, { signal });
+export const matchSolarixDelivery = (id: string, details: SolarixOrderMatch) => request<SolarixReceipt>(`/deliveries/${encodeURIComponent(id)}/reconcile`, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(details)
+});
 
 export const SOLARIX_PREVIEW_STOCK: SolarixStock = { checkedAt: "2026-11-26T09:00:00Z", tiers: [{ duration: "1m", label: "1 Month", tokens: 60, boosts: 120 }, { duration: "3m", label: "3 Months", tokens: 20, boosts: 40 }] };

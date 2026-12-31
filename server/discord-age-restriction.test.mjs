@@ -80,6 +80,39 @@ test("a verified age restriction still requires acknowledgement while current gu
   assert.equal(await clear.scope.requireDiscordOrderAgeAcknowledgement(req, response(), null, verifiedServer), true);
 });
 
+test("all panel Boost providers stop on unknown age before checking the form or touching stock", async () => {
+  for (const boostProvider of ["dcord", "salta7", "boostspanel", "solarix", "macboosts"]) {
+    const f = fixture([new Error("Age check unavailable")]);
+    const res = response();
+    const req = { body: { id: "sample", amount: 2, duration: 1, boostProvider, integrationOrderId: "untrusted" } };
+
+    if (["solarix", "macboosts"].includes(boostProvider)) {
+      assert.equal(await f.scope.authorizeExternalBoostDelivery(req, res, { invite: "sample" }), false);
+    } else {
+      await f.scope.createBoostOrder(req, res, error => { throw error; });
+    }
+
+    assert.equal(res.statusCode, 409, boostProvider);
+    assert.equal(res.body.code, "age_restriction_unknown");
+    assert.deepEqual(f.calls.map(call => call.path), ["invites/sample"]);
+  }
+});
+
+test("panel acknowledgement and existing integration handling still reach the join-application check", async () => {
+  for (const context of [{ body: { allowAgeRestricted: true } }, { integrationOrderId: "server-created-id", body: {} }]) {
+    const f = fixture(context.integrationOrderId ? [new Error("Age check unavailable")] : []);
+    f.scope.normalizeSubmittedDiscordResolution = () => ({ guildId, guildName: "Sample server" });
+    f.scope.normalizeDiscordGuildName = value => value;
+    f.scope.checkDcordBoostMembershipScreening = async () => ({ status: "unknown" });
+    const res = response();
+    const req = { ...context, body: { id: "sample", amount: 2, duration: 1, boostProvider: "dcord", ...context.body } };
+
+    await f.scope.createBoostOrder(req, res, error => { throw error; });
+    assert.equal(res.statusCode, 503);
+    assert.equal(res.body.code, "screening_unavailable");
+  }
+});
+
 test("age acknowledgement is explicit and does not treat unknown/clear states as a restriction", async () => {
   for (const allowAgeRestricted of [null, "true", 1, {}]) {
     const f = fixture(); const res = response();
