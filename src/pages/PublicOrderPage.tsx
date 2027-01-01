@@ -27,6 +27,7 @@ import { getCommunityResultAllocation } from "../../shared/community-order-alloc
 import { getCommunityRemainingAmount } from "../../shared/community-delivery-state.mjs";
 import { OrderStatusIndicator } from "../components/OrderStatusIndicator";
 import { OrderBotField } from "../components/OrderBotField";
+import { copyMonitorOrderId, MonitorOrderId } from "../components/MonitorOrderId";
 import { CustomerOrderReactionPanel } from "../components/CustomerOrderReactionPanel";
 import { MemberDeliveryAccordion, MemberDeliveryRow } from "../components/MemberDeliveryRow";
 import { MemberDeliveryPanel } from "../components/MemberDeliveryPanel";
@@ -629,15 +630,6 @@ export default function PublicOrderPage() {
     }
   }
 
-  async function copyOrderIdForExtension() {
-    try {
-      await navigator.clipboard.writeText(uniqid);
-      toast.success("Order ID copied.");
-    } catch {
-      toast.error("Order ID could not be copied.");
-    }
-  }
-
   async function handleLeaveAllMembers() {
     if (!canLeaveAllMembers || leaveAllInFlightRef.current) return;
     leaveAllInFlightRef.current = true;
@@ -898,31 +890,34 @@ export default function PublicOrderPage() {
                 {!isInitialLoading && isCommunityOrder && status ? <OrderBotField order={status} /> : null}
               </div>
             </div>
-            <div className="monitor-order-context">
-              {isBoostOrder ? (
+            <div className="monitor-order-metadata">
+              <div className="monitor-order-context">
+                {isBoostOrder ? (
+                  <div>
+                    <Timer className="h-4 w-4" aria-hidden="true" />
+                    <span><small>Duration</small><strong>{boostDuration}</strong></span>
+                  </div>
+                ) : null}
                 <div>
-                  <Timer className="h-4 w-4" aria-hidden="true" />
-                  <span><small>Duration</small><strong>{boostDuration}</strong></span>
+                  <CalendarDays className="h-4 w-4" aria-hidden="true" />
+                  <span><small>Created</small><strong>{isInitialLoading ? "Loading..." : formatDateTime(createdAt)}</strong></span>
                 </div>
-              ) : null}
-              <div>
-                <CalendarDays className="h-4 w-4" aria-hidden="true" />
-                <span><small>Created</small><strong>{isInitialLoading ? "Loading..." : formatDateTime(createdAt)}</strong></span>
+                {isCommunityOrder && expiredAt ? (
+                  <div className={`monitor-support-context ${supportExpired ? "is-expired" : ""}`}>
+                    <Timer className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      <small>{supportExpired ? "Expired" : "Expires"}</small>
+                      <strong>{formatDateTime(expiredAt)}</strong>
+                      {!supportExpired ? (
+                        <Button type="button" className="monitor-extend-button" size="xs" onClick={() => setShowExtensionModal(true)}>
+                          <Timer className="h-3.5 w-3.5" aria-hidden="true" /> Extend period
+                        </Button>
+                      ) : null}
+                    </span>
+                  </div>
+                ) : null}
               </div>
-              {isCommunityOrder && expiredAt ? (
-                <div className={`monitor-support-context ${supportExpired ? "is-expired" : ""}`}>
-                  <Timer className="h-4 w-4" aria-hidden="true" />
-                  <span>
-                    <small>{supportExpired ? "Expired" : "Expires"}</small>
-                    <strong>{formatDateTime(expiredAt)}</strong>
-                    {!supportExpired ? (
-                      <Button type="button" className="monitor-extend-button" size="xs" onClick={() => setShowExtensionModal(true)}>
-                        <Timer className="h-3.5 w-3.5" aria-hidden="true" /> Extend period
-                      </Button>
-                    ) : null}
-                  </span>
-                </div>
-              ) : null}
+              {status?.uniqid === uniqid && uniqid ? <MonitorOrderId orderId={uniqid} /> : null}
             </div>
           </div>
 
@@ -1141,7 +1136,6 @@ export default function PublicOrderPage() {
 
         <footer className="monitor-footer" aria-label="Pulcip Members">
           <span><ShieldCheck className="h-3.5 w-3.5" /> Secure public link</span>
-          <span>Order #{uniqid ? uniqid.slice(-8).toUpperCase() : "-"}</span>
         </footer>
       </main>
       {showLeaveAllModal ? createPortal(
@@ -1172,7 +1166,7 @@ export default function PublicOrderPage() {
             <p id="public-extension-description">Buy the same product again on Eldorado and send us only the Order ID shown below. Do not send an invite link.</p>
             <div className="public-extension-order-id">
               <span><small>Order ID</small><code>{uniqid}</code></span>
-              <Button type="button" variant="secondary" size="sm" onClick={() => void copyOrderIdForExtension()}>
+              <Button type="button" variant="secondary" size="sm" onClick={() => void copyMonitorOrderId(uniqid)}>
                 <Copy className="h-4 w-4" aria-hidden="true" /> Copy ID
               </Button>
             </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, Bot, CheckCircle2, CircleHelp, Copy, ExternalLink, FileJson, Gem, Hash, Layers3, LoaderCircle, Pause, Play, Plus, Power, RadioTower, RefreshCw, Search, Server, ShieldCheck, Sparkles, Star, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
+import { Activity, ArrowLeft, ArrowUpRight, Bot, CalendarDays, CheckCircle2, CircleHelp, Copy, ExternalLink, FileJson, Gem, Hash, Layers3, LoaderCircle, Pause, Play, Plus, Power, RadioTower, RefreshCw, Search, Server, ShieldCheck, Sparkles, Star, Timer, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { Button, type ButtonProps } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
@@ -52,6 +52,7 @@ import { OrderDetailsLayout } from "../components/OrderDetailsLayout";
 import { OrderBotField } from "../components/OrderBotField";
 import { OrderTransferHistory } from "../components/OrderTransferHistory";
 import { OrderStatusIndicator } from "../components/OrderStatusIndicator";
+import { MonitorOrderId } from "../components/MonitorOrderId";
 import { RemainingMembersTransferCard } from "../components/RemainingMembersTransferCard";
 import DeliveryTransferSettings from "../components/DeliveryTransferSettings";
 import { HumanizerRunHeader } from "../components/HumanizerRunHeader";
@@ -767,6 +768,25 @@ function OrderBotFieldExample() {
   </div>;
 }
 
+function MonitorOrderIdExample() {
+  return <div className="monitor-surface">
+    <div className="monitor-identity">
+      <span className="monitor-order-mark" aria-hidden="true"><Activity className="h-4 w-4" /></span>
+      <div className="monitor-server-copy">
+        <h1>Sample server</h1>
+        <div className="monitor-order-labels"><OrderStatusIndicator status="COMPLETED" /></div>
+      </div>
+      <div className="monitor-order-metadata">
+        <div className="monitor-order-context">
+          <div><CalendarDays className="h-4 w-4" aria-hidden="true" /><span><small>Created</small><strong>Jan 1, 2027, 4:34 AM</strong></span></div>
+          <div className="monitor-support-context"><Timer className="h-4 w-4" aria-hidden="true" /><span><small>Expires</small><strong>Mar 1, 2027, 4:34 AM</strong></span></div>
+        </div>
+        <MonitorOrderId orderId="50ab9410-9820-432a-9026-1f990d090184" />
+      </div>
+    </div>
+  </div>;
+}
+
 function ServerAccessWarningsExample({ onPreview }: { onPreview: () => void }) {
   const [checking, setChecking] = useState(false);
   const detectedAt = "2026-12-15T13:00:00Z";
@@ -943,6 +963,7 @@ export default function UiKitPage() {
 
         {visible("badges") ? <Section id="badges">
           <Example title="Assigned order bot" source="src/components/OrderBotField.tsx · OrderPage.tsx · PublicOrderPage.tsx" code={'<OrderBotField order={order} />\n// Use the same labelled field and outline SVG fruit icon in admin and public Monitor.\n// Directly and orders without a bot assignment omit this field.'}><OrderBotFieldExample /></Example>
+          <Example title="Monitor order ID" source="src/components/MonitorOrderId.tsx" code={'<MonitorOrderId orderId={order.uniqid} />'}><MonitorOrderIdExample /></Example>
           <Example title="Boost token replacement" source="src/components/BoostTokenResultRow.tsx · BoostStockStatus.tsx" code={'<BoostTokenResultRow replacementKey={replacedAt} state={state}>{row}</BoostTokenResultRow>\n<BoostTokenSubmissionBadge preview="…ab12" provider="Salta7" token={submittedToken} />\n// The reveal control uses the shared secondary xs Button and read-only field styling.\n// Only a newly assigned replacement animates.\n// Salta7 Retry reuses the same account; Replace assigns another.'}><BoostReplacementExample /></Example>
           <Example title="Boost order token download" source="src/components/DownloadBoostOrderTokensButton.tsx · OrderPage.tsx" code={'<DownloadBoostOrderTokensButton orderId={order.uniqid} tokens={allOrderTokens} />\n// Use all current token results across pages.'}>
             <div className="ui-ref-stack">
