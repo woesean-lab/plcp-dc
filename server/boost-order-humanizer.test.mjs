@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import { usesSalta7BoostHumanizer } from "../shared/boost-providers.mjs";
 
 const source = fs.readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -13,7 +14,7 @@ function fixture(boostProvider = "salta7", options = {}) {
   let stored = { uniqid: "order", provider: "dcord", boostProvider, status: "COMPLETED", dcordResults: [], ...options.order }, sequence = 0;
   const calls = [], jobs = new Map(), requireSession = () => {};
   let handler;
-  const scope = { requireSession, crypto: { randomUUID: () => `job-${++sequence}` }, humanizerJobs: jobs,
+  const scope = { requireSession, usesSalta7BoostHumanizer, crypto: { randomUUID: () => `job-${++sequence}` }, humanizerJobs: jobs,
     app: { post: (_path, auth, action) => { assert.equal(auth, requireSession); handler = action; } },
     pool: { query: async (sql, args) => {
       if (sql.startsWith("SELECT payload")) return { rows: [{ payload: structuredClone(stored) }] };
@@ -26,7 +27,7 @@ function fixture(boostProvider = "salta7", options = {}) {
       return { rows: [] };
     } },
     loadDcordOrderTokens: async () => options.tokens ?? ["one", "two"],
-    loadDcordOrderProxies: async () => { calls.push("load-proxies"); if (boostProvider === "salta7") assert.fail("Salta7 must not read delivery proxies"); return options.proxies ?? ["proxy-one", "proxy-two"]; },
+    loadDcordOrderProxies: async () => { calls.push("load-proxies"); if (usesSalta7BoostHumanizer(boostProvider)) assert.fail("Salta7 Humanizer must not read delivery proxies"); return options.proxies ?? ["proxy-one", "proxy-two"]; },
     extractDcordApiToken: value => value,
     normalizeDiscordOnlinerProxyUrl: value => value,
     loadSalta7ApiKey: async () => { calls.push("load-salta-key"); },
@@ -73,6 +74,25 @@ test("legacy and explicit Dcord orders retain their assigned proxy Humanizer pat
   }
   const missing = fixture("dcord", { proxies: [] });
   assert.equal((await missing.run()).statusCode, 409);
+});
+
+test("BoostsPanel Humanize all and Retry failed use Salta7 Humanizer without changing delivery provider", async () => {
+  const fresh = fixture("boostspanel");
+  const started = await fresh.run();
+  assert.equal(started.statusCode, 202);
+  assert.equal(started.body.order.boostProvider, "boostspanel");
+  assert.equal(started.body.order.status, "COMPLETED");
+  assert.ok(fresh.calls.includes("load-salta-key"));
+  assert.ok(fresh.calls.some(value => value[0] === "salta7"));
+
+  const job = { id: "previous", results: [{ state: "success" }, { state: "failed" }] };
+  const retry = fixture("boostspanel", { order: { humanizerJob: job, humanizerJobId: job.id, humanizerPackageId: "package" } });
+  assert.equal((await retry.run({ retryFailed: true, jobId: job.id })).statusCode, 202);
+  assert.deepEqual(retry.calls.find(value => value[0] === "prepare-retry")[3], job);
+
+  const uncertain = fixture("boostspanel", { order: { humanizerJob: { results: [{ transportUncertain: true }] } } });
+  assert.equal((await uncertain.run()).statusCode, 409);
+  assert.equal(uncertain.calls.length, 0);
 });
 
 test("concurrent Salta7 Humanize all submissions claim the order once", async () => {
@@ -160,20 +180,28 @@ test("saved Salta7 progress is fenced by job ID, and recovered Humanizer work st
 test("recovery only resumes stale saved Salta7 jobs with intact assignments, even if a package was removed", async () => {
   const old = new Date(Date.now() - 100_000).toISOString(), calls = [];
   const orders = [
-    { uniqid: "stale", humanizerJobId: "stale-job", humanizerPackageId: "deleted", humanizerJob: { updatedAt: old, results: [{ providerTaskId: "accepted" }] } },
+    { uniqid: "stale", boostProvider: "salta7", humanizerJobId: "stale-job", humanizerPackageId: "deleted", humanizerJob: { updatedAt: old, results: [{ providerTaskId: "accepted" }] } },
+    { uniqid: "panel", boostProvider: "boostspanel", humanizerJobId: "panel-job", humanizerJob: { updatedAt: old, results: [{ providerTaskId: "panel-task" }] } },
     { uniqid: "fresh", humanizerJobId: "fresh-job", humanizerJob: { updatedAt: new Date().toISOString(), results: [{}] } },
     { uniqid: "active", humanizerJobId: "active-job", humanizerJob: { updatedAt: old, results: [{}] } },
     { uniqid: "missing", humanizerJobId: "missing-job", humanizerJob: { updatedAt: old, results: [{}, {}] } }
   ];
-  const scope = { pool: { query: async sql => ({ rows: sql.includes("FROM tracked_orders") ? orders.map(payload => ({ payload })) : [] }) },
+  const scope = { pool: { query: async sql => {
+    if (!sql.includes("FROM tracked_orders")) return { rows: [] };
+    assert.match(sql, /IN \('salta7', 'boostspanel'\)/);
+    return { rows: orders.map(payload => ({ payload })) };
+  } },
     salta7Humanizer: { isRunning: id => id === "active-job" },
     loadDcordOrderTokens: async () => ["one"],
     runSalta7BoostHumanizer: async (...args) => { calls.push(args); }, console
   };
   vm.runInNewContext(fn("recoverSalta7BoostHumanizers") + ";this.recover=recoverSalta7BoostHumanizers;", scope);
   await scope.recover();
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.equal(calls[0][0], "stale");
   assert.equal(calls[0][4].results[0].providerTaskId, "accepted");
   assert.equal(calls[0][6], true);
+  assert.equal(calls[1][0], "panel");
+  assert.equal(calls[1][4].results[0].providerTaskId, "panel-task");
+  assert.equal(calls[1][6], false);
 });

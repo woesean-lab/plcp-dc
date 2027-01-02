@@ -22,7 +22,7 @@ import { createSolarixService, registerSolarixRoutes } from "./solarix-aio.mjs";
 import { createSolarixOrderBinding } from "./solarix-order-binding.mjs";
 import { createMacBoostsService, registerMacBoostsRoutes } from "./macboosts.mjs";
 import { createExternalBoostOrders } from "./external-boost-orders.mjs";
-import { getBoostProviderName } from "../shared/boost-providers.mjs";
+import { getBoostProviderName, usesSalta7BoostHumanizer } from "../shared/boost-providers.mjs";
 import { createCommunityDirectJoin, COMMUNITY_DIRECT_JOIN_STORAGE_SQL } from "./community-direct-join.mjs";
 import { createCommunityDcordJoinClient } from "./community-dcord-join.mjs";
 import { BOOST_DELIVERY_CANCEL_SAVE_SQL, cancelledBoostDelivery } from "./boost-delivery-cancel.mjs";
@@ -5842,7 +5842,7 @@ async function runSalta7BoostHumanizer(orderId, tokens, packageRow, jobId, previ
 }
 
 async function recoverSalta7BoostHumanizers() {
-  const pending = await pool.query(`SELECT payload FROM tracked_orders WHERE payload->>'boostProvider' = 'salta7'
+  const pending = await pool.query(`SELECT payload FROM tracked_orders WHERE payload->>'boostProvider' IN ('salta7', 'boostspanel')
     AND payload->>'humanizerStatus' IN ('running', 'queued') ORDER BY updated_at LIMIT 20`);
   for (const { payload: order } of pending.rows) {
     const jobId = order.humanizerJobId;
@@ -5856,7 +5856,7 @@ async function recoverSalta7BoostHumanizers() {
       const packages = await pool.query("SELECT id, name, payload FROM humanizer_packages WHERE id = $1 LIMIT 1", [order.humanizerPackageId]);
       const tokens = await loadDcordOrderTokens(order.uniqid);
       if (!tokens.length || tokens.length !== previous.results.length) continue;
-      void runSalta7BoostHumanizer(order.uniqid, tokens, packages.rows[0] ?? { payload: {} }, jobId, previous, null, true).catch(error => console.error("Salta7 Humanizer recovery failed:", error.message));
+      void runSalta7BoostHumanizer(order.uniqid, tokens, packages.rows[0] ?? { payload: {} }, jobId, previous, null, order.boostProvider === "salta7").catch(error => console.error("Salta7 Humanizer recovery failed:", error.message));
     } catch (error) { console.error("Salta7 Humanizer recovery failed:", error.message); }
   }
 }
@@ -16045,7 +16045,7 @@ async function createBoostOrder(req, res, next) {
     const requestedConcurrency = (await readBoostConcurrencySettings()).boosts;
     const allowMembershipScreening = req.body?.allowMembershipScreening === true;
     const humanizerPackageId = String(req.body?.humanizerPackageId ?? "").trim();
-    if (boostProvider === "boostspanel" && humanizerPackageId) return res.status(400).json({ message: "Humanizer is unavailable for BoostsPanel orders." });
+    if (boostProvider === "boostspanel" && humanizerPackageId) return res.status(400).json({ message: "Apply the Humanizer package from the BoostsPanel order details after creation." });
 
     if (!invite || !Number.isFinite(amount) || amount <= 0 || amount % 2 !== 0 || ![1, 3].includes(duration)) {
       return res.status(400).json({ message: "A valid Discord invite, even boost amount, and duration are required." });
@@ -16269,9 +16269,9 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     if (!order || typeof order !== "object" || Array.isArray(order) || (order.provider !== "dcord" && order.service !== "DCORD-BOOSTS")) {
       return res.status(404).json({ message: "Boost order could not be found." });
     }
-    if (order.boostProvider === "boostspanel") return res.status(400).json({ message: "Humanizer is unavailable for BoostsPanel orders." });
+    const useSalta7 = usesSalta7BoostHumanizer(order.boostProvider);
     if (retryFailed) {
-      if (order.boostProvider !== "salta7") return res.status(400).json({ message: "Retry failed is available for Salta7 Humanizer orders." });
+      if (!useSalta7) return res.status(400).json({ message: "Retry failed is available for Salta7 and BoostsPanel orders." });
       if (order.humanizerJobId !== expectedJobId || order.humanizerJob?.id !== expectedJobId) {
         return res.status(409).json({ message: "Humanizer results changed. Refresh the order before retrying." });
       }
@@ -16280,10 +16280,10 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     if (order.humanizerStatus === "running" || order.humanizerStatus === "queued") {
       return res.status(409).json({ message: "Humanizer is already running for this order." });
     }
-    if (order.boostProvider === "salta7" && order.status === "HUMANIZING") {
+    if (useSalta7 && order.status === "HUMANIZING") {
       return res.status(409).json({ message: "Wait for the current Humanizer step to finish before starting another run." });
     }
-    if (order.boostProvider === "salta7" && order.humanizerJob?.results?.some(result => result.taskPending || result.transportUncertain)) {
+    if (useSalta7 && order.humanizerJob?.results?.some(result => result.taskPending || result.transportUncertain)) {
       return res.status(409).json({ message: "Verify the existing Salta7 Humanizer task before submitting these accounts again." });
     }
 
@@ -16295,7 +16295,6 @@ app.post("/api/dcord/boost-orders/:uniqid/humanize", requireSession, async (req,
     if (!humanizerPackage) return res.status(404).json({ message: "The selected Humanizer package could not be found." });
 
     const tokens = await loadDcordOrderTokens(uniqid);
-    const useSalta7 = order.boostProvider === "salta7";
     const proxies = useSalta7 ? [] : await loadDcordOrderProxies(uniqid);
     if (!tokens.length) return res.status(409).json({ message: "This order has no assigned boost tokens." });
     if (!useSalta7 && proxies.length < tokens.length) {

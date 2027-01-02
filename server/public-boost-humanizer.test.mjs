@@ -56,6 +56,25 @@ function fixture(options = {}) {
   return { request, read: () => stored, calls, finish: () => Promise.all(runs) };
 }
 
+test("BoostsPanel Monitor uses the same package, custom-all and assignment checks as Salta7", async () => {
+  const panelOrder = { boostProvider: "boostspanel" };
+  for (const input of [{ mode: "package", packageId: savedPackage.id }, { mode: "custom-all", custom: { bio: "Hello" } }]) {
+    const api = fixture({ order: panelOrder });
+    const catalog = await api.request("catalog");
+    assert.equal(catalog.statusCode, 200);
+    assert.equal(catalog.body.packages[0].id, savedPackage.id);
+    const started = await api.request("start", input);
+    assert.equal(started.statusCode, 202);
+    assert.equal(started.body.deliveryProvider, "***");
+    await api.finish();
+    assert.deepEqual(api.calls.map(call => call.token), ["first", "second"]);
+    assert.equal(publicHumanizerState(api.read()).canStartAll, false);
+  }
+  const reassigned = fixture({ order: panelOrder, reassigned: true });
+  assert.equal((await reassigned.request("start", { mode: "package", packageId: savedPackage.id })).statusCode, 409);
+  assert.equal(reassigned.calls.length, 0);
+});
+
 test("invalid uploads consume the IP budget before lookup; 429 includes retry timing and starts no job", async () => {
   let time = 0;
   const api = fixture({ missing: true, avatarRateLimit: createHumanizerAvatarRateLimit({ limit: 1, now: () => time }) });

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { usesSalta7BoostHumanizer } from "../shared/boost-providers.mjs";
 import { sanitizeHumanizerAvatar, validateHumanizerAvatar } from "./humanizer-avatar.mjs";
 import { createHumanizerAvatarRateLimit } from "./humanizer-avatar-rate-limit.mjs";
 
@@ -8,7 +9,7 @@ const humanized = row => !row?.skipped && settled(row) && row.state === "success
 const supported = new Set(["displayName", "bio", "pronouns", "avatar", "hypesquad"]);
 
 export function publicHumanizerState(order, now = Date.now()) {
-  const available = order.boostProvider === "salta7";
+  const available = usesSalta7BoostHumanizer(order.boostProvider);
   const job = order.humanizerJob;
   const results = Array.isArray(job?.results) ? job.results : [];
   const scopedResults = Array.isArray(job?.targetIndices) ? job.targetIndices.map(index => results[index]).filter(Boolean) : results;

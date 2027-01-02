@@ -6,7 +6,7 @@ import { isCommunityServerQueued } from "../../shared/community-server-queue.mjs
 import { BoostHumanizerRetryButton } from "../components/BoostHumanizerRetryButton";
 import { DownloadBoostOrderTokensButton } from "../components/DownloadBoostOrderTokensButton";
 import { getRotatingDurationDays } from "../../shared/rotating-duration.mjs";
-import { getBoostProviderName } from "../../shared/boost-providers.mjs";
+import { getBoostProviderName, usesSalta7BoostHumanizer } from "../../shared/boost-providers.mjs";
 import { canRetrySalta7BoostResult } from "../../shared/boost-token-retry.mjs";
 import { getCommunityInviteRestrictionCopy } from "../../shared/community-invite-restriction.mjs";
 import { CommunityInviteRestrictionAlert } from "../components/CommunityInviteRestrictionAlert";
@@ -448,6 +448,7 @@ export default function OrderPage() {
   const activeDcordRejoinStartedAtRef = useRef("");
   const isDcordProvider = provider === "dcord";
   const isBoostsPanel = result?.boostProvider === "boostspanel";
+  const usesSalta7Humanizer = usesSalta7BoostHumanizer(result?.boostProvider);
   const boostProviderName = getBoostProviderName(result?.boostProvider);
   const isCommunityProvider = provider === "community";
 
@@ -1620,7 +1621,7 @@ export default function OrderPage() {
                   {dcordRejoinJob && !dcordRejoinRunning ? (
                     <StatusField label="Re-join" state={dcordRejoinJob.failed > 0 ? "failed" : "active"} value={`${dcordRejoinJob.succeeded}/${dcordRejoinJob.total}${dcordRejoinJob.failed > 0 ? ` · ${dcordRejoinJob.failed} failed` : ""}`} details={dcordRejoinJob.failed > 0 ? `${dcordRejoinJob.failed} token(s) failed to re-join.` : "All assigned tokens re-joined successfully."} icon={<LogIn aria-hidden="true" />} />
                   ) : null}
-                  {!isBoostsPanel && dcordTokenResults.length ? (
+                  {dcordTokenResults.length ? (
                     <Button className="member-log-action-button" type="button" variant="secondary" size="xs" onClick={() => void openHumanizeAllModal()} disabled={humanizingAll || allOrderTokensHumanized}>
                       <Sparkles className={`h-3.5 w-3.5 ${humanizingAll ? "animate-pulse" : ""}`} aria-hidden="true" />
                       {humanizingAll
@@ -1630,7 +1631,7 @@ export default function OrderPage() {
                           : "Humanize all"}
                     </Button>
                   ) : null}
-                  {result?.boostProvider === "salta7" ? <BoostHumanizerRetryButton count={failedHumanizerCount}
+                  {usesSalta7Humanizer ? <BoostHumanizerRetryButton count={failedHumanizerCount}
                     running={retryingHumanizer} disabled={humanizerRetryBlocked}
                     onRetry={() => void handleRetryFailedHumanizer()} /> : null}
                   {replaceableDcordTokenIndices.length || dcordReplaceQueue.length ? (
@@ -1675,7 +1676,7 @@ export default function OrderPage() {
                             token={item.submittedToken} provider={result?.boostProvider === "salta7" ? "Salta7" : "Dcord"} />
                         </span> : null}
                         {item.timing ? <small className="public-token-result-timing">{item.timing}</small> : null}
-                        {result?.boostProvider === "salta7" && humanizerResult?.error ? <small title={humanizerResult.error}>Humanizer: {humanizerResult.error}</small> : null}
+                        {usesSalta7Humanizer && humanizerResult?.error ? <small title={humanizerResult.error}>Humanizer: {humanizerResult.error}</small> : null}
                       </span>
                       <span className="public-token-result-flow boost-status-flow">
                         <span className="public-token-result-action">
